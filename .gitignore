@@ -1,0 +1,20 @@
+# Local agent rules
+GEMINI.md
+
+# Python and uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environment variables
+.env
+
+# Playwright and runtime outputs
+artifacts/
+playwright-report/
+test-results/
+events.jsonl
+
+# macOS
+.DS_Store
