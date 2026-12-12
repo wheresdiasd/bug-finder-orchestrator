@@ -16,5 +16,8 @@ playwright-report/
 test-results/
 events.jsonl
 
+# Disposable target repositories
+targets/
+
 # macOS
 .DS_Store

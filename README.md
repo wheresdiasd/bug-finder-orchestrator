@@ -8,9 +8,9 @@ The pipeline processes incoming bug reports through five stages:
 
 1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the matching OpenAI model for each step.
 2. **Intent extraction.** LangChain structured output with Pydantic extracts the target page, expected behavior, actual behavior, and missing preconditions. Reports that lack reproduction details stop early and request clarification.
-3. **Reproduction and classification.** The agent reads a plain-text feature map, searches the monorepo directly, and runs a scratch Playwright test. Runtime console errors, network responses, and test assertions classify the defect as `ui_functional`, `data_state`, `config_env`, `infra_dependency`, `unreproducible`, or `other`.
+3. **Reproduction and classification.** The agent reads `feature_map.md` when present, searches the repository through `deepagents` `FilesystemMiddleware` with read-only permissions, and runs a declarative Playwright `ReproPlan`. Runtime console errors, network responses, and assertions classify the defect as `ui_functional`, `data_state`, `config_env`, `infra_dependency`, `unreproducible`, or `other`.
 4. **Fix planning.** Defects that affect application code pass to a read-only planner. Infrastructure outages and unreproducible reports route to human review.
-5. **Isolated patching and verification.** A fixer applies the plan inside a disposable local or Modal sandbox and re-runs the failing Playwright test until the assertion passes.
+5. **Isolated patching and verification.** A `deepagents` fixer applies the plan inside a disposable local sandbox (`FilesystemBackend`) or `langchain-modal` `ModalSandbox` and replays the saved `repro_plan.json` until the assertion passes.
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
 
 ## Prerequisites
 
-- Python 3.10 or newer
+- Python 3.11 or newer (required for `deepagents`; currently migrating from 3.10)
 - [uv](https://docs.astral.sh/uv/)
 - Node.js 18 or newer for Playwright browsers
 - An OpenAI API key
