@@ -412,7 +412,7 @@ def render():
         draw, 412, 96, 736, 422,
         "Container 1: Orchestrator App (Always On)",
         ARROW_ORCH,
-        subtitle="One Python 3.10 Linux Container (Modal / Railway / Fly.io)",
+        subtitle="One Python 3.11+ Linux Container (Modal / Railway / Fly.io)",
     )
 
     draw_node(
@@ -519,9 +519,9 @@ def render():
             ("Clean git clone per bug run", "med"),
             ("Reads feature_map.md", "reg"),
             ("", "spacer"),
-            ("In-container file tools:", "med"),
-            ("• direct grep / read / edit", "mono_dim"),
-            ("• target app dev server", "reg"),
+            ("deepagents FS backend:", "med"),
+            ("• ls / glob / grep / read", "mono_dim"),
+            ("• deny .env & node_modules", "reg"),
             ("• isolated from Container 1", "reg"),
         ],
         C_SANDBOX,
@@ -534,8 +534,8 @@ def render():
         draw, 826, 620, 304, 230,
         "Playwright + Chromium Runner",
         [
-            ("Runs .scratch/repro.spec.ts", "mono_dim"),
-            ("with --trace=on", "mono_dim"),
+            ("Runs declarative", "reg"),
+            ("repro_plan.json + trace", "mono_dim"),
             ("", "spacer"),
             ("Captures failure & pass proof:", "med"),
             ("• console & 4xx/5xx logs", "reg"),
@@ -652,7 +652,7 @@ def render():
     legend_y = 928
     legend_items = [
         ("#06b6d4", "Client Layer (CLI & Browser)"),
-        ("#3b82f6", "Container 1: Always-On Orchestrator (Python 3.10)"),
+        ("#3b82f6", "Container 1: Always-On Orchestrator (Python 3.11+)"),
         ("#22c55e", "Container 2: Disposable Sandbox (Local / Modal)"),
         ("#a855f7", "Managed Cloud Services (External)"),
     ]

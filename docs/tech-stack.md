@@ -6,23 +6,23 @@ This document lists the languages, libraries, hosting locations, and open decisi
 
 | Layer | Technology | Hosting or runtime | Repo status |
 | --- | --- | --- | --- |
-| Language and runtime | Python 3.11 or newer, Node.js 18 or newer | Local machine and sandbox containers | Currently pinned to 3.10 in `.python-version`; bumping to 3.11+ for `deepagents` |
+| Language and runtime | Python 3.11 or newer, Node.js 18 or newer | Local machine and sandbox containers | Configured (`3.12` in `.python-version`, `>=3.11` in `pyproject.toml`) |
 | Dependency manager | `uv` | Local machine and CI | Configured in `pyproject.toml` and `uv.lock` |
 | Model provider and hosting | OpenAI API | OpenAI cloud | Installed via `langchain-openai>=0.3.0` |
-| Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | `langchain` installed; migrating Stage 2+ repo agents to `deepagents` |
-| State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Adopted through `deepagents` for agent tool loops and middleware |
+| Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | Installed (`langchain>=0.3.0`, `deepagents>=0.7.49`) |
+| State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 via `deepagents` |
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
-| Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Migrating from custom `src/orchestrator/repo_tools.py` to `FilesystemBackend(virtual_mode=True)` + `FilesystemPermission` rules. No vector database is used |
-| Browser verification | Playwright and Chromium | Runs inside the execution sandbox | Installed via `playwright>=1.49.0` |
-| Execution sandboxes | Local `FilesystemBackend`, then `langchain-modal` `ModalSandbox` | Local machine first, then Modal cloud | `modal>=0.73.0` installed; `langchain-modal` planned for cloud sandbox phase |
+| Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_tools.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
+| Browser verification | Playwright and Chromium | Runs inside the execution sandbox | Implemented in `src/orchestrator/repro_exec.py` and `src/sandbox/runner.py` (`playwright>=1.49.0`) |
+| Execution sandboxes | Local `FilesystemBackend`, then `langchain-modal` `ModalSandbox` | Local machine first, then Modal cloud | Local active; `modal>=0.73.0` installed, `langchain-modal` planned for cloud sandbox phase |
 | Tracing and evaluations | Braintrust | Braintrust cloud | Planned. Not yet added to `pyproject.toml` |
-| Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Planned |
+| Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
 | Live timeline UI | Web frontend consuming `text/event-stream` | Browser client | Planned. Framework and host are open decisions |
 
 ## Language and package management
 
-The orchestrator targets Python 3.11 or newer (`deepagents` requirement; `.python-version` and `pyproject.toml` currently sit at 3.10 and bump to 3.11+ during the `deepagents` migration). You manage Python packages and the virtual environment with `uv` and `uv.lock`.
+The orchestrator requires Python 3.11 or newer (`>=3.11` in `pyproject.toml`, `3.12` in `.python-version`) to run `deepagents`. You manage Python packages and the virtual environment with `uv` and `uv.lock`.
 
 Configuration values load from a local `.env` file through `python-dotenv>=1.0.1`. Node.js 18 or newer is required to run Playwright browser binaries.
 
@@ -36,7 +36,7 @@ Every stage requests its client through `langchain-openai` and a shared `get_mod
 - Fast model for intent extraction and triage classification.
 - Coding model for fix planning and patch generation.
 
-Exact OpenAI model identifiers for each tier are not pinned in code yet.
+Default model identifiers in `src/orchestrator/models.py` are `gpt-6-luna` for vision and triage and `gpt-6.1-terra` for coding. Override any tier via `OPENAI_VISION_MODEL`, `OPENAI_TRIAGE_MODEL`, or `OPENAI_CODING_MODEL` in `.env`.
 
 ## Agent orchestration and schemas
 
@@ -69,7 +69,7 @@ Code edits and Playwright tests run inside disposable sandboxes that destroy the
 Two complementary layers record agent behavior outside the disposable sandboxes:
 
 - **Braintrust.** Planned for LLM tracing, prompt and pipeline evaluations, dataset scoring, and regression tracking across runs. The Braintrust SDK is not in `pyproject.toml` yet.
-- **Event log.** Planned as an external append-only JSONL file, with an option to move to a database later. It records tool calls, stage transitions, errors, artifact paths, and token costs.
+- **Event log.** Implemented in `src/orchestrator/event_logger.py` as an external append-only JSONL file, with an option to move to a database later. It currently records `stage_started`, `stage_completed`, and `stage_failed` events outside disposable sandboxes; per-tool and token-cost logging are planned.
 
 ## Real-time streaming UI
 
@@ -81,6 +81,49 @@ The live progress view is decoupled from agent execution so client connections d
 
 None of the streaming components are installed in the repository yet.
 
+## VPS hosting and external triggers
+
+The always-on control plane and remote development environment live on a Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`, 4 vCPU, 16 GB RAM, 200 GB NVMe).
+
+```mermaid
+flowchart LR
+  SRC["External Event (GitHub Issue, Slack, Web Form)"] -->|"HTTPS POST webhook"| TUN["Cloudflare Tunnel + Access"]
+  TUN -->|"127.0.0.1:8000"| API["FastAPI Receiver (HMAC + repo/actor/label allowlist)"]
+  API -->|"enqueue job (202 Accepted)"| Q["Redis Queue"]
+  Q --> W["Background Worker (Stages 1-4 + Deep Agents)"]
+  W -->|"docker run --rm (no .env, 2 GB cap)"| BOX["Disposable Sandbox Container (target repo + Playwright)"]
+  W <-->|"narrow MCP tools"| MCP["MCP Server (VPS)"]
+  MCP <--> DB["Postgres + pgvector + tsvector (VPS)"]
+```
+
+- **Secret boundary.** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets.
+- **Webhook security.** External triggers are planned only after Stages 3 and 4 work from the CLI. When enabled, the FastAPI receiver verifies webhook HMAC signatures with `hmac.compare_digest` and a replay window, enforces a repo, actor, and trigger-label allowlist, returns `202 Accepted`, and hands execution to background workers.
+- **Ingress.** Cloudflare Tunnel (`cloudflared`) exposes the receiver over HTTPS without opening inbound ports `80` or `443` on `ufw`.
+
+## Agent memory and knowledge pool (planned)
+
+To let future OneUp workflows learn from lead interactions and chat comments without bloating prompts, persistent memory runs inside a Docker container on the VPS using **Postgres + `pgvector` + full-text search (`tsvector`)**.
+
+Keeping relational data, exact keyword search, and vector embeddings in one Postgres instance avoids running a separate vector database and matches LangGraph's built-in Postgres store.
+
+### Three-tier memory schema
+
+1. **Episodic log (`interactions`).** Append-only raw events (`lead_id`, `channel`, `author`, `body`, `created_at`). Source of truth, never overwritten.
+2. **Semantic facts (`lead_memories`).** Structured facts extracted after each interaction with `source_interaction_id`, `valid_from`, and `superseded_by` so updated facts replace stale ones instead of contradicting them. Stores the `pgvector` embedding and `tsvector` index for hybrid search.
+3. **Procedural rules (`playbooks`).** Human-approved lessons learned from corrections. The model never auto-mutates production rules without review.
+
+An **MCP server** on the VPS sits in front of Postgres and exposes narrow, audited tools (`get_lead_profile`, `search_memories`, `log_interaction`) rather than raw SQL.
+
+### Reference studies and benchmarks
+
+- [CoALA: Cognitive Architectures for Language Agents (arXiv:2309.02427)](https://arxiv.org/abs/2309.02427) — Episodic, semantic, and procedural memory model.
+- [MemGPT (arXiv:2310.08560)](https://arxiv.org/abs/2310.08560) — Paging memory between a bounded context window and persistent storage.
+- [Anthropic: Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents) — Practical guide to workflows versus autonomous agents.
+- [LangChain: Context Engineering](https://www.langchain.com/blog/context-engineering) — Writing, selecting, compressing, and isolating agent context.
+- [LangGraph](https://github.com/langchain-ai/langgraph) — Checkpointers and cross-thread persistent stores.
+- [LongMemEval (arXiv:2410.10813)](https://arxiv.org/abs/2410.10813) — Benchmarks extraction, multi-session reasoning, temporal reasoning, knowledge updates, and abstention.
+- [LoCoMo (arXiv:2402.17753)](https://arxiv.org/abs/2402.17753) — Benchmarks long-term recall across multi-session conversations.
+
 ## Environment variables
 
 The repository template in `.env.example` defines current credentials. Planned integrations add the remaining variables below.
@@ -88,16 +131,17 @@ The repository template in `.env.example` defines current credentials. Planned i
 | Variable | Service | Required for | Status in `.env.example` |
 | --- | --- | --- | --- |
 | `OPENAI_API_KEY` | OpenAI API | All LLM and vision calls | Present |
-| `MODAL_TOKEN_ID` | Modal | Remote Modal Sandboxes | Present, commented out |
-| `MODAL_TOKEN_SECRET` | Modal | Remote Modal Sandboxes | Present, commented out |
+| `OPENAI_VISION_MODEL` / `OPENAI_TRIAGE_MODEL` / `OPENAI_CODING_MODEL` | OpenAI API | Optional per-tier model overrides | Optional (defaults in `models.py`) |
+| `MODAL_TOKEN_ID` | Modal | Optional burst Modal Sandboxes | Present, commented out |
+| `MODAL_TOKEN_SECRET` | Modal | Optional burst Modal Sandboxes | Present, commented out |
 | `BRAINTRUST_API_KEY` | Braintrust | Tracing and eval uploads | Planned, not yet added |
-| `REDIS_URL` | Redis Streams | Publishing and subscribing to stage events | Planned, not yet added |
+| `REDIS_URL` | Redis Streams | Queueing jobs and streaming stage events | Planned, not yet added |
+| `DATABASE_URL` | Postgres + `pgvector` | Persistent memory store and audit log | Planned, not yet added |
 
 ## Open hosting and architecture decisions
 
 These choices are not finalized yet and remain open for you to decide:
 
-- **Orchestrator service host.** Where the Python API and worker process will deploy in production, such as Modal, Fly.io, Railway, or a cloud container service.
 - **Model IDs per tier.** Specific OpenAI model names for vision, triage, and coding stages.
-- **Redis and SSE host.** Managed Redis provider and host for the SSE server.
 - **Frontend stack and host.** Framework and hosting platform for the Live Timeline UI.
+- **Burst sandbox threshold.** When to keep per-run sandboxes in Docker on KVM 4 versus bursting to `langchain-modal` `ModalSandbox`.

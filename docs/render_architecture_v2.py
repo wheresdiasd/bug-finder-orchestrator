@@ -350,7 +350,7 @@ def render():
     draw.text((30 * S, 18 * S), "Bug Finder Orchestrator", fill=TITLE_COLOR, font=f_sans(26, "bold"))
     draw.text(
         (30 * S, 54 * S),
-        "Python + LangChain (OpenAI) + Playwright + Disposable Sandboxes (Local -> Modal) + Real-Time Streaming UI",
+        "Python 3.11+ + LangChain Deep Agents (OpenAI) + Playwright + Disposable Sandboxes (Local -> Modal)",
         fill=SUBTITLE_COLOR,
         font=f_sans(13.5, "reg"),
     )
@@ -426,9 +426,9 @@ def render():
         [
             ("with_structured_output", "mono"),
             ("Pydantic BugIntent:", "med"),
-            ("• page", "mono_dim"),
+            ("• is_bug_report, page", "mono_dim"),
             ("• expected, actual", "mono_dim"),
-            ("• missing_info", "mono_dim"),
+            ("• possible_failure", "mono_dim"),
         ],
         C_STAGE,
         badge="STAGE 1",
@@ -442,8 +442,8 @@ def render():
         "Repro & Classify",
         [
             ("Single combined repro + triage:", "med"),
-            ("feature_map.md + grep/read_file", "mono_dim"),
-            ("(no vector DB) + scratch Playwright", "reg"),
+            ("feature_map.md + deepagents FS", "mono_dim"),
+            ("(no vector DB) + ReproPlan JSON", "reg"),
             ("-> DiagnosticReport tag:", "med"),
             ("ui_functional | data_state", "mono_dim"),
             ("config_env | infra_dependency", "mono_dim"),
@@ -478,8 +478,8 @@ def render():
         "Fixer & Verify",
         [
             ("Applies patch in sandbox", "reg"),
-            ("Re-runs test file:", "reg"),
-            (".scratch/repro.spec.ts", "mono_dim"),
+            ("Replays saved plan:", "reg"),
+            ("repro_plan.json", "mono_dim"),
             ("until FAIL -> PASS", "med"),
             ("(within max retries)", "reg"),
         ],
@@ -494,7 +494,7 @@ def render():
     draw_arrow(draw, [(170, mid_y), (190, mid_y)], ARROW_MAIN, width=2.4)
 
     draw_arrow(draw, [(374, mid_y), (444, mid_y)], ARROW_MAIN, width=2.4)
-    draw_pill(draw, 409, 416, "complete", ARROW_MAIN, font_size=9.8, pad_x=6.0)
+    draw_pill(draw, 409, 416, "bug report", ARROW_MAIN, font_size=9.8, pad_x=6.0)
 
     draw_arrow(draw, [(706, mid_y), (778, mid_y)], ARROW_MAIN, width=2.4)
     draw_pill(draw, 742, 416, "code bug", ARROW_MAIN, font_size=9.8, pad_x=6.0)
@@ -514,15 +514,15 @@ def render():
 
     draw_node(
         draw, 46, 696, 192, 224,
-        "Ask User / Clarify",
+        "Halt (Not a Bug)",
         [
-            ("Halts pipeline early", "med"),
-            ("when missing_info is", "reg"),
-            ("non-empty", "reg"),
+            ("Stops pipeline early", "med"),
+            ("when is_bug_report", "reg"),
+            ("is False (not_a_bug)", "reg"),
             ("", "spacer"),
-            ("Requests missing", "reg"),
-            ("preconditions (auth", "reg"),
-            ("role, exact steps)", "reg"),
+            ("Vague bug reports", "reg"),
+            ("proceed as", "reg"),
+            ("exploratory_fallback", "mono_dim"),
         ],
         C_HUMAN,
         badge="GATE 1",
@@ -562,11 +562,11 @@ def render():
         draw, 494, 696, 222, 224,
         "Monorepo + Feature Map",
         [
-            ("Clean golden copy", "med"),
-            ("cloned per run", "med"),
+            ("deepagents Filesystem", "med"),
+            ("(virtual_mode / Modal)", "med"),
             ("", "spacer"),
-            ("Direct grep / read / edit", "mono_dim"),
-            ("Reads feature_map.md", "reg"),
+            ("ls / glob / grep / read", "mono_dim"),
+            ("Deny .env & node_modules", "reg"),
             ("", "spacer"),
             ("Destroyed on session exit", "reg"),
         ],
@@ -580,8 +580,8 @@ def render():
         draw, 736, 696, 240, 224,
         "Playwright Runner",
         [
-            ("Runs .scratch/repro.spec.ts", "mono_dim"),
-            ("with --trace=on", "mono_dim"),
+            ("Runs declarative", "reg"),
+            ("repro_plan.json + trace", "mono_dim"),
             ("", "spacer"),
             ("Captures runtime proof:", "med"),
             ("• console errors", "reg"),
@@ -620,7 +620,7 @@ def render():
     # =========================================================================
     # Amber Gate 1: Stage 1 -> Ask User / Clarify
     draw_arrow(draw, [(282, 552), (282, 622), (142, 622), (142, 694)], ARROW_HUMAN, width=2.4)
-    draw_pill(draw, 212, 622, "missing_info", ARROW_HUMAN, font_size=10.2)
+    draw_pill(draw, 212, 622, "not_a_bug", ARROW_HUMAN, font_size=10.2)
 
     # Amber Gate 2: Stage 2 (left) -> Human / Ops Review
     draw_arrow(draw, [(486, 552), (486, 622), (348, 622), (348, 694)], ARROW_HUMAN, width=2.4)
