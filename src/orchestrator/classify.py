@@ -1,4 +1,4 @@
-"""Classify stage: produce DiagnosticReport from proof and apply Gate 2B."""
+"""Classify stage: produce DiagnosticReport from ReproProof and enforce Gate 2B."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from src.orchestrator.stage2_prompts import build_step_c_messages
 from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationSummary,
+    ReproOutcome,
+    ReproProof,
     Stage2Result,
     TriageTag,
 )
@@ -30,16 +32,17 @@ def run_classify(
     model: Any = None,
     logger: EventLogger | None = None,
 ) -> Stage2Result:
-    """Classify the bug from investigation and Playwright proof, then evaluate Gate 2B."""
+    """Classify the bug from investigation and ReproProof, enforcing deterministic Gate 2B."""
     intent = state.get("intent")
     raw_inv = state["scratchpad"].get("investigation")
-    proof = state["scratchpad"].get("repro_proof")
-    if intent is None or raw_inv is None or proof is None:
+    raw_proof = state["scratchpad"].get("repro_proof")
+    if intent is None or raw_inv is None or raw_proof is None:
         raise ValueError("Classify stage requires intent, investigation, and repro_proof in state.")
 
     investigation = InvestigationSummary.model_validate(raw_inv)
+    proof = ReproProof.model_validate(raw_proof)
     run_id = state["run_id"]
-    _log(logger, run_id, EventType.STAGE_STARTED, {"repro_outcome": proof.get("outcome")})
+    _log(logger, run_id, EventType.STAGE_STARTED, {"repro_outcome": proof.outcome.value})
 
     try:
         llm = model or get_model(StageName.CLASSIFY)
@@ -48,13 +51,21 @@ def run_classify(
         )
         if diagnosis is None:
             raise RuntimeError("Classify stage returned no structured DiagnosticReport.")
-        diagnosis.repro_plan_path = diagnosis.repro_plan_path or proof.get("repro_plan_path")
+        diagnosis.repro_script_path = diagnosis.repro_script_path or proof.repro_script_path
     except Exception as exc:
         state["status"] = RunStatus.FAILED
         _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    proceed = diagnosis.reproduced and diagnosis.triage_tag in CODE_BUG_TAGS and diagnosis.confidence >= MIN_CONFIDENCE
+    if proof.outcome != ReproOutcome.ASSERTION_FAILED:
+        diagnosis.reproduced = False
+
+    proceed = (
+        proof.outcome == ReproOutcome.ASSERTION_FAILED
+        and diagnosis.reproduced
+        and diagnosis.triage_tag in CODE_BUG_TAGS
+        and diagnosis.confidence >= MIN_CONFIDENCE
+    )
     status = RunStatus.COMPLETE if proceed else RunStatus.ESCALATED
     result = Stage2Result(status=status, proceed_to_stage3=proceed, diagnosis=diagnosis)
     state["diagnosis"] = diagnosis.model_dump(mode="json")

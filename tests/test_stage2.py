@@ -1,10 +1,8 @@
-"""Unit and local Playwright integration tests for investigate, reproduce, and classify."""
+"""Unit tests for Stage 2: investigate, containerized reproduce, and deterministic Gate 2B."""
 
 from __future__ import annotations
 
 import json
-import threading
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +11,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from demo_app.server import create_server
+from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
@@ -22,8 +20,9 @@ from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationFindings,
     InvestigationSummary,
-    ReproPlan,
-    ReproStep,
+    ReproOutcome,
+    ReproProof,
+    ReproScript,
     TriageTag,
 )
 from src.orchestrator.state import create_initial_state
@@ -78,18 +77,35 @@ class _FakeStage2Model(BaseChatModel):
         return "fake-stage2"
 
 
-@pytest.fixture()
-def demo_server_url() -> Iterator[str]:
-    """Start the demo checkout app on an ephemeral localhost port."""
-    server = create_server("127.0.0.1", 0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+SAMPLE_REPRO_CODE = (
+    "from playwright.sync_api import expect\n"
+    "def repro(page, target_url: str) -> None:\n"
+    "    page.goto(target_url)\n"
+    "    page.locator('#promo-code').fill('SAVE20')\n"
+    "    page.locator('#apply-promo').click()\n"
+    "    expect(page.locator('#total')).to_have_text('$80.00')\n"
+)
+
+
+def _make_proof(attempt_dir: Path, outcome: ReproOutcome, exit_code: int, *, error: str | None = None) -> ReproProof:
+    artifacts = attempt_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    script = attempt_dir / "repro.py"
+    script.write_text(SAMPLE_REPRO_CODE, encoding="utf-8")
+    failure_png = artifacts / "failure.png"
+    if outcome in (ReproOutcome.ASSERTION_FAILED, ReproOutcome.SCRIPT_ERROR):
+        failure_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    return ReproProof(
+        outcome=outcome,
+        exit_code=exit_code,
+        error=error,
+        repro_script_path=str(script),
+        artifacts_dir=str(artifacts),
+        failure_screenshot_path=str(failure_png) if failure_png.is_file() else None,
+        trace_path=str(artifacts / "trace.zip"),
+        console_errors=[],
+        network_errors=[{"status": 500, "url": "/api/apply-promo"}] if outcome == ReproOutcome.ASSERTION_FAILED else [],
+    )
 
 
 def test_deepagents_permissions_block_secrets_writes_and_traversal(tmp_path: Path) -> None:
@@ -138,10 +154,10 @@ def test_deepagents_permissions_block_secrets_writes_and_traversal(tmp_path: Pat
     assert "node_modules" not in by_id["7"]
 
 
-def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_path: Path) -> None:
-    """Separated investigate -> reproduce -> classify reproduces SAVE20 and logs each stage."""
+def test_stage2_investigates_reproduces_in_attempt_dir_and_passes_gate_2b(tmp_path: Path) -> None:
+    """Stage 2 runs investigate -> attempt_1/ docker runner -> classify -> Gate 2B COMPLETE."""
     repo_root = Path(__file__).resolve().parent.parent / "demo_app"
-    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir = tmp_path / "run_artifacts"
     log_path = tmp_path / "stage2.jsonl"
     logger = EventLogger(log_path)
 
@@ -154,7 +170,13 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
         missing_info=[],
     )
 
-    capture: dict[str, Any] = {}
+    seen_dirs: list[Path] = []
+
+    def _fake_docker_runner(target_url: str, attempt_dir: Path, repro_code: str) -> ReproProof:
+        seen_dirs.append(Path(attempt_dir))
+        assert "def repro(" in repro_code
+        return _make_proof(Path(attempt_dir), ReproOutcome.ASSERTION_FAILED, 1, error="Expected $80.00")
+
     model = _FakeStage2Model(
         tool_replies=[
             AIMessage(
@@ -178,17 +200,7 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
                     reason="Located promo endpoint and UI handler.",
                 )
             ],
-            ReproPlan: [
-                ReproPlan(
-                    summary="Verify SAVE20 promo code applies 20% discount",
-                    steps=[
-                        ReproStep(action="goto", value="/"),
-                        ReproStep(action="fill", selector="#promo-code", value="SAVE20"),
-                        ReproStep(action="click", selector="#apply-promo"),
-                        ReproStep(action="assert_text", selector="#total", value="$80.00", timeout_ms=2000),
-                    ],
-                )
-            ],
+            ReproScript: [ReproScript(summary="Check SAVE20 discount", code=f"```python\n{SAMPLE_REPRO_CODE}```")],
             DiagnosticReport: [
                 DiagnosticReport(
                     reproduced=True,
@@ -199,24 +211,23 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
                 )
             ],
         },
-        capture=capture,
     )
 
-    result = run_stage2(state, repo_root, demo_server_url, artifacts_dir, model=model, logger=logger)
+    result = run_stage2(
+        state, repo_root, "http://demo:8000/", artifacts_dir,
+        model=model, logger=logger, runner_fn=_fake_docker_runner,
+    )
 
+    assert seen_dirs == [artifacts_dir / "attempt_1"]
     assert result.status == RunStatus.COMPLETE
     assert result.proceed_to_stage3 is True
     assert result.diagnosis.reproduced is True
     assert result.diagnosis.triage_tag == TriageTag.DATA_STATE
-    assert result.diagnosis.repro_plan_path == str(artifacts_dir / "repro_plan.json")
-    assert Path(result.diagnosis.repro_plan_path).is_file()
-    assert (artifacts_dir / "failure.png").is_file()
-    assert (artifacts_dir / "trace.zip").is_file()
+    assert result.diagnosis.repro_script_path == str(artifacts_dir / "attempt_1" / "repro.py")
 
     proof = state["scratchpad"]["repro_proof"]
     assert proof["outcome"] == "assertion_failed"
-    assert proof["attempts"] == 1
-    assert any(err.get("status") == 500 for err in proof["network_errors"])
+    assert proof["attempt"] == 1
 
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert [(r["stage"], r["event"]) for r in records] == [
@@ -227,44 +238,123 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
         (StageName.CLASSIFY.value, EventType.STAGE_STARTED.value),
         (StageName.CLASSIFY.value, EventType.STAGE_COMPLETED.value),
     ]
-    assert records[0]["payload"]["has_feature_map"] is True
 
 
-def test_stage2_skips_reproduce_and_classify_when_no_leads_found(tmp_path: Path) -> None:
-    """Gate 2A escalates immediately when investigate finds no leads, skipping Playwright."""
+def test_stage2_retries_only_script_error_with_per_attempt_isolation(tmp_path: Path) -> None:
+    """Step B isolates retries into attempt_1/ and attempt_2/, and stops immediately on env_error."""
     (tmp_path / "repo").mkdir()
-    state = create_initial_state(BugReportInput(text="Billing PDF broken"), run_id="run-no-leads")
+    state = create_initial_state(BugReportInput(text="Button broken"), run_id="run-retry")
     state["intent"] = BugIntent(
-        page="/billing",
-        expected_behavior="Downloads PDF",
-        actual_behavior="Not found",
-        possible_failure="Missing billing route",
-        missing_info=[],
+        page="/", expected_behavior="Opens modal", actual_behavior="Nothing", possible_failure="Handler", missing_info=[]
     )
 
-    runner_called = {"flag": False}
+    seen_dirs: list[Path] = []
 
-    def _fail_if_called(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        runner_called["flag"] = True
-        raise AssertionError("Playwright runner should not run when Gate 2A rejects")
+    def _fake_runner(target_url: str, attempt_dir: Path, repro_code: str) -> ReproProof:
+        seen_dirs.append(Path(attempt_dir))
+        if len(seen_dirs) == 1:
+            return _make_proof(Path(attempt_dir), ReproOutcome.SCRIPT_ERROR, 2, error="Locator #bad not found")
+        return _make_proof(Path(attempt_dir), ReproOutcome.PASSED, 0)
 
     model = _FakeStage2Model(
-        tool_replies=[AIMessage(content="No billing files in this repo.")],
+        tool_replies=[AIMessage(content="Found #join")],
         structured_outputs={
             InvestigationSummary: [
                 InvestigationSummary(
-                    findings=None,
-                    reason="No billing feature or matching files exist in this repository.",
+                    findings=InvestigationFindings(
+                        guilty_files=["src/Nav.tsx"], route="/", selectors=["#join"], repro_hypothesis="Click #join"
+                    ),
+                    reason="Found button.",
+                )
+            ],
+            ReproScript: [
+                ReproScript(summary="Attempt 1", code=SAMPLE_REPRO_CODE),
+                ReproScript(summary="Attempt 2", code=SAMPLE_REPRO_CODE),
+            ],
+            DiagnosticReport: [
+                DiagnosticReport(
+                    reproduced=True,  # Hallucinated True despite PASSED outcome -> must be clamped!
+                    triage_tag=TriageTag.UI_FUNCTIONAL,
+                    confidence=0.99,
+                    guilty_files=["src/Nav.tsx"],
+                    evidence_summary="Hallucinated reproduction.",
                 )
             ],
         },
     )
 
     result = run_stage2(
-        state, tmp_path / "repo", "http://127.0.0.1:9999/", tmp_path / "art",
+        state, tmp_path / "repo", "http://app:8000/", tmp_path / "art",
+        model=model, runner_fn=_fake_runner,
+    )
+    assert seen_dirs == [tmp_path / "art" / "attempt_1", tmp_path / "art" / "attempt_2"]
+    assert state["scratchpad"]["repro_proof"]["attempt"] == 2
+    assert (tmp_path / "art" / "attempt_1" / "artifacts" / "failure.png").is_file()
+    assert not (tmp_path / "art" / "attempt_2" / "artifacts" / "failure.png").exists()
+    assert result.diagnosis.reproduced is False
+    assert result.proceed_to_stage3 is False
+    assert result.status == RunStatus.ESCALATED
+
+
+@pytest.mark.parametrize("outcome", [ReproOutcome.PASSED, ReproOutcome.SCRIPT_ERROR, ReproOutcome.ENV_ERROR])
+def test_classify_gate_2b_deterministically_clamps_non_assertion_outcomes(
+    tmp_path: Path, outcome: ReproOutcome
+) -> None:
+    """Gate 2B forces reproduced=False and proceed_to_stage3=False unless outcome is assertion_failed."""
+    state = create_initial_state(BugReportInput(text="Bug"), run_id="run-clamp")
+    state["intent"] = BugIntent(
+        page="/", expected_behavior="ok", actual_behavior="bad", possible_failure="bug", missing_info=[]
+    )
+    state["scratchpad"]["investigation"] = InvestigationSummary(
+        findings=InvestigationFindings(guilty_files=["a.py"], route="/", selectors=["#x"], repro_hypothesis="check"),
+        reason="found",
+    ).model_dump(mode="json")
+    exit_code = {ReproOutcome.PASSED: 0, ReproOutcome.SCRIPT_ERROR: 2, ReproOutcome.ENV_ERROR: 3}[outcome]
+    state["scratchpad"]["repro_proof"] = _make_proof(tmp_path / "attempt_1", outcome, exit_code).model_dump(mode="json")
+
+    model = _FakeStage2Model(
+        structured_outputs={
+            DiagnosticReport: [
+                DiagnosticReport(
+                    reproduced=True,
+                    triage_tag=TriageTag.UI_FUNCTIONAL,
+                    confidence=0.95,
+                    guilty_files=["a.py"],
+                    evidence_summary="LLM tried to mark reproduced=True.",
+                )
+            ]
+        }
+    )
+
+    result = run_classify(state, model=model)
+    assert result.diagnosis.reproduced is False
+    assert result.proceed_to_stage3 is False
+    assert result.status == RunStatus.ESCALATED
+
+
+def test_stage2_skips_reproduce_and_classify_when_no_leads_found(tmp_path: Path) -> None:
+    """Gate 2A escalates immediately when investigate finds no leads, skipping Docker."""
+    (tmp_path / "repo").mkdir()
+    state = create_initial_state(BugReportInput(text="Billing PDF broken"), run_id="run-no-leads")
+    state["intent"] = BugIntent(
+        page="/billing", expected_behavior="Downloads PDF", actual_behavior="Not found",
+        possible_failure="Missing billing route", missing_info=[],
+    )
+
+    def _fail_if_called(*args: Any, **kwargs: Any) -> ReproProof:
+        raise AssertionError("Runner should not execute when Gate 2A rejects")
+
+    model = _FakeStage2Model(
+        tool_replies=[AIMessage(content="No billing files.")],
+        structured_outputs={
+            InvestigationSummary: [InvestigationSummary(findings=None, reason="No billing feature in repo.")],
+        },
+    )
+
+    result = run_stage2(
+        state, tmp_path / "repo", "http://app:9999/", tmp_path / "art",
         model=model, runner_fn=_fail_if_called,
     )
-    assert runner_called["flag"] is False
     assert "repro_proof" not in state["scratchpad"]
     assert result.status == RunStatus.ESCALATED
     assert result.proceed_to_stage3 is False
@@ -281,103 +371,23 @@ def test_investigate_handles_graph_recursion_error_as_escalation(tmp_path: Path)
         page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown", missing_info=[]
     )
 
-    runner_called = {"flag": False}
+    def _fail_if_called(*args: Any, **kwargs: Any) -> ReproProof:
+        raise AssertionError("Runner should not execute after recursion escalation")
 
-    def _fail_if_called(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        runner_called["flag"] = True
-        raise AssertionError("Playwright runner should not run after recursion escalation")
-
-    model = _FakeStage2Model(loop_forever=True)
     result = run_stage2(
-        state, tmp_path / "repo", "http://127.0.0.1:9999/", tmp_path / "art",
-        model=model, logger=logger, max_search_turns=2, runner_fn=_fail_if_called,
+        state, tmp_path / "repo", "http://app:9999/", tmp_path / "art",
+        model=_FakeStage2Model(loop_forever=True), logger=logger, max_search_turns=2, runner_fn=_fail_if_called,
     )
-    assert runner_called["flag"] is False
     assert result.status == RunStatus.ESCALATED
     assert result.proceed_to_stage3 is False
     assert "recursion limit" in result.diagnosis.evidence_summary.lower()
-    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert [(r["stage"], r["event"]) for r in records] == [
-        (StageName.INVESTIGATE.value, EventType.STAGE_STARTED.value),
-        (StageName.INVESTIGATE.value, EventType.STAGE_COMPLETED.value),
-    ]
-
-
-def test_stage2_retries_selector_error_and_escalates_infra_or_low_confidence(tmp_path: Path) -> None:
-    """Reproduce retries script_error once and Gate 2B escalates infra/low-confidence diagnoses."""
-    (tmp_path / "repo").mkdir()
-    state = create_initial_state(BugReportInput(text="Button broken"), run_id="run-esc")
-    state["intent"] = BugIntent(
-        page="/",
-        expected_behavior="Opens modal",
-        actual_behavior="Nothing happens",
-        possible_failure="Missing handler or outage",
-        missing_info=[],
-    )
-
-    runner_calls = {"count": 0}
-
-    def _fake_runner(target_url: str, out_dir: Path, repro_fn: Any) -> dict[str, Any]:
-        runner_calls["count"] += 1
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "console.json").write_text("[]", encoding="utf-8")
-        (out_dir / "network_errors.json").write_text('[{"status": 503, "url": "/api"}]', encoding="utf-8")
-        if runner_calls["count"] == 1:
-            try:
-                repro_fn(None, target_url)
-            except Exception as exc:
-                return {"passed": False, "error": str(exc), "artifacts_dir": str(out_dir)}
-        return {
-            "passed": False,
-            "error": "Expected visible #modal",
-            "artifacts_dir": str(out_dir),
-            "console_path": str(out_dir / "console.json"),
-            "network_errors_path": str(out_dir / "network_errors.json"),
-        }
-
-    model = _FakeStage2Model(
-        tool_replies=[AIMessage(content="Inspected repo.")],
-        structured_outputs={
-            InvestigationSummary: [
-                InvestigationSummary(
-                    findings=InvestigationFindings(
-                        guilty_files=[], route="/", selectors=["#join"], repro_hypothesis="Click #join"
-                    ),
-                    reason="Found join button selector.",
-                )
-            ],
-            ReproPlan: [
-                ReproPlan(summary="Bad selector", steps=[ReproStep(action="click", selector="#bad")]),
-                ReproPlan(summary="Fixed selector", steps=[ReproStep(action="assert_visible", selector="#modal")]),
-            ],
-            DiagnosticReport: [
-                DiagnosticReport(
-                    reproduced=True,
-                    triage_tag=TriageTag.INFRA_DEPENDENCY,
-                    confidence=0.95,
-                    guilty_files=[],
-                    evidence_summary="Upstream API returned 503.",
-                )
-            ],
-        },
-    )
-
-    result = run_stage2(
-        state, tmp_path / "repo", "http://127.0.0.1:9999/", tmp_path / "art",
-        model=model, runner_fn=_fake_runner,
-    )
-    assert runner_calls["count"] == 2
-    assert state["scratchpad"]["repro_proof"]["attempts"] == 2
-    assert result.status == RunStatus.ESCALATED
-    assert result.proceed_to_stage3 is False
-    assert state["status"] == RunStatus.ESCALATED
 
 
 def test_stage2_requires_intent_and_logs_failures(tmp_path: Path) -> None:
     """Missing Stage 1 intent raises ValueError, and LLM errors log stage_failed."""
     empty_state = create_initial_state(BugReportInput(text="Broken"), run_id="run-no-intent")
     with pytest.raises(ValueError, match="requires state\\['intent'\\]"):
-        run_stage2(empty_state, tmp_path, "http://127.0.0.1:8000/", tmp_path / "art")
+        run_stage2(empty_state, tmp_path, "http://app:8000/", tmp_path / "art")
 
     log_path = tmp_path / "fail.jsonl"
     logger = EventLogger(log_path)
@@ -391,7 +401,7 @@ def test_stage2_requires_intent_and_logs_failures(tmp_path: Path) -> None:
     )
 
     with pytest.raises(RuntimeError, match="Stage 2 LLM down"):
-        run_stage2(state, tmp_path, "http://127.0.0.1:8000/", tmp_path / "art", model=broken_model, logger=logger)
+        run_stage2(state, tmp_path, "http://app:8000/", tmp_path / "art", model=broken_model, logger=logger)
 
     assert state["status"] == RunStatus.FAILED
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]

@@ -10,9 +10,9 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.schemas import RunStatus
-from src.orchestrator.stage2_schemas import DiagnosticReport, Stage2Result, TriageTag
+from src.orchestrator.stage2_schemas import DiagnosticReport, ReproProof, Stage2Result, TriageTag
 from src.orchestrator.state import SharedState
-from src.sandbox.runner import run_repro
+from src.sandbox.docker_runner import run_in_docker
 
 
 def run_stage2(
@@ -24,7 +24,7 @@ def run_stage2(
     logger: EventLogger | None = None,
     max_search_turns: int = 6,
     max_repro_retries: int = 2,
-    runner_fn: Callable[..., dict[str, Any]] = run_repro,
+    runner_fn: Callable[..., ReproProof] = run_in_docker,
 ) -> Stage2Result:
     """Coordinate independent investigate, reproduce, and classify stages with early exit."""
     inv_result = run_investigate(

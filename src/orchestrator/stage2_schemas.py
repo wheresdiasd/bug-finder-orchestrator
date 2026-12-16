@@ -1,7 +1,7 @@
-"""Pydantic schemas and triage enum for Stage 2 reproduction and classification."""
+"""Pydantic schemas and enums for Stage 2 investigation, reproduction, and classification."""
 
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,15 @@ class TriageTag(str, Enum):
     INFRA_DEPENDENCY = "infra_dependency"
     UNREPRODUCIBLE = "unreproducible"
     OTHER = "other"
+
+
+class ReproOutcome(str, Enum):
+    """Strict reproduction outcomes mapped from container exit codes (0/1/2/3)."""
+
+    PASSED = "passed"
+    ASSERTION_FAILED = "assertion_failed"
+    SCRIPT_ERROR = "script_error"
+    ENV_ERROR = "env_error"
 
 
 class InvestigationFindings(BaseModel):
@@ -60,41 +69,37 @@ class InvestigateResult(BaseModel):
     summary: InvestigationSummary
 
 
-class ReproStep(BaseModel):
-    """One declarative browser action or assertion executed by Playwright."""
+class ReproScript(BaseModel):
+    """LLM-generated Playwright repro.py module executed inside Docker."""
 
-    action: Literal[
-        "goto",
-        "scroll",
-        "click",
-        "fill",
-        "press",
-        "wait_ms",
-        "assert_visible",
-        "assert_text",
-        "assert_url_contains",
-    ]
-    selector: str | None = Field(default=None, description="CSS selector for element actions.")
-    value: str | None = Field(default=None, description="Route, text, key, scroll offset, or expected value.")
-    timeout_ms: int = Field(default=3000, ge=100, le=30000)
+    summary: str = Field(description="Short description of what repro.py checks.")
+    code: str = Field(min_length=20, description="Complete Python source defining repro(page, target_url).")
 
 
-class ReproPlan(BaseModel):
-    """Declarative, replayable Playwright reproduction plan for Step B and Stage 4."""
+class ReproProof(BaseModel):
+    """Typed proof parsed from a single containerized Playwright attempt."""
 
-    summary: str = Field(description="Short description of what this repro checks.")
-    steps: list[ReproStep] = Field(min_length=1, max_length=15)
+    outcome: ReproOutcome
+    exit_code: int
+    error: str | None = None
+    attempt: int = Field(default=1, ge=1)
+    repro_script_path: str
+    artifacts_dir: str
+    failure_screenshot_path: str | None = None
+    trace_path: str | None = None
+    console_errors: list[dict[str, Any]] = Field(default_factory=list)
+    network_errors: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DiagnosticReport(BaseModel):
     """Evidence-backed classification produced by Step C of Stage 2."""
 
-    reproduced: bool = Field(description="True only if Playwright confirmed the reported failure.")
+    reproduced: bool = Field(description="True only when proof.outcome is 'assertion_failed'.")
     triage_tag: TriageTag
     confidence: float = Field(ge=0.0, le=1.0)
     guilty_files: list[str] = Field(default_factory=list)
     evidence_summary: str = Field(description="Concise summary of code and browser proof.")
-    repro_plan_path: str | None = None
+    repro_script_path: str | None = None
 
 
 class Stage2Result(BaseModel):
