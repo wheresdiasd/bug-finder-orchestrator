@@ -60,6 +60,8 @@ def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
         artifacts = attempt_dir / "artifacts"
         (artifacts / "console.json").write_text('[{"type": "error", "text": "boom"}]', encoding="utf-8")
         (artifacts / "network_errors.json").write_text('[{"status": 500, "url": "/api"}]', encoding="utf-8")
+        if exit_code in (0, 1, 2, 3):
+            (artifacts / "result.json").write_text(f'{{"exit_code": {exit_code}}}', encoding="utf-8")
         if exit_code in (1, 2):
             (artifacts / "failure.png").write_bytes(b"\x89PNG\r\n\x1a\n")
             (artifacts / "error.txt").write_text("AssertionError: expected $80.00", encoding="utf-8")
@@ -96,6 +98,17 @@ def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> 
     proof_err = run_in_docker("http://demo:8000/", tmp_path / "a2", "def repro(p, u): pass", run_cmd=_oserror)
     assert proof_err.outcome == ReproOutcome.ENV_ERROR
     assert proof_err.exit_code == 3
+
+
+def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_path: Path) -> None:
+    """Unhandled Python crash exiting 1 without result.json must map to env_error, never assertion_failed."""
+    def _crash_exit_1(cmd: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'playwright'")
+
+    proof = run_in_docker("http://demo:8000/", tmp_path / "crash", "def repro(p, u): pass", run_cmd=_crash_exit_1)
+    assert proof.outcome == ReproOutcome.ENV_ERROR
+    assert proof.exit_code == 1
+    assert "ModuleNotFoundError" in (proof.error or "")
 
 
 def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path) -> None:

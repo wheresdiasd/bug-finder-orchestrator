@@ -59,6 +59,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
         (artifacts_dir / "console.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "network_errors.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "error.txt").write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8")
+        (artifacts_dir / "result.json").write_text(json.dumps({"exit_code": EXIT_SCRIPT_ERROR}), encoding="utf-8")
         return EXIT_SCRIPT_ERROR
 
     try:
@@ -119,6 +120,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
         (artifacts_dir / "network_errors.json").write_text(json.dumps(network_errors, indent=2), encoding="utf-8")
         if error_text:
             (artifacts_dir / "error.txt").write_text(error_text, encoding="utf-8")
+        (artifacts_dir / "result.json").write_text(json.dumps({"exit_code": exit_code}), encoding="utf-8")
 
     return exit_code
 

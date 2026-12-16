@@ -62,6 +62,17 @@ def _read_json_list(path: Path) -> list[dict[str, Any]]:
     return data[:MAX_LOG_ITEMS] if isinstance(data, list) else []
 
 
+def _read_sentinel_exit_code(artifacts_dir: Path) -> int | None:
+    result_file = artifacts_dir / "result.json"
+    if not result_file.is_file():
+        return None
+    try:
+        data = json.loads(result_file.read_text(encoding="utf-8"))
+        return int(data["exit_code"])
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def _read_error_text(artifacts_dir: Path, fallback: str | None) -> str | None:
     err_file = artifacts_dir / "error.txt"
     if err_file.is_file():
@@ -97,7 +108,11 @@ def run_in_docker(
     try:
         proc = run_cmd(cmd, capture_output=True, text=True, timeout=timeout_seconds, check=False)
         exit_code = int(proc.returncode)
-        outcome = EXIT_CODE_TO_OUTCOME.get(exit_code, ReproOutcome.ENV_ERROR)
+        sentinel = _read_sentinel_exit_code(artifacts)
+        if sentinel == exit_code and exit_code in EXIT_CODE_TO_OUTCOME:
+            outcome = EXIT_CODE_TO_OUTCOME[exit_code]
+        else:
+            outcome = ReproOutcome.ENV_ERROR
         stderr_fallback = (proc.stderr or proc.stdout or "") if outcome != ReproOutcome.PASSED else None
     except subprocess.TimeoutExpired:
         exit_code = 3
