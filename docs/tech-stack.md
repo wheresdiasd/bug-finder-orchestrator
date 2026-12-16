@@ -13,8 +13,8 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 via `deepagents` |
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
 | Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
-| Browser verification | Playwright and Chromium | Runs inside the execution sandbox | Implemented in `src/orchestrator/repro_exec.py` and `src/sandbox/runner.py` (`playwright>=1.49.0`) |
-| Execution sandboxes | Local `FilesystemBackend`, then `langchain-modal` `ModalSandbox` | Local machine first, then Modal cloud | Local active; `modal>=0.73.0` installed, `langchain-modal` planned for cloud sandbox phase |
+| Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Transitioning from local `repro_exec.py` (`STEP_HANDLERS`) to generated `repro.py` in Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](docs/vps-sandbox-design.md) |
+| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal>=0.73.0` installed for optional burst |
 | Tracing and evaluations | Braintrust | Braintrust cloud | Planned. Not yet added to `pyproject.toml` |
 | Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
@@ -57,12 +57,11 @@ Declarative `FilesystemPermission` rules run first-match-wins:
 
 ## Browser verification and execution sandboxes
 
-Playwright (`playwright>=1.49.0`) with Chromium runs declarative `ReproPlan` steps through `src/sandbox/runner.py` with tracing enabled. Each run captures console errors, HTTP 4xx and 5xx responses, screenshots, `repro_plan.json`, and `trace.zip`.
+Playwright (`playwright>=1.49.0`) with Chromium runs LLM-generated `repro.py` scripts inside disposable per-run Docker containers on the VPS, replacing custom `STEP_HANDLERS` and declarative `ReproPlan` steps. See [vps-sandbox-design.md](docs/vps-sandbox-design.md) for the full container specification, trust boundaries, and exit code contract.
 
-Code edits and Playwright tests run inside disposable sandboxes that destroy their state when a session ends:
-
-- Local prototype phase uses `deepagents` `FilesystemBackend(virtual_mode=True)` on isolated local directories.
-- Production phase swaps the backend to `langchain-modal` `ModalSandbox` hosted on Modal cloud via `modal>=0.73.0`.
+- **Hard no-host-execution rule:** Never execute LLM-generated Playwright scripts directly on the Mac or VPS host. All generated scripts must run inside `docker run --rm` with `--read-only`, `--tmpfs /tmp`, `--cap-drop=ALL`, `--user pwuser`, `--memory=2g`, `--cpus=1`, no mounted secrets, and never `--network=host`.
+- **Exit code and typed proof contract:** `src/sandbox/container_entry.py` maps execution results to strict exit codes (`0` = `passed`, `1` = `assertion_failed`, `2` = `script_error`, `3` = `env_error`). The host wrapper parses those exit codes plus per-attempt artifacts (`attempt_N/` with `console.json`, `network_errors.json`, `failure.png`, `trace.zip`) into a validated `ReproProof`.
+- **Write isolation and optional cloud burst:** Stage 4 isolates code edits inside a detached `git worktree` (with `shutil.copytree` fallback for non-git fixtures) or disposable container before enabling `read_only=False` on `FilesystemBackend(virtual_mode=True)`. `langchain-modal` `ModalSandbox` remains an optional cloud burst target via `modal>=0.73.0`.
 
 ## Observability, evaluations, and telemetry
 
@@ -96,7 +95,7 @@ flowchart LR
   MCP <--> DB["Postgres + pgvector + tsvector (VPS)"]
 ```
 
-- **Secret boundary.** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets.
+- **Secret and network boundaries:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets and never use `--network=host`; see [vps-sandbox-design.md](docs/vps-sandbox-design.md) for full container lockdown specs (no concurrency cap is enforced yet).
 - **Webhook security.** External triggers are planned only after Stages 3 and 4 work from the CLI. When enabled, the FastAPI receiver verifies webhook HMAC signatures with `hmac.compare_digest` and a replay window, enforces a repo, actor, and trigger-label allowlist, returns `202 Accepted`, and hands execution to background workers.
 - **Ingress.** Cloudflare Tunnel (`cloudflared`) exposes the receiver over HTTPS without opening inbound ports `80` or `443` on `ufw`.
 
