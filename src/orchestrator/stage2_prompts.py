@@ -9,11 +9,11 @@ from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_schemas import InvestigationSummary
 
 STEP_A_SYSTEM = (
-    "You are Step A of a bug-finder pipeline: a read-only codebase investigator. "
+    "You are a read-only codebase investigator. "
     "Use ls, glob, grep, and read_file to locate the exact files, route, and UI selectors "
     "involved in the reported bug. Do not edit files or spawn subagents. Start from "
-    "feature_map.md when provided; otherwise search the repo directly and stop once you "
-    "find the relevant handlers and selectors."
+    "feature_map.md when provided; otherwise search the repo directly. If no matching files, "
+    "routes, or selectors exist in the repo, return findings=None and explain why in reason."
 )
 
 STEP_B_SYSTEM = (
@@ -32,14 +32,14 @@ STEP_C_SYSTEM = (
 )
 
 
-def build_step_a_messages(intent: BugIntent, feature_map: str) -> list[SystemMessage | HumanMessage]:
-    """Build initial messages for Step A read-only codebase search."""
-    fm_block = feature_map if feature_map else "(No feature_map.md found — start with ls, glob, or grep.)"
+def build_investigate_user_message(intent: BugIntent, feature_map: str) -> HumanMessage:
+    """Build the initial HumanMessage for the read-only investigation agent."""
+    fm_block = feature_map if feature_map else "(No feature_map.md found; start with ls, glob, or grep.)"
     user_text = (
         f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n"
         f"feature_map.md:\n{fm_block}"
     )
-    return [SystemMessage(content=STEP_A_SYSTEM), HumanMessage(content=user_text)]
+    return HumanMessage(content=user_text)
 
 
 def build_step_b_messages(

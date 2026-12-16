@@ -8,6 +8,9 @@ from src.orchestrator.schemas import StageName
 
 STAGE_TIERS: dict[StageName, str] = {
     StageName.EXTRACT_INTENT: "triage",
+    StageName.INVESTIGATE: "triage",
+    StageName.REPRODUCE: "triage",
+    StageName.CLASSIFY: "triage",
     StageName.REPRO_CLASSIFY: "triage",
     StageName.PLAN_FIX: "coding",
     StageName.FIX_VERIFY: "coding",

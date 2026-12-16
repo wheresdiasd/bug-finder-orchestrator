@@ -19,8 +19,8 @@ class TriageTag(str, Enum):
     OTHER = "other"
 
 
-class InvestigationSummary(BaseModel):
-    """Structured handoff from Step A (read-only guilty-file search)."""
+class InvestigationFindings(BaseModel):
+    """Concrete codebase findings needed to run Playwright reproduction."""
 
     guilty_files: list[str] = Field(
         default_factory=list,
@@ -37,6 +37,27 @@ class InvestigationSummary(BaseModel):
     repro_hypothesis: str = Field(
         description="Concrete hypothesis for how to trigger and verify the failure.",
     )
+
+
+class InvestigationSummary(BaseModel):
+    """Structured output of investigate: findings is None when nothing actionable was found."""
+
+    findings: InvestigationFindings | None = Field(
+        default=None,
+        description="Populated only when matching files, routes, or selectors were found; None otherwise.",
+    )
+    reason: str = Field(
+        default="",
+        description="Brief explanation of the findings, or why no actionable findings exist.",
+    )
+
+
+class InvestigateResult(BaseModel):
+    """Outcome of the investigation node and Gate 2A findings check."""
+
+    status: Literal[RunStatus.COMPLETE, RunStatus.ESCALATED]
+    proceed_to_reproduce: bool
+    summary: InvestigationSummary
 
 
 class ReproStep(BaseModel):

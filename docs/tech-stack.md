@@ -12,7 +12,7 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | Installed (`langchain>=0.3.0`, `deepagents>=0.7.49`) |
 | State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 via `deepagents` |
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
-| Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_tools.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
+| Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
 | Browser verification | Playwright and Chromium | Runs inside the execution sandbox | Implemented in `src/orchestrator/repro_exec.py` and `src/sandbox/runner.py` (`playwright>=1.49.0`) |
 | Execution sandboxes | Local `FilesystemBackend`, then `langchain-modal` `ModalSandbox` | Local machine first, then Modal cloud | Local active; `modal>=0.73.0` installed, `langchain-modal` planned for cloud sandbox phase |
 | Tracing and evaluations | Braintrust | Braintrust cloud | Planned. Not yet added to `pyproject.toml` |

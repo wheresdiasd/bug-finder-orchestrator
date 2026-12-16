@@ -1,27 +1,18 @@
-"""Stage 2: find guilty files, reproduce in Playwright, and classify from proof."""
+"""Stage 2 coordinator: investigate -> Gate 2A -> reproduce -> classify -> Gate 2B."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
 
+from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model
-from src.orchestrator.repo_tools import find_guilty_files
-from src.orchestrator.repro_exec import execute_repro_with_retries
-from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_prompts import build_step_c_messages
+from src.orchestrator.investigate import run_investigate
+from src.orchestrator.reproduce import run_reproduce
+from src.orchestrator.schemas import RunStatus
 from src.orchestrator.stage2_schemas import DiagnosticReport, Stage2Result, TriageTag
 from src.orchestrator.state import SharedState
 from src.sandbox.runner import run_repro
-
-CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE, TriageTag.CONFIG_ENV})
-MIN_CONFIDENCE = 0.6
-
-
-def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
-    if logger is not None:
-        logger.log(run_id, StageName.REPRO_CLASSIFY, event, payload)
 
 
 def run_stage2(
@@ -35,42 +26,24 @@ def run_stage2(
     max_repro_retries: int = 2,
     runner_fn: Callable[..., dict[str, Any]] = run_repro,
 ) -> Stage2Result:
-    """Run Steps A -> B -> C, apply Gate 2, update SharedState, and log lifecycle events."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("Stage 2 requires state['intent'] from Stage 1.")
-
-    root = Path(repo_root).resolve()
-    run_id = state["run_id"]
-    _log(logger, run_id, EventType.STAGE_STARTED, {
-        "repo_root": str(root), "target_url": target_url, "has_feature_map": (root / "feature_map.md").is_file(),
-    })
-
-    try:
-        llm = model or get_model(StageName.REPRO_CLASSIFY)
-        investigation = find_guilty_files(intent, root, llm, max_turns=max_search_turns)
-        proof = execute_repro_with_retries(
-            intent, investigation, target_url, artifacts_dir, llm,
-            max_retries=max_repro_retries, runner_fn=runner_fn,
+    """Coordinate independent investigate, reproduce, and classify stages with early exit."""
+    inv_result = run_investigate(
+        state, repo_root, model=model, logger=logger, max_turns=max_search_turns
+    )
+    if not inv_result.proceed_to_reproduce:
+        diagnosis = DiagnosticReport(
+            reproduced=False,
+            triage_tag=TriageTag.UNREPRODUCIBLE,
+            confidence=0.0,
+            guilty_files=[],
+            evidence_summary=inv_result.summary.reason or "No actionable codebase findings.",
         )
-        diagnosis = llm.with_structured_output(DiagnosticReport).invoke(
-            build_step_c_messages(intent, investigation, proof)
-        )
-        if diagnosis is None:
-            raise RuntimeError("Stage 2 Step C returned no structured DiagnosticReport.")
-        diagnosis.repro_plan_path = diagnosis.repro_plan_path or proof.get("repro_plan_path")
-    except Exception as exc:
-        state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
-        raise
+        state["diagnosis"] = diagnosis.model_dump(mode="json")
+        state["status"] = RunStatus.ESCALATED
+        return Stage2Result(status=RunStatus.ESCALATED, proceed_to_stage3=False, diagnosis=diagnosis)
 
-    proceed = diagnosis.reproduced and diagnosis.triage_tag in CODE_BUG_TAGS and diagnosis.confidence >= MIN_CONFIDENCE
-    status = RunStatus.COMPLETE if proceed else RunStatus.ESCALATED
-    result = Stage2Result(status=status, proceed_to_stage3=proceed, diagnosis=diagnosis)
-
-    state["diagnosis"] = diagnosis.model_dump(mode="json")
-    state["scratchpad"]["investigation"] = investigation.model_dump(mode="json")
-    state["scratchpad"]["repro_proof"] = proof
-    state["status"] = status
-    _log(logger, run_id, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))
-    return result
+    run_reproduce(
+        state, target_url, artifacts_dir,
+        model=model, logger=logger, max_retries=max_repro_retries, runner_fn=runner_fn,
+    )
+    return run_classify(state, model=model, logger=logger)

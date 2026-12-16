@@ -1,4 +1,4 @@
-"""Unit and local Playwright integration tests for Stage 2 (repro_classify)."""
+"""Unit and local Playwright integration tests for investigate, reproduce, and classify."""
 
 from __future__ import annotations
 
@@ -15,11 +15,12 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from demo_app.server import create_server
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.repo_tools import create_repo_agent, load_feature_map
+from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
+    InvestigationFindings,
     InvestigationSummary,
     ReproPlan,
     ReproStep,
@@ -34,6 +35,7 @@ class _FakeStage2Model(BaseChatModel):
     tool_replies: list[AIMessage] = []
     structured_outputs: dict[type[Any], list[Any]] = {}
     capture: dict[str, Any] = {}
+    loop_forever: bool = False
 
     def _generate(
         self,
@@ -42,7 +44,14 @@ class _FakeStage2Model(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        self.capture.setdefault("tool_loop_calls", []).append(len(messages))
+        calls = self.capture.setdefault("tool_loop_calls", [])
+        calls.append(len(messages))
+        if self.loop_forever:
+            msg = AIMessage(
+                content="",
+                tool_calls=[{"id": f"loop-{len(calls)}", "name": "ls", "args": {"path": "/"}}],
+            )
+            return ChatResult(generations=[ChatGeneration(message=msg)])
         msg = self.tool_replies.pop(0) if self.tool_replies else AIMessage(content="Done.")
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
@@ -113,7 +122,7 @@ def test_deepagents_permissions_block_secrets_writes_and_traversal(tmp_path: Pat
             AIMessage(content="Done inspecting."),
         ],
     )
-    agent = create_repo_agent(tmp_path, model, read_only=True)
+    agent = create_repo_agent(tmp_path, model, system_prompt="Inspect files.", read_only=True)
     result = agent.invoke({"messages": [{"role": "user", "content": "Check repo files"}]})
     by_id = {m.tool_call_id: str(m.content) for m in result["messages"] if m.type == "tool"}
 
@@ -130,7 +139,7 @@ def test_deepagents_permissions_block_secrets_writes_and_traversal(tmp_path: Pat
 
 
 def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_path: Path) -> None:
-    """Stage 2 searches demo_app via Deep Agents, reproduces SAVE20 in Playwright, and logs."""
+    """Separated investigate -> reproduce -> classify reproduces SAVE20 and logs each stage."""
     repo_root = Path(__file__).resolve().parent.parent / "demo_app"
     artifacts_dir = tmp_path / "artifacts"
     log_path = tmp_path / "stage2.jsonl"
@@ -160,10 +169,13 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
         structured_outputs={
             InvestigationSummary: [
                 InvestigationSummary(
-                    guilty_files=["server.py", "app.js"],
-                    route="/",
-                    selectors=["#promo-code", "#apply-promo", "#total"],
-                    repro_hypothesis="Apply SAVE20 and verify #total changes to $80.00",
+                    findings=InvestigationFindings(
+                        guilty_files=["server.py", "app.js"],
+                        route="/",
+                        selectors=["#promo-code", "#apply-promo", "#total"],
+                        repro_hypothesis="Apply SAVE20 and verify #total changes to $80.00",
+                    ),
+                    reason="Located promo endpoint and UI handler.",
                 )
             ],
             ReproPlan: [
@@ -207,13 +219,92 @@ def test_stage2_reproduces_demo_app_bug_end_to_end(demo_server_url: str, tmp_pat
     assert any(err.get("status") == 500 for err in proof["network_errors"])
 
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert [r["event"] for r in records] == [EventType.STAGE_STARTED.value, EventType.STAGE_COMPLETED.value]
-    assert records[0]["stage"] == StageName.REPRO_CLASSIFY.value
+    assert [(r["stage"], r["event"]) for r in records] == [
+        (StageName.INVESTIGATE.value, EventType.STAGE_STARTED.value),
+        (StageName.INVESTIGATE.value, EventType.STAGE_COMPLETED.value),
+        (StageName.REPRODUCE.value, EventType.STAGE_STARTED.value),
+        (StageName.REPRODUCE.value, EventType.STAGE_COMPLETED.value),
+        (StageName.CLASSIFY.value, EventType.STAGE_STARTED.value),
+        (StageName.CLASSIFY.value, EventType.STAGE_COMPLETED.value),
+    ]
     assert records[0]["payload"]["has_feature_map"] is True
 
 
+def test_stage2_skips_reproduce_and_classify_when_no_leads_found(tmp_path: Path) -> None:
+    """Gate 2A escalates immediately when investigate finds no leads, skipping Playwright."""
+    (tmp_path / "repo").mkdir()
+    state = create_initial_state(BugReportInput(text="Billing PDF broken"), run_id="run-no-leads")
+    state["intent"] = BugIntent(
+        page="/billing",
+        expected_behavior="Downloads PDF",
+        actual_behavior="Not found",
+        possible_failure="Missing billing route",
+        missing_info=[],
+    )
+
+    runner_called = {"flag": False}
+
+    def _fail_if_called(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        runner_called["flag"] = True
+        raise AssertionError("Playwright runner should not run when Gate 2A rejects")
+
+    model = _FakeStage2Model(
+        tool_replies=[AIMessage(content="No billing files in this repo.")],
+        structured_outputs={
+            InvestigationSummary: [
+                InvestigationSummary(
+                    findings=None,
+                    reason="No billing feature or matching files exist in this repository.",
+                )
+            ],
+        },
+    )
+
+    result = run_stage2(
+        state, tmp_path / "repo", "http://127.0.0.1:9999/", tmp_path / "art",
+        model=model, runner_fn=_fail_if_called,
+    )
+    assert runner_called["flag"] is False
+    assert "repro_proof" not in state["scratchpad"]
+    assert result.status == RunStatus.ESCALATED
+    assert result.proceed_to_stage3 is False
+    assert result.diagnosis.triage_tag == TriageTag.UNREPRODUCIBLE
+
+
+def test_investigate_handles_graph_recursion_error_as_escalation(tmp_path: Path) -> None:
+    """Hitting LangGraph recursion_limit escalates cleanly instead of crashing into FAILED."""
+    (tmp_path / "repo").mkdir()
+    log_path = tmp_path / "recursion.jsonl"
+    logger = EventLogger(log_path)
+    state = create_initial_state(BugReportInput(text="Mystery bug"), run_id="run-rec")
+    state["intent"] = BugIntent(
+        page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown", missing_info=[]
+    )
+
+    runner_called = {"flag": False}
+
+    def _fail_if_called(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        runner_called["flag"] = True
+        raise AssertionError("Playwright runner should not run after recursion escalation")
+
+    model = _FakeStage2Model(loop_forever=True)
+    result = run_stage2(
+        state, tmp_path / "repo", "http://127.0.0.1:9999/", tmp_path / "art",
+        model=model, logger=logger, max_search_turns=2, runner_fn=_fail_if_called,
+    )
+    assert runner_called["flag"] is False
+    assert result.status == RunStatus.ESCALATED
+    assert result.proceed_to_stage3 is False
+    assert "recursion limit" in result.diagnosis.evidence_summary.lower()
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert [(r["stage"], r["event"]) for r in records] == [
+        (StageName.INVESTIGATE.value, EventType.STAGE_STARTED.value),
+        (StageName.INVESTIGATE.value, EventType.STAGE_COMPLETED.value),
+    ]
+
+
 def test_stage2_retries_selector_error_and_escalates_infra_or_low_confidence(tmp_path: Path) -> None:
-    """Step B retries script_error once and Gate 2 escalates infra/low-confidence diagnoses."""
+    """Reproduce retries script_error once and Gate 2B escalates infra/low-confidence diagnoses."""
     (tmp_path / "repo").mkdir()
     state = create_initial_state(BugReportInput(text="Button broken"), run_id="run-esc")
     state["intent"] = BugIntent(
@@ -248,7 +339,12 @@ def test_stage2_retries_selector_error_and_escalates_infra_or_low_confidence(tmp
         tool_replies=[AIMessage(content="Inspected repo.")],
         structured_outputs={
             InvestigationSummary: [
-                InvestigationSummary(guilty_files=[], route="/", selectors=["#join"], repro_hypothesis="Click #join")
+                InvestigationSummary(
+                    findings=InvestigationFindings(
+                        guilty_files=[], route="/", selectors=["#join"], repro_hypothesis="Click #join"
+                    ),
+                    reason="Found join button selector.",
+                )
             ],
             ReproPlan: [
                 ReproPlan(summary="Bad selector", steps=[ReproStep(action="click", selector="#bad")]),
@@ -299,4 +395,7 @@ def test_stage2_requires_intent_and_logs_failures(tmp_path: Path) -> None:
 
     assert state["status"] == RunStatus.FAILED
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert [r["event"] for r in records] == [EventType.STAGE_STARTED.value, EventType.STAGE_FAILED.value]
+    assert [(r["stage"], r["event"]) for r in records] == [
+        (StageName.INVESTIGATE.value, EventType.STAGE_STARTED.value),
+        (StageName.INVESTIGATE.value, EventType.STAGE_FAILED.value),
+    ]

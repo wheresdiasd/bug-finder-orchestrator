@@ -10,6 +10,9 @@ class StageName(str, Enum):
     """Named pipeline stages used for routing and event logging."""
 
     EXTRACT_INTENT = "extract_intent"
+    INVESTIGATE = "investigate"
+    REPRODUCE = "reproduce"
+    CLASSIFY = "classify"
     REPRO_CLASSIFY = "repro_classify"
     PLAN_FIX = "plan_fix"
     FIX_VERIFY = "fix_verify"
