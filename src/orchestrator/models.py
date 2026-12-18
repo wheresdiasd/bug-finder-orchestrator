@@ -1,8 +1,20 @@
-"""Central model configuration across vision, triage, and coding tiers.
+"""Central multi-provider model configuration across vision, triage, and coding tiers.
 
-Swap models by commenting/uncommenting the presets below, or override any tier
-in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default
-to `openai:`.
+Swap providers by commenting/uncommenting the presets below, or override any tier
+in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default to
+`openai:`.
+
+  Provider              Prefix             Install command         Default dep?
+  --------------------  -----------------  ----------------------  ------------
+  OpenAI (default)      openai:            -                       yes
+  Google Gemini         google_genai:      uv sync --extra google  yes
+  Anthropic             anthropic:         -                       yes
+  OpenRouter            openrouter:        -                       yes
+  Kimi (Moonshot AI)    kimi:              -                       yes
+  Ollama (local)        ollama:            -                       yes
+  Azure OpenAI          azure_openai:      uv sync --extra azure   yes
+  Groq                  groq:              uv sync --extra groq    no
+  AWS Bedrock           bedrock_converse:  uv sync --extra bedrock no
 """
 
 from __future__ import annotations
@@ -14,34 +26,54 @@ from langchain.chat_models import init_chat_model
 
 from src.orchestrator.schemas import StageName
 
-# ── Active Tier Models (comment/uncomment presets below to swap) ────────────
+# ── Active Tier Models (comment/uncomment a block below to swap) ────────────
 # OpenAI (default; requires OPENAI_API_KEY)
 VISION_MODEL = "openai:gpt-6-luna"
 TRIAGE_MODEL = "openai:gpt-6-luna"
 CODING_MODEL = "openai:gpt-6.1-terra"
 
-# OpenRouter (uses langchain-openai; requires OPENROUTER_API_KEY in .env)
-# VISION_MODEL = "openrouter:nvidia/nemotron-3.5-super-vl:free"
-# TRIAGE_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
-# CODING_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
-
-# Anthropic (requires `uv add langchain-anthropic` + ANTHROPIC_API_KEY)
-# VISION_MODEL = "anthropic:claude-haiku-4-5"
-# TRIAGE_MODEL = "anthropic:claude-haiku-4-5"
-# CODING_MODEL = "anthropic:claude-sonnet-5-5"
-
-# Google Gemini (requires `uv add langchain-google-genai` + GOOGLE_API_KEY)
+# Google Gemini (requires GOOGLE_API_KEY in .env)
 # VISION_MODEL = "google_genai:gemini-3.8-flash"
 # TRIAGE_MODEL = "google_genai:gemini-3.8-flash"
 # CODING_MODEL = "google_genai:gemini-3.8-pro"
 
-# Groq (requires `uv add langchain-groq` + GROQ_API_KEY)
-# TRIAGE_MODEL = "groq:llama-3.3-70b-versatile"
+# Anthropic (requires ANTHROPIC_API_KEY in .env)
+# VISION_MODEL = "anthropic:claude-haiku-4-5"
+# TRIAGE_MODEL = "anthropic:claude-haiku-4-5"
+# CODING_MODEL = "anthropic:claude-sonnet-5-5"
 
-# Ollama local (requires `uv add langchain-ollama` + Ollama app running)
+# OpenRouter (OpenAI-compatible; requires OPENROUTER_API_KEY in .env)
+# VISION_MODEL = "openrouter:nvidia/nemotron-3.5-super-vl:free"
+# TRIAGE_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+# CODING_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+
+# Kimi / Moonshot AI (OpenAI-compatible; requires KIMI_API_KEY in .env)
+# TRIAGE_MODEL = "kimi:moonshot-v1-8k"
+# CODING_MODEL = "kimi:moonshot-v1-32k"
+
+# Ollama local (no API key; requires Ollama running + `ollama pull qwen2.5:7b`)
 # TRIAGE_MODEL = "ollama:qwen2.5:7b"
 
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# Groq (install `uv sync --extra groq`; requires GROQ_API_KEY in .env)
+# TRIAGE_MODEL = "groq:llama-3.3-70b-versatile"
+
+# Azure OpenAI (requires AZURE_OPENAI_API_KEY, AZURE_OPENAI_ENDPOINT, OPENAI_API_VERSION)
+# TRIAGE_MODEL = "azure_openai:gpt-4.1"
+
+# AWS Bedrock (install `uv sync --extra bedrock`; requires AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
+# CODING_MODEL = "bedrock_converse:anthropic.claude-sonnet-4-6"
+
+OPENAI_COMPAT_PROVIDERS: dict[str, tuple[str, str]] = {
+    "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
+    "kimi": ("KIMI_API_KEY", "https://api.moonshot.cn/v1"),
+}
+PROVIDER_ALIASES: dict[str, str] = {"gemini": "google_genai"}
+OPTIONAL_PROVIDER_EXTRAS: dict[str, str] = {
+    "groq": "groq",
+    "bedrock_converse": "bedrock",
+    "bedrock": "bedrock",
+    "google_genai": "google",
+}
 DEFAULT_MAX_RETRIES = 2
 
 STAGE_TIERS: dict[StageName, str] = {
@@ -69,12 +101,20 @@ def _resolve_tier(stage: StageName | str, has_image: bool = False) -> str:
     return tier
 
 
+def _normalize_spec(spec: str) -> str:
+    if ":" not in spec:
+        return f"openai:{spec}"
+    provider, model_id = spec.split(":", 1)
+    canonical = PROVIDER_ALIASES.get(provider, provider)
+    return f"{canonical}:{model_id}"
+
+
 def resolve_model_name(stage: StageName | str, has_image: bool = False) -> str:
-    """Return the configured `provider:model` identifier for a pipeline stage."""
+    """Return the canonical `provider:model` identifier for a pipeline stage."""
     tier = _resolve_tier(stage, has_image=has_image)
     primary_env, legacy_env, default_model, _ = TIER_CONFIG[tier]
     spec = os.getenv(primary_env) or os.getenv(legacy_env) or default_model
-    return spec if ":" in spec else f"openai:{spec}"
+    return _normalize_spec(spec)
 
 
 def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) -> Any:
@@ -87,15 +127,24 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
         **kwargs,
     }
     spec = resolve_model_name(stage, has_image=has_image)
-    if spec.startswith("openrouter:"):
-        api_key = os.getenv("OPENROUTER_API_KEY")
+    provider, model_id = spec.split(":", 1)
+
+    if provider in OPENAI_COMPAT_PROVIDERS:
+        env_key, base_url = OPENAI_COMPAT_PROVIDERS[provider]
+        api_key = os.getenv(env_key)
         if not api_key:
-            raise ValueError("OPENROUTER_API_KEY must be set in .env to use openrouter: models.")
+            raise ValueError(f"{env_key} must be set in .env to use {provider}: models.")
         return init_chat_model(
-            spec.removeprefix("openrouter:"),
+            model_id,
             model_provider="openai",
-            base_url=OPENROUTER_BASE_URL,
+            base_url=base_url,
             api_key=api_key,
             **options,
         )
-    return init_chat_model(spec, **options)
+
+    try:
+        return init_chat_model(spec, **options)
+    except ImportError as exc:
+        extra = OPTIONAL_PROVIDER_EXTRAS.get(provider)
+        hint = f" Install it with `uv sync --extra {extra}`." if extra else ""
+        raise ImportError(f"Missing LangChain integration for provider '{provider}'.{hint}") from exc

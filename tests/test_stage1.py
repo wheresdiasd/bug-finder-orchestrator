@@ -207,7 +207,35 @@ def test_get_model_tiers_defaults_and_env_overrides(
     assert get_model(StageName.FIX_VERIFY).model_name == "gpt-6.2-sol"
 
     monkeypatch.setenv("CODING_MODEL", "anthropic:claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
     assert resolve_model_name(StageName.PLAN_FIX) == "anthropic:claude-sonnet-5-5"
+    anthropic_model = get_model(StageName.PLAN_FIX)
+    assert anthropic_model.model == "claude-sonnet-5-5"
+
+    monkeypatch.setenv("TRIAGE_MODEL", "google_genai:gemini-3.8-flash")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    gemini_model = get_model(StageName.EXTRACT_INTENT)
+    assert "gemini-3.8-flash" in gemini_model.model
+
+    monkeypatch.setenv("VISION_MODEL", "gemini:gemini-3.8-pro")
+    assert resolve_model_name(StageName.EXTRACT_INTENT, has_image=True) == "google_genai:gemini-3.8-pro"
+    gemini_alias_model = get_model(StageName.EXTRACT_INTENT, has_image=True)
+    assert "gemini-3.8-pro" in gemini_alias_model.model
+
+    monkeypatch.setenv("TRIAGE_MODEL", "ollama:qwen2.5:7b")
+    ollama_model = get_model(StageName.EXTRACT_INTENT)
+    assert ollama_model.model == "qwen2.5:7b"
+
+    monkeypatch.setenv("TRIAGE_MODEL", "kimi:moonshot-v1-8k")
+    monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-test-key")
+    kimi_model = get_model(StageName.EXTRACT_INTENT)
+    assert isinstance(kimi_model, ChatOpenAI)
+    assert kimi_model.model_name == "moonshot-v1-8k"
+    assert kimi_model.openai_api_base == "https://api.moonshot.cn/v1"
+
+    monkeypatch.delenv("KIMI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="KIMI_API_KEY"):
+        get_model(StageName.EXTRACT_INTENT)
 
     monkeypatch.setenv("TRIAGE_MODEL", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")

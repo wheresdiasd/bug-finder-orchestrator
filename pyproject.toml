@@ -1,19 +1,45 @@
 [project]
 name = "bug-finder-orchestrator"
 version = "0.1.0"
-description = "Agentic bug finder orchestrator using OpenAI, LangChain, Playwright, and Modal sandboxes."
+description = "Agentic bug finder orchestrator using LangChain Deep Agents, multi-provider LLMs, and Playwright Docker sandboxes."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 dependencies = [
 	"deepagents>=0.7.49",
-	"langchain>=0.3.0",
-	"langchain-core>=0.3.0",
-	"langchain-openai>=0.3.0",
-	"langsmith>=0.16.0",
+	"langchain>=1.0.0,<2.0",
+	"langchain-anthropic>=1.5.1,<2.0",
+	"langchain-core>=1.6.11,<2.0",
+	"langchain-google-genai>=4.3.2,<5.0",
+	"langchain-ollama>=1.1.0",
+	"langchain-openai>=1.4.1,<2.0",
+	"langgraph>=1.0.0,<2.0",
+	"langsmith>=0.16.0,<0.17",
 	"modal>=0.73.0",
 	"playwright>=1.49.0",
 	"pydantic>=2.9.0",
 	"python-dotenv>=1.0.1",
+]
+
+# Optional cloud/hosted provider extras referenced by src/orchestrator/models.py
+# (`uv sync --extra azure|bedrock|google|groq|all`).
+[project.optional-dependencies]
+azure = [
+	"langchain-openai>=1.4.1,<2.0",
+]
+bedrock = [
+	"langchain-aws",
+]
+google = [
+	"langchain-google-genai>=4.3.2,<5.0",
+]
+groq = [
+	"langchain-groq",
+]
+all = [
+	"langchain-aws",
+	"langchain-google-genai>=4.3.2,<5.0",
+	"langchain-groq",
+	"langchain-openai>=1.4.1,<2.0",
 ]
 
 [dependency-groups]
