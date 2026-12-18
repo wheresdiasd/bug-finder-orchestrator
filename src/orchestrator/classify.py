@@ -8,8 +8,9 @@ from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model
+from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_prompts import build_step_c_messages
+from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
 from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationSummary,
@@ -22,6 +23,7 @@ from src.orchestrator.state import SharedState
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE, TriageTag.CONFIG_ENV})
 MIN_CONFIDENCE = 0.6
+PROMPT_ID = "classify_bug_diagnosis"
 
 
 def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
@@ -34,6 +36,7 @@ def run_classify(
     state: SharedState,
     model: Any = None,
     logger: EventLogger | None = None,
+    prompt_version: str | None = None,
 ) -> Stage2Result:
     """Classify the bug from investigation and ReproProof, enforcing deterministic Gate 2B."""
     intent = state.get("intent")
@@ -45,12 +48,14 @@ def run_classify(
     investigation = InvestigationSummary.model_validate(raw_inv)
     proof = ReproProof.model_validate(raw_proof)
     run_id = state["run_id"]
-    _log(logger, run_id, EventType.STAGE_STARTED, {"repro_outcome": proof.outcome.value})
+    prompt = load_prompt(PROMPT_ID, version=prompt_version)
+    prompt_meta = stamp_prompt_metadata(prompt)
+    _log(logger, run_id, EventType.STAGE_STARTED, {"repro_outcome": proof.outcome.value, **prompt_meta})
 
     try:
         llm = model or get_model(StageName.CLASSIFY)
         diagnosis = llm.with_structured_output(DiagnosticReport).invoke(
-            build_step_c_messages(intent, investigation, proof)
+            build_classify_diagnosis_messages(prompt.body, intent, investigation, proof)
         )
         if diagnosis is None:
             raise RuntimeError("Classify stage returned no structured DiagnosticReport.")

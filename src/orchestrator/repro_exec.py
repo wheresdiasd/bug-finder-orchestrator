@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from src.orchestrator.prompt_registry import load_prompt
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_prompts import build_step_b_messages
+from src.orchestrator.stage2_prompts import build_repro_script_messages
 from src.orchestrator.stage2_schemas import (
     InvestigationSummary,
     ReproOutcome,
@@ -54,15 +55,17 @@ def execute_repro_with_retries(
     llm: Any,
     max_retries: int = 2,
     runner_fn: Callable[..., ReproProof] = run_in_docker,
+    system_prompt: str | None = None,
 ) -> ReproProof:
     """Generate repro.py into attempt_N/, run inside Docker, and retry only script_error."""
     base_dir = Path(artifacts_dir)
+    prompt_body = system_prompt or load_prompt("generate_repro_script").body
     prior_error: str | None = None
     proof: ReproProof | None = None
 
     for attempt in range(1, max_retries + 2):
         script = llm.with_structured_output(ReproScript).invoke(
-            build_step_b_messages(intent, investigation, prior_error=prior_error)
+            build_repro_script_messages(prompt_body, intent, investigation, prior_error=prior_error)
         )
         if script is None:
             raise RuntimeError("Reproduce stage returned no structured ReproScript.")

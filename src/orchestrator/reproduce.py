@@ -9,11 +9,14 @@ from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model
+from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repro_exec import execute_repro_with_retries
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
+
+PROMPT_ID = "generate_repro_script"
 
 
 def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
@@ -30,6 +33,7 @@ def run_reproduce(
     logger: EventLogger | None = None,
     max_retries: int = 2,
     runner_fn: Callable[..., ReproProof] = run_in_docker,
+    prompt_version: str | None = None,
 ) -> ReproProof:
     """Run containerized Playwright reproduction from investigation and persist ReproProof."""
     intent = state.get("intent")
@@ -39,13 +43,15 @@ def run_reproduce(
 
     investigation = InvestigationSummary.model_validate(raw_inv)
     run_id = state["run_id"]
-    _log(logger, run_id, EventType.STAGE_STARTED, {"target_url": target_url})
+    prompt = load_prompt(PROMPT_ID, version=prompt_version)
+    prompt_meta = stamp_prompt_metadata(prompt)
+    _log(logger, run_id, EventType.STAGE_STARTED, {"target_url": target_url, **prompt_meta})
 
     try:
         llm = model or get_model(StageName.REPRODUCE)
         proof = execute_repro_with_retries(
             intent, investigation, target_url, artifacts_dir, llm,
-            max_retries=max_retries, runner_fn=runner_fn,
+            max_retries=max_retries, runner_fn=runner_fn, system_prompt=prompt.body,
         )
     except Exception as exc:
         state["status"] = RunStatus.FAILED

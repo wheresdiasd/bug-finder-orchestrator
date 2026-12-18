@@ -160,9 +160,13 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
         EventType.STAGE_STARTED.value,
         EventType.STAGE_COMPLETED.value,
     ]
-    assert records[0]["payload"] == {"has_image": False}
+    assert records[0]["payload"]["has_image"] is False
+    assert records[0]["payload"]["prompt_id"] == "extract_bug_intent"
+    assert records[0]["payload"]["prompt_version"] == "v1"
+    assert len(records[0]["payload"]["prompt_hash"]) == 8
     assert records[1]["payload"]["status"] == "exploratory_fallback"
-    assert records[2]["payload"] == {"has_image": True}
+    assert records[2]["payload"]["has_image"] is True
+    assert records[2]["payload"]["prompt_id"] == "extract_bug_intent"
     assert records[3]["payload"]["status"] == "complete"
 
 

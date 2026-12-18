@@ -28,10 +28,13 @@ def run_stage2(
     max_search_turns: int = 6,
     max_repro_retries: int = 2,
     runner_fn: Callable[..., ReproProof] = run_in_docker,
+    prompt_versions: dict[str, str] | None = None,
 ) -> Stage2Result:
     """Coordinate independent investigate, reproduce, and classify stages with early exit."""
+    versions = prompt_versions or {}
     inv_result = run_investigate(
-        state, repo_root, model=model, logger=logger, max_turns=max_search_turns
+        state, repo_root, model=model, logger=logger, max_turns=max_search_turns,
+        prompt_version=versions.get("investigate_codebase"),
     )
     if not inv_result.proceed_to_reproduce:
         diagnosis = DiagnosticReport(
@@ -48,5 +51,9 @@ def run_stage2(
     run_reproduce(
         state, target_url, artifacts_dir,
         model=model, logger=logger, max_retries=max_repro_retries, runner_fn=runner_fn,
+        prompt_version=versions.get("generate_repro_script"),
     )
-    return run_classify(state, model=model, logger=logger)
+    return run_classify(
+        state, model=model, logger=logger,
+        prompt_version=versions.get("classify_bug_diagnosis"),
+    )

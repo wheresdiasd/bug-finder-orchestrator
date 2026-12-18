@@ -1,0 +1,6 @@
+{
+  "extract_bug_intent": "v1",
+  "investigate_codebase": "v1",
+  "generate_repro_script": "v1",
+  "classify_bug_diagnosis": "v1"
+}

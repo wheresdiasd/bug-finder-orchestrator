@@ -7,18 +7,13 @@ from langsmith import traceable
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import get_model
+from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import (
     BugIntent, EventType, RunStatus, Stage1Result, StageName,
 )
 from src.orchestrator.state import SharedState
 
-STAGE1_PROMPT = (
-    "Determine whether the input is a software bug report (set is_bug_report=False "
-    "for greetings, nonsense, or feature/styling requests like changing a logo color). "
-    "Extract page, expected_behavior, actual_behavior, possible_failure "
-    "(most likely failure hypothesis to probe in Stage 2 when details are vague), "
-    "and missing_info. Leave missing_info empty only when full repro steps exist."
-)
+PROMPT_ID = "extract_bug_intent"
 
 
 def _classify_stage1(intent: BugIntent) -> tuple[RunStatus, bool]:
@@ -32,16 +27,26 @@ def _classify_stage1(intent: BugIntent) -> tuple[RunStatus, bool]:
 
 @traceable(name="stage1_extract_intent", run_type="chain")
 def run_stage1(
-    state: SharedState, model: Any = None, logger: EventLogger | None = None
+    state: SharedState,
+    model: Any = None,
+    logger: EventLogger | None = None,
+    prompt_version: str | None = None,
 ) -> Stage1Result:
     """Validate input, extract BugIntent, and log completion or failure."""
     report = state["report"]
     has_image = bool(report.image_path)
+    prompt = load_prompt(PROMPT_ID, version=prompt_version)
+    prompt_meta = stamp_prompt_metadata(prompt)
     if logger is not None:
-        logger.log(state["run_id"], StageName.EXTRACT_INTENT, EventType.STAGE_STARTED, {"has_image": has_image})
+        logger.log(
+            state["run_id"],
+            StageName.EXTRACT_INTENT,
+            EventType.STAGE_STARTED,
+            {"has_image": has_image, **prompt_meta},
+        )
 
     try:
-        messages = build_stage1_messages(STAGE1_PROMPT, report)
+        messages = build_stage1_messages(prompt.body, report)
         llm = model or get_model(StageName.EXTRACT_INTENT, has_image=has_image)
         intent = llm.with_structured_output(BugIntent).invoke(messages)
         if intent is None:
