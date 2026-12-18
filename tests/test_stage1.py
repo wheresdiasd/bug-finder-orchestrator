@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, resolve_model_name
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.state import create_initial_state
@@ -112,11 +112,12 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
         missing_info=[],
     )
 
-    def _fake_chat_openai(*, model: str) -> _FakeChatModel:
+    def _fake_init_chat_model(model: str, **kwargs: Any) -> _FakeChatModel:
         vision_capture["selected_model"] = model
+        vision_capture["model_kwargs"] = kwargs
         return _FakeChatModel(model, complete_intent, vision_capture)
 
-    monkeypatch.setattr("src.orchestrator.models.ChatOpenAI", _fake_chat_openai)
+    monkeypatch.setattr("src.orchestrator.models.init_chat_model", _fake_init_chat_model)
 
     complete_state = create_initial_state(
         BugReportInput(
@@ -130,7 +131,8 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     assert complete_result.status == RunStatus.COMPLETE
     assert complete_result.intent == complete_intent
     assert complete_state["status"] == RunStatus.COMPLETE
-    assert vision_capture["selected_model"] == "gpt-4o-vision-test"
+    assert vision_capture["selected_model"] == "openai:gpt-4o-vision-test"
+    assert vision_capture["model_kwargs"] == {"timeout": 60, "max_retries": 2}
 
     human_content = vision_capture["messages"][1].content
     assert isinstance(human_content, list)
@@ -169,7 +171,10 @@ def test_get_model_tiers_defaults_and_env_overrides(
 ) -> None:
     """get_model routes vision, triage, and coding tiers with defaults and env vars."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
-    for var in ("OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL"):
+    for var in (
+        "VISION_MODEL", "TRIAGE_MODEL", "CODING_MODEL",
+        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL",
+    ):
         monkeypatch.delenv(var, raising=False)
 
     vision_default = get_model(StageName.EXTRACT_INTENT, has_image=True)
@@ -180,19 +185,36 @@ def test_get_model_tiers_defaults_and_env_overrides(
 
     assert isinstance(vision_default, ChatOpenAI)
     assert vision_default.model_name == "gpt-6-luna"
+    assert vision_default.request_timeout == 60.0
+    assert vision_default.max_retries == 2
     assert triage_default.model_name == "gpt-6-luna"
     assert repro_default.model_name == "gpt-6-luna"
     assert plan_default.model_name == "gpt-6.1-terra"
+    assert plan_default.request_timeout == 120.0
     assert verify_default.model_name == "gpt-6.1-terra"
 
     monkeypatch.setenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
     monkeypatch.setenv("OPENAI_TRIAGE_MODEL", "gpt-6-luna")
-    monkeypatch.setenv("OPENAI_CODING_MODEL", "gpt-6.2-sol")
+    monkeypatch.setenv("CODING_MODEL", "openai:gpt-6.2-sol")
 
     assert get_model(StageName.EXTRACT_INTENT, has_image=True).model_name == "gpt-6.1-terra"
     assert get_model(StageName.REPRO_CLASSIFY).model_name == "gpt-6-luna"
     assert get_model("plan_fix").model_name == "gpt-6.2-sol"
     assert get_model(StageName.FIX_VERIFY).model_name == "gpt-6.2-sol"
+
+    monkeypatch.setenv("CODING_MODEL", "anthropic:claude-sonnet-5-5")
+    assert resolve_model_name(StageName.PLAN_FIX) == "anthropic:claude-sonnet-5-5"
+
+    monkeypatch.setenv("TRIAGE_MODEL", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
+    openrouter_model = get_model(StageName.EXTRACT_INTENT)
+    assert isinstance(openrouter_model, ChatOpenAI)
+    assert openrouter_model.model_name == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    assert openrouter_model.openai_api_base == "https://openrouter.ai/api/v1"
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+        get_model(StageName.EXTRACT_INTENT)
 
     with pytest.raises(ValueError, match="Unknown stage"):
         get_model("unknown_stage")
@@ -229,8 +251,8 @@ def test_missing_image_file_raises_and_cli_runs(
         missing_info=[],
     )
     monkeypatch.setattr(
-        "src.orchestrator.models.ChatOpenAI",
-        lambda *, model: _FakeChatModel(model, intent, {}),
+        "src.orchestrator.models.init_chat_model",
+        lambda model, **kwargs: _FakeChatModel(model, intent, {}),
     )
     log_file = tmp_path / "cli.jsonl"
     exit_code = cli_main(["--text", "Login fails with 500", "--log-file", str(log_file)])

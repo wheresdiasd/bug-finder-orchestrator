@@ -8,14 +8,14 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | --- | --- | --- | --- |
 | Language and runtime | Python 3.11 or newer, Node.js 18 or newer | Local machine and sandbox containers | Configured (`3.12` in `.python-version`, `>=3.11` in `pyproject.toml`) |
 | Dependency manager | `uv` | Local machine and CI | Configured in `pyproject.toml` and `uv.lock` |
-| Model provider and hosting | OpenAI API | OpenAI cloud | Installed via `langchain-openai>=0.3.0` |
+| Model provider and hosting | OpenAI API (default) via LangChain `init_chat_model` | OpenAI cloud (swappable per tier) | Installed via `langchain>=0.3.0`, `langchain-openai>=0.3.0` |
 | Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | Installed (`langchain>=0.3.0`, `deepagents>=0.7.49`) |
 | State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 via `deepagents` |
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
 | Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
 | Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Transitioning from local `repro_exec.py` (`STEP_HANDLERS`) to generated `repro.py` in Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](docs/vps-sandbox-design.md) |
 | Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal>=0.73.0` installed for optional burst |
-| Tracing and evaluations | Braintrust | Braintrust cloud | Planned. Not yet added to `pyproject.toml` |
+| Tracing and evaluations | LangSmith | LangSmith cloud | Installed (`langsmith>=0.16.0`), `@traceable` wired across Stages 1–2 and Docker sandbox |
 | Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
 | Live timeline UI | Web frontend consuming `text/event-stream` | Browser client | Planned. Framework and host are open decisions |
@@ -28,15 +28,15 @@ Configuration values load from a local `.env` file through `python-dotenv>=1.0.1
 
 ## Model hosting and routing
 
-OpenAI hosts all language and vision models. The orchestrator does not self-host model weights.
+Models are hosted by external API providers (OpenAI by default). The orchestrator does not self-host model weights.
 
-Every stage requests its client through `langchain-openai` and a shared `get_model` router function. The router picks an OpenAI model based on the stage task:
+Every stage requests its client through a centralized `src/orchestrator/models.py` router backed by LangChain's provider-agnostic `init_chat_model(...)` with built-in request timeouts (`60s` for vision/triage, `120s` for coding) and retries (`max_retries=2`). The router picks a model based on the stage task:
 
 - Vision model for bug reports that include screenshots.
-- Fast model for intent extraction and triage classification.
+- Fast model for intent extraction, investigation, reproduction, and triage classification.
 - Coding model for fix planning and patch generation.
 
-Default model identifiers in `src/orchestrator/models.py` are `gpt-6-luna` for vision and triage and `gpt-6.1-terra` for coding. Override any tier via `OPENAI_VISION_MODEL`, `OPENAI_TRIAGE_MODEL`, or `OPENAI_CODING_MODEL` in `.env`.
+Default model identifiers in `src/orchestrator/models.py` are `openai:gpt-6-luna` for vision and triage and `openai:gpt-6.1-terra` for coding. Override any tier via `VISION_MODEL`, `TRIAGE_MODEL`, or `CODING_MODEL` (or legacy `OPENAI_*_MODEL`) in `.env` using `provider:model` syntax (bare names default to `openai:`).
 
 ## Agent orchestration and schemas
 
@@ -67,7 +67,7 @@ Playwright (`playwright>=1.49.0`) with Chromium runs LLM-generated `repro.py` sc
 
 Two complementary layers record agent behavior outside the disposable sandboxes:
 
-- **Braintrust.** Planned for LLM tracing, prompt and pipeline evaluations, dataset scoring, and regression tracking across runs. The Braintrust SDK is not in `pyproject.toml` yet.
+- **LangSmith.** Enabled via `langsmith>=0.16.0` and `@traceable` spans across `cli.py`, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. Captures nested LLM prompts, `deepagents` tool loops, structured outputs, and Docker sandbox runs when `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` are set in `.env`.
 - **Event log.** Implemented in `src/orchestrator/event_logger.py` as an external append-only JSONL file, with an option to move to a database later. It currently records `stage_started`, `stage_completed`, and `stage_failed` events outside disposable sandboxes; per-tool and token-cost logging are planned.
 
 ## Real-time streaming UI
@@ -130,10 +130,10 @@ The repository template in `.env.example` defines current credentials. Planned i
 | Variable | Service | Required for | Status in `.env.example` |
 | --- | --- | --- | --- |
 | `OPENAI_API_KEY` | OpenAI API | All LLM and vision calls | Present |
-| `OPENAI_VISION_MODEL` / `OPENAI_TRIAGE_MODEL` / `OPENAI_CODING_MODEL` | OpenAI API | Optional per-tier model overrides | Optional (defaults in `models.py`) |
+| `VISION_MODEL` / `TRIAGE_MODEL` / `CODING_MODEL` | Any LangChain provider | Optional per-tier `provider:model` overrides (legacy `OPENAI_*_MODEL` also supported) | Present, commented out |
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | LangSmith | Nested tracing across stages, `deepagents`, and Docker sandbox | Present in `.env.example` |
 | `MODAL_TOKEN_ID` | Modal | Optional burst Modal Sandboxes | Present, commented out |
 | `MODAL_TOKEN_SECRET` | Modal | Optional burst Modal Sandboxes | Present, commented out |
-| `BRAINTRUST_API_KEY` | Braintrust | Tracing and eval uploads | Planned, not yet added |
 | `REDIS_URL` | Redis Streams | Queueing jobs and streaming stage events | Planned, not yet added |
 | `DATABASE_URL` | Postgres + `pgvector` | Persistent memory store and audit log | Planned, not yet added |
 

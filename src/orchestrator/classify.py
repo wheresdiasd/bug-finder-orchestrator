@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from langsmith import traceable
+
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -27,6 +29,7 @@ def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dic
         logger.log(run_id, StageName.CLASSIFY, event, payload)
 
 
+@traceable(name="stage2_classify", run_type="chain")
 def run_classify(
     state: SharedState,
     model: Any = None,

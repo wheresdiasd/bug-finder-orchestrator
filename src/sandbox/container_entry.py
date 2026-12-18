@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,9 @@ EXIT_ASSERTION_FAILED = 1
 EXIT_SCRIPT_ERROR = 2
 EXIT_ENV_ERROR = 3
 
+DEFAULT_ACTION_TIMEOUT_MS = 10_000
+DEFAULT_NAVIGATION_TIMEOUT_MS = 15_000
+
 ENV_ERROR_MARKERS = (
     "err_connection_refused",
     "err_name_not_resolved",
@@ -23,6 +27,13 @@ ENV_ERROR_MARKERS = (
     "err_address_unreachable",
     "err_internet_disconnected",
 )
+
+
+def _touch_heartbeat(artifacts_dir: Path) -> None:
+    try:
+        (artifacts_dir / ".heartbeat").write_text(str(time.time()), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _load_repro_fn(script_path: Path) -> Any:
@@ -71,15 +82,19 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                 context = browser.new_context()
                 context.tracing.start(screenshots=True, snapshots=True, sources=True)
                 page = context.new_page()
+                page.set_default_navigation_timeout(DEFAULT_NAVIGATION_TIMEOUT_MS)
+                page.set_default_timeout(DEFAULT_ACTION_TIMEOUT_MS)
             except Exception as exc:
                 error_text = f"Browser launch failed: {exc}"
                 return EXIT_ENV_ERROR
 
             def _on_console(msg: ConsoleMessage) -> None:
+                _touch_heartbeat(artifacts_dir)
                 if msg.type == "error":
                     console_errors.append({"type": msg.type, "text": msg.text, "location": msg.location})
 
             def _on_response(resp: Response) -> None:
+                _touch_heartbeat(artifacts_dir)
                 if resp.status >= 400:
                     network_errors.append({
                         "url": resp.url, "status": resp.status,
@@ -88,9 +103,14 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
 
             page.on("console", _on_console)
             page.on("pageerror", lambda exc: console_errors.append({"type": "pageerror", "text": str(exc)}))
+            page.on("request", lambda _r: _touch_heartbeat(artifacts_dir))
             page.on("response", _on_response)
+            page.on("framenavigated", lambda _f: _touch_heartbeat(artifacts_dir))
+            page.on("load", lambda _p: _touch_heartbeat(artifacts_dir))
+            page.on("domcontentloaded", lambda _p: _touch_heartbeat(artifacts_dir))
 
             try:
+                _touch_heartbeat(artifacts_dir)
                 repro_fn(page, target_url)
                 exit_code = EXIT_PASSED
             except Exception as exc:
@@ -98,14 +118,21 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                 error_text = f"{type(exc).__name__}: {exc}"
                 if exit_code in (EXIT_ASSERTION_FAILED, EXIT_SCRIPT_ERROR):
                     try:
-                        page.screenshot(path=str(artifacts_dir / "failure.png"), full_page=True)
-                    except Exception:
-                        pass
+                        _touch_heartbeat(artifacts_dir)
+                        page.screenshot(
+                            path=str(artifacts_dir / "failure.png"),
+                            full_page=False,
+                            animations="disabled",
+                            timeout=5_000,
+                        )
+                    except Exception as screenshot_exc:
+                        sys.stderr.write(f"artifact warning (screenshot): {screenshot_exc}\n")
             finally:
                 try:
+                    _touch_heartbeat(artifacts_dir)
                     context.tracing.stop(path=str(artifacts_dir / "trace.zip"))
-                except Exception:
-                    pass
+                except Exception as trace_exc:
+                    sys.stderr.write(f"artifact warning (trace): {trace_exc}\n")
                 for closer in (context.close, browser.close):
                     try:
                         closer()

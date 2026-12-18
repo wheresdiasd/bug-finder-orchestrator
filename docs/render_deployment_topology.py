@@ -579,13 +579,13 @@ def render():
 
     draw_node(
         draw, 1268, 400, 286, 196,
-        "Braintrust",
+        "LangSmith",
         [
-            ("Async LLM traces, prompt", "med"),
-            ("evals & dataset scoring", "reg"),
+            ("Nested LLM traces, deepagents", "med"),
+            ("tool loops & Docker spans", "reg"),
             ("", "spacer"),
-            ("Regression tracking across runs", "reg"),
-            ("Auth: BRAINTRUST_API_KEY", "mono_dim"),
+            ("Prompt evals & regression runs", "reg"),
+            ("Auth: LANGSMITH_API_KEY", "mono_dim"),
         ],
         C_CLOUD,
         badge="TRACES & EVALS",
@@ -632,7 +632,7 @@ def render():
     draw_arrow(draw, [(1130, 212), (1266, 212)], ARROW_CLOUD, width=2.4)
     draw_pill(draw, 1200, 212, "HTTPS calls", ARROW_CLOUD, font_size=10.0)
 
-    # 2. Shared Control Modules -> Braintrust (dashed)
+    # 2. Shared Control Modules -> LangSmith (dashed)
     draw_arrow(draw, [(1130, 254), (1200, 254), (1200, 498), (1266, 498)], ARROW_CLOUD, width=2.2, dashed=True)
     draw_pill(draw, 1200, 430, "async traces", ARROW_CLOUD, font_size=10.0)
 

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.schemas import BugReportInput
@@ -27,6 +28,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@traceable(name="bug_finder_run", run_type="chain")
+def _run_pipeline(
+    state: dict,
+    *,
+    repo_path: str | None,
+    target_url: str | None,
+    artifacts_dir: str,
+    logger: EventLogger | None,
+) -> dict | str:
+    stage1_result = run_stage1(state, logger=logger)
+    if not repo_path or not stage1_result.proceed_to_stage2:
+        return stage1_result.model_dump_json(indent=2)
+
+    run_artifacts = Path(artifacts_dir) / state["run_id"]
+    stage2_result = run_stage2(
+        state,
+        repo_root=repo_path,
+        target_url=target_url or "",
+        artifacts_dir=run_artifacts,
+        logger=logger,
+    )
+    return {
+        "run_id": state["run_id"],
+        "stage1": stage1_result.model_dump(mode="json"),
+        "stage2": stage2_result.model_dump(mode="json"),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, execute Stage 1 (and Stage 2 when configured), and print JSON."""
     load_dotenv()
@@ -37,25 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     report = BugReportInput(text=args.text, image_path=args.image)
     state = create_initial_state(report)
     logger = EventLogger(args.log_file) if args.log_file else None
-    stage1_result = run_stage1(state, logger=logger)
-
-    if not args.repo_path or not stage1_result.proceed_to_stage2:
-        print(stage1_result.model_dump_json(indent=2))
-        return 0
-
-    artifacts_dir = Path(args.artifacts_dir) / state["run_id"]
-    stage2_result = run_stage2(
+    output = _run_pipeline(
         state,
-        repo_root=args.repo_path,
+        repo_path=args.repo_path,
         target_url=args.target_url,
-        artifacts_dir=artifacts_dir,
+        artifacts_dir=args.artifacts_dir,
         logger=logger,
     )
-    print(json.dumps({
-        "run_id": state["run_id"],
-        "stage1": stage1_result.model_dump(mode="json"),
-        "stage2": stage2_result.model_dump(mode="json"),
-    }, indent=2))
+    print(output if isinstance(output, str) else json.dumps(output, indent=2))
     return 0
 
 

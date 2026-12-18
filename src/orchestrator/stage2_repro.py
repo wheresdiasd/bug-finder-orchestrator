@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from langsmith import traceable
+
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.investigate import run_investigate
@@ -15,6 +17,7 @@ from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
 
 
+@traceable(name="stage2_repro_classify", run_type="chain")
 def run_stage2(
     state: SharedState,
     repo_root: str | Path,

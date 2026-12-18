@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from langsmith import traceable
+
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import get_model
@@ -28,6 +30,7 @@ def _classify_stage1(intent: BugIntent) -> tuple[RunStatus, bool]:
     return status, True
 
 
+@traceable(name="stage1_extract_intent", run_type="chain")
 def run_stage1(
     state: SharedState, model: Any = None, logger: EventLogger | None = None
 ) -> Stage1Result:

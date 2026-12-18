@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,16 +20,19 @@ from src.sandbox.container_entry import (
     _classify_exception,
     run_container_repro,
 )
-from src.sandbox.docker_runner import build_docker_command, run_in_docker
+from src.sandbox.docker_runner import _run_with_heartbeat, build_docker_command, run_in_docker
+from src.sandbox.script_validator import validate_repro_script
 
 
 def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_path: Path) -> None:
-    """Docker command enforces read-only, cap-drop, non-root, resource caps, and no host network."""
-    cmd = build_docker_command("http://app:8000/", tmp_path, docker_network="run-net-1")
+    """Docker command enforces read-only, cap-drop, host UID:GID user, resource caps, and no host network."""
+    expected_user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "pwuser"
+    cmd = build_docker_command("http://app:8000/", tmp_path, docker_network="run-net-1", container_name="bf-test-1")
     assert cmd[:3] == ["docker", "run", "--rm"]
+    assert "--name" in cmd and cmd[cmd.index("--name") + 1] == "bf-test-1"
     assert "--read-only" in cmd
     assert "--cap-drop=ALL" in cmd
-    assert "--user" in cmd and cmd[cmd.index("--user") + 1] == "pwuser"
+    assert "--user" in cmd and cmd[cmd.index("--user") + 1] == expected_user
     assert "--memory=2g" in cmd
     assert "--cpus=1" in cmd
     assert any(arg.startswith("/tmp:") for arg in cmd)
@@ -37,6 +42,9 @@ def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_pat
 
     with pytest.raises(ValueError, match="--network=host"):
         build_docker_command("http://app:8000/", tmp_path, docker_network="host")
+    for bad_user in ("root", "0", "0:0"):
+        with pytest.raises(ValueError, match="root"):
+            build_docker_command("http://app:8000/", tmp_path, user=bad_user)
 
 
 @pytest.mark.parametrize(
@@ -125,3 +133,70 @@ def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path)
     assert code == EXIT_SCRIPT_ERROR
     assert (artifacts / "error.txt").is_file()
     assert "SyntaxError" in (artifacts / "error.txt").read_text(encoding="utf-8")
+
+
+def test_validate_repro_script_allows_clean_playwright_and_blocks_unsafe_code() -> None:
+    """AST validator accepts clean Playwright scripts and rejects syntax, while, sleep, and bad imports."""
+    good_code = (
+        "import re\n"
+        "from urllib.parse import urljoin\n"
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    # wait while page renders (comment should not trigger)\n"
+        "    page.goto(urljoin(target_url, '/checkout'))\n"
+        "    expect(page.get_by_text(re.compile('total', re.I))).to_be_visible()\n"
+    )
+    assert validate_repro_script(good_code) is None
+
+    assert "SyntaxError" in (validate_repro_script("def repro(:\n") or "")
+    assert "def repro" in (validate_repro_script("def other(page): pass\n") or "")
+    assert "while" in (validate_repro_script("def repro(p, u):\n    while True:\n        pass\n") or "")
+    assert "Disallowed import 'os'" in (validate_repro_script("import os\ndef repro(p, u): pass\n") or "")
+    assert "wait_for_timeout" in (
+        validate_repro_script("def repro(p, u):\n    p.wait_for_timeout(1000)\n") or ""
+    )
+    assert "eval" in (validate_repro_script("def repro(p, u):\n    eval('1+1')\n") or "")
+
+
+def test_run_with_heartbeat_allows_active_progress_and_kills_hung_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Heartbeat keeps active slow runs alive past idle_timeout and kills stalled runs."""
+    monkeypatch.setattr(
+        "src.sandbox.docker_runner.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0),
+    )
+
+    active_dir = tmp_path / "active"
+    active_dir.mkdir()
+    active_script = (
+        "import time\n"
+        "from pathlib import Path\n"
+        f"hb = Path({str(active_dir / '.heartbeat')!r})\n"
+        "for i in range(4):\n"
+        "    hb.write_text(str(time.time()))\n"
+        "    time.sleep(0.1)\n"
+    )
+    code, _, _, err = _run_with_heartbeat(
+        [sys.executable, "-c", active_script],
+        active_dir,
+        "bf-active",
+        idle_timeout=0.25,
+        max_timeout=5.0,
+        poll_interval=0.05,
+    )
+    assert code == 0
+    assert err is None
+
+    hung_dir = tmp_path / "hung"
+    hung_dir.mkdir()
+    code_h, _, _, err_h = _run_with_heartbeat(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        hung_dir,
+        "bf-hung",
+        idle_timeout=0.25,
+        max_timeout=5.0,
+        poll_interval=0.05,
+    )
+    assert code_h == 3
+    assert err_h is not None and "hung" in err_h.lower()

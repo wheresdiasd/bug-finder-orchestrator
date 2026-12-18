@@ -409,3 +409,54 @@ def test_stage2_requires_intent_and_logs_failures(tmp_path: Path) -> None:
         (StageName.INVESTIGATE.value, EventType.STAGE_STARTED.value),
         (StageName.INVESTIGATE.value, EventType.STAGE_FAILED.value),
     ]
+
+
+def test_stage2_ast_validator_blocks_bad_script_before_docker_and_retries(tmp_path: Path) -> None:
+    """Bad repro.py is rejected via AST before calling Docker, then retried with prior_error."""
+    (tmp_path / "repo").mkdir()
+    state = create_initial_state(BugReportInput(text="Button broken"), run_id="run-ast")
+    state["intent"] = BugIntent(
+        page="/", expected_behavior="Opens modal", actual_behavior="Nothing", possible_failure="Handler", missing_info=[]
+    )
+
+    docker_calls: list[Path] = []
+
+    def _fake_runner(target_url: str, attempt_dir: Path, repro_code: str) -> ReproProof:
+        docker_calls.append(Path(attempt_dir))
+        return _make_proof(Path(attempt_dir), ReproOutcome.ASSERTION_FAILED, 1, error="Modal stayed hidden")
+
+    model = _FakeStage2Model(
+        tool_replies=[AIMessage(content="Found #join")],
+        structured_outputs={
+            InvestigationSummary: [
+                InvestigationSummary(
+                    findings=InvestigationFindings(
+                        guilty_files=["src/Nav.tsx"], route="/", selectors=["#join"], repro_hypothesis="Click #join"
+                    ),
+                    reason="Found button.",
+                )
+            ],
+            ReproScript: [
+                ReproScript(summary="Bad attempt", code="import time\ndef repro(page, url):\n    while True:\n        time.sleep(1)\n"),
+                ReproScript(summary="Clean retry", code=SAMPLE_REPRO_CODE),
+            ],
+            DiagnosticReport: [
+                DiagnosticReport(
+                    reproduced=True,
+                    triage_tag=TriageTag.UI_FUNCTIONAL,
+                    confidence=0.9,
+                    guilty_files=["src/Nav.tsx"],
+                    evidence_summary="Modal did not open.",
+                )
+            ],
+        },
+    )
+
+    result = run_stage2(
+        state, tmp_path / "repo", "http://app:8000/", tmp_path / "art",
+        model=model, runner_fn=_fake_runner,
+    )
+    assert docker_calls == [tmp_path / "art" / "attempt_2"]
+    assert (tmp_path / "art" / "attempt_1" / "artifacts" / "error.txt").is_file()
+    assert result.status == RunStatus.COMPLETE
+    assert result.proceed_to_stage3 is True

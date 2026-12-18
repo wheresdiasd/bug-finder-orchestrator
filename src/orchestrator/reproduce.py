@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from langsmith import traceable
+
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model
 from src.orchestrator.repro_exec import execute_repro_with_retries
@@ -19,6 +21,7 @@ def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dic
         logger.log(run_id, StageName.REPRODUCE, event, payload)
 
 
+@traceable(name="stage2_reproduce", run_type="chain")
 def run_reproduce(
     state: SharedState,
     target_url: str,

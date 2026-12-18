@@ -14,6 +14,24 @@ from src.orchestrator.stage2_schemas import (
     ReproScript,
 )
 from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.script_validator import validate_repro_script
+
+
+def _rejected_proof(attempt_dir: Path, code: str, reason: str, attempt: int) -> ReproProof:
+    artifacts = attempt_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    script_path = attempt_dir / "repro.py"
+    script_path.write_text(code, encoding="utf-8")
+    error = f"Script validation failed: {reason}"
+    (artifacts / "error.txt").write_text(error, encoding="utf-8")
+    return ReproProof(
+        outcome=ReproOutcome.SCRIPT_ERROR,
+        exit_code=2,
+        error=error,
+        repro_script_path=str(script_path),
+        artifacts_dir=str(artifacts),
+        attempt=attempt,
+    )
 
 
 def _strip_code_fences(code: str) -> str:
@@ -50,8 +68,13 @@ def execute_repro_with_retries(
             raise RuntimeError("Reproduce stage returned no structured ReproScript.")
 
         attempt_dir = base_dir / f"attempt_{attempt}"
-        proof = runner_fn(target_url, attempt_dir, _strip_code_fences(script.code))
-        proof = proof.model_copy(update={"attempt": attempt})
+        cleaned_code = _strip_code_fences(script.code)
+        validation_error = validate_repro_script(cleaned_code)
+        if validation_error:
+            proof = _rejected_proof(attempt_dir, cleaned_code, validation_error, attempt)
+        else:
+            proof = runner_fn(target_url, attempt_dir, cleaned_code)
+            proof = proof.model_copy(update={"attempt": attempt})
         if proof.outcome != ReproOutcome.SCRIPT_ERROR:
             return proof
         prior_error = proof.error or "Unknown Playwright script error"

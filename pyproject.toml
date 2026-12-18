@@ -9,6 +9,7 @@ dependencies = [
 	"langchain>=0.3.0",
 	"langchain-core>=0.3.0",
 	"langchain-openai>=0.3.0",
+	"langsmith>=0.16.0",
 	"modal>=0.73.0",
 	"playwright>=1.49.0",
 	"pydantic>=2.9.0",

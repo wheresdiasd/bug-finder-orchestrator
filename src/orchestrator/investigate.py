@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
+from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model
@@ -22,6 +23,7 @@ def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dic
         logger.log(run_id, StageName.INVESTIGATE, event, payload)
 
 
+@traceable(name="stage2_investigate", run_type="chain")
 def run_investigate(
     state: SharedState,
     repo_root: str | Path,
