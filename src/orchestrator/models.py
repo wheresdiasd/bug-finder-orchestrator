@@ -117,17 +117,21 @@ def resolve_model_name(stage: StageName | str, has_image: bool = False) -> str:
     return _normalize_spec(spec)
 
 
-def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) -> Any:
-    """Instantiate a chat model via LangChain's provider-agnostic init_chat_model."""
-    tier = _resolve_tier(stage, has_image=has_image)
-    _, _, _, default_timeout = TIER_CONFIG[tier]
+def get_model_by_spec(
+    spec: str,
+    *,
+    timeout: int = 60,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    **kwargs: Any,
+) -> Any:
+    """Instantiate a chat model from an explicit `provider:model` spec."""
+    normalized = _normalize_spec(spec)
     options: dict[str, Any] = {
-        "timeout": default_timeout,
-        "max_retries": DEFAULT_MAX_RETRIES,
+        "timeout": timeout,
+        "max_retries": max_retries,
         **kwargs,
     }
-    spec = resolve_model_name(stage, has_image=has_image)
-    provider, model_id = spec.split(":", 1)
+    provider, model_id = normalized.split(":", 1)
 
     if provider in OPENAI_COMPAT_PROVIDERS:
         env_key, base_url = OPENAI_COMPAT_PROVIDERS[provider]
@@ -142,9 +146,30 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
             **options,
         )
 
+    if provider == "google_genai":
+        api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise ValueError(
+                "GOOGLE_API_KEY or GEMINI_API_KEY must be set in .env to use google_genai: models."
+            )
+        options.setdefault("api_key", api_key)
+
     try:
-        return init_chat_model(spec, **options)
+        return init_chat_model(normalized, **options)
     except ImportError as exc:
         extra = OPTIONAL_PROVIDER_EXTRAS.get(provider)
         hint = f" Install it with `uv sync --extra {extra}`." if extra else ""
         raise ImportError(f"Missing LangChain integration for provider '{provider}'.{hint}") from exc
+
+
+def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) -> Any:
+    """Instantiate a chat model via LangChain's provider-agnostic init_chat_model."""
+    tier = _resolve_tier(stage, has_image=has_image)
+    _, _, _, default_timeout = TIER_CONFIG[tier]
+    spec = resolve_model_name(stage, has_image=has_image)
+    return get_model_by_spec(
+        spec,
+        timeout=kwargs.pop("timeout", default_timeout),
+        max_retries=kwargs.pop("max_retries", DEFAULT_MAX_RETRIES),
+        **kwargs,
+    )

@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, resolve_model_name
+from src.orchestrator.models import get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.state import create_initial_state
@@ -247,6 +247,21 @@ def test_get_model_tiers_defaults_and_env_overrides(
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
         get_model(StageName.EXTRACT_INTENT)
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GOOGLE_API_KEY or GEMINI_API_KEY"):
+        get_model_by_spec("google_genai:gemini-3.8-flash")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-fallback-key")
+    gemini_fallback = get_model_by_spec("gemini:gemini-3.8-flash", timeout=45)
+    assert "gemini-3.8-flash" in gemini_fallback.model
+    assert gemini_fallback.google_api_key.get_secret_value() == "gem-fallback-key"
+    assert gemini_fallback.timeout == 45
+
+    bare_openai = get_model_by_spec("gpt-4o-mini")
+    assert isinstance(bare_openai, ChatOpenAI)
+    assert bare_openai.model_name == "gpt-4o-mini"
 
     with pytest.raises(ValueError, match="Unknown stage"):
         get_model("unknown_stage")

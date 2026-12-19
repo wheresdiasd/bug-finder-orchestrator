@@ -1,0 +1,165 @@
+"""100% deterministic Python graders and LangSmith evaluator wrappers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable
+
+from pydantic import BaseModel
+
+from src.sandbox.script_validator import validate_repro_script
+
+
+class GradeResult(BaseModel):
+    """Structured deterministic grading outcome for a single eval case."""
+
+    passed: bool
+    scores: dict[str, float]
+    details: str = ""
+
+
+def _build_result(scores: dict[str, float], extra_details: list[str] | None = None) -> GradeResult:
+    passed = all(v == 1.0 for v in scores.values())
+    failed = [k for k, v in scores.items() if v != 1.0]
+    notes = list(extra_details or [])
+    if failed:
+        notes.append(f"Failed checks: {', '.join(failed)}")
+    return GradeResult(passed=passed, scores=scores, details="; ".join(notes))
+
+
+def grade_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
+    """Grade Stage 1 BugIntent extraction and routing decisions."""
+    intent = output.get("intent") or {}
+    scores: dict[str, float] = {
+        "is_bug_report_exact": 1.0 if bool(intent.get("is_bug_report")) == bool(expected["is_bug_report"]) else 0.0,
+        "status_exact": 1.0 if output.get("status") == expected["expected_status"] else 0.0,
+    }
+    if "expect_missing_info" in expected:
+        non_empty_missing = [m for m in (intent.get("missing_info") or []) if str(m).strip()]
+        scores["missing_info_match"] = (
+            1.0 if bool(non_empty_missing) == bool(expected["expect_missing_info"]) else 0.0
+        )
+    if expected.get("require_possible_failure"):
+        scores["possible_failure_present"] = (
+            1.0 if bool(str(intent.get("possible_failure", "")).strip()) else 0.0
+        )
+    if expected.get("expected_page_keywords"):
+        page_lower = str(intent.get("page", "")).lower()
+        scores["page_keyword_hit"] = (
+            1.0 if any(str(kw).lower() in page_lower for kw in expected["expected_page_keywords"]) else 0.0
+        )
+    return _build_result(scores)
+
+
+def grade_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
+    """Grade Stage 2 classification output and deterministic Gate 2B enforcement."""
+    diag = output.get("diagnosis") or {}
+    scores: dict[str, float] = {
+        "reproduced_exact": 1.0 if bool(diag.get("reproduced")) == bool(expected["reproduced"]) else 0.0,
+        "triage_tag_allowed": 1.0 if diag.get("triage_tag") in expected["allowed_tags"] else 0.0,
+        "gate_2b_proceed_exact": 1.0 if bool(output.get("proceed_to_stage3")) == bool(expected["proceed_to_stage3"]) else 0.0,
+    }
+    if "min_confidence" in expected or "max_confidence" in expected:
+        confidence = float(diag.get("confidence", 0.0))
+        in_bounds = True
+        if "min_confidence" in expected:
+            in_bounds = in_bounds and confidence >= float(expected["min_confidence"])
+        if "max_confidence" in expected:
+            in_bounds = in_bounds and confidence <= float(expected["max_confidence"])
+        scores["confidence_calibrated"] = 1.0 if in_bounds else 0.0
+    return _build_result(scores)
+
+
+def grade_generate_repro_script(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
+    """Grade generated Playwright repro.py via AST safety checks and locator heuristics."""
+    code = str(output.get("code") or "")
+    scores: dict[str, float] = {}
+    extra_details: list[str] = []
+
+    if expected.get("must_pass_ast", True):
+        ast_error = validate_repro_script(code)
+        scores["ast_valid"] = 1.0 if ast_error is None else 0.0
+        if ast_error is not None:
+            extra_details.append(f"AST validation error: {ast_error}")
+
+    if expected.get("must_use_expect", True):
+        scores["uses_expect"] = 1.0 if "expect(" in code else 0.0
+
+    if expected.get("forbid_blind_first", True):
+        scores["no_blind_first"] = 1.0 if ".first" not in code else 0.0
+
+    if expected.get("expected_tokens"):
+        code_lower = code.lower()
+        scores["token_hit"] = (
+            1.0 if any(str(tok).lower() in code_lower for tok in expected["expected_tokens"]) else 0.0
+        )
+
+    return _build_result(scores, extra_details=extra_details)
+
+
+def grade_investigate_codebase(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
+    """Grade codebase investigation findings and Gate 2A escalation behavior."""
+    summary = output.get("summary") or {}
+    expect_findings = bool(expected["expect_findings"])
+    scores: dict[str, float] = {
+        "gate_2a_exact": 1.0 if bool(output.get("proceed_to_reproduce")) == expect_findings else 0.0,
+    }
+
+    if expect_findings:
+        findings = summary.get("findings") or {}
+        guilty_files = [str(f) for f in (findings.get("guilty_files") or [])]
+        normalized_files = {f.lstrip("/") for f in guilty_files} | {Path(f).name for f in guilty_files}
+        expected_files = {str(f).lstrip("/") for f in expected["expected_files_any"]}
+        scores["guilty_file_hit"] = 1.0 if (normalized_files & expected_files) else 0.0
+
+        if expected.get("expected_selectors_any"):
+            joined_selectors = " ".join(str(s) for s in (findings.get("selectors") or [])).lower()
+            scores["selector_hit"] = (
+                1.0
+                if any(str(sel).lower() in joined_selectors for sel in expected["expected_selectors_any"])
+                else 0.0
+            )
+        if "expected_route" in expected:
+            scores["route_match"] = 1.0 if findings.get("route") == expected["expected_route"] else 0.0
+    else:
+        clean = summary.get("findings") is None and bool(str(summary.get("reason", "")).strip())
+        scores["clean_escalation"] = 1.0 if clean else 0.0
+
+    return _build_result(scores)
+
+
+_GRADERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], GradeResult]] = {
+    "extract_bug_intent": grade_extract_bug_intent,
+    "investigate_codebase": grade_investigate_codebase,
+    "generate_repro_script": grade_generate_repro_script,
+    "classify_bug_diagnosis": grade_classify_bug_diagnosis,
+}
+
+
+def grade_case(prompt_id: str, output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
+    """Dispatch deterministic grading for a supported prompt ID."""
+    grader = _GRADERS.get(prompt_id)
+    if grader is None:
+        supported = ", ".join(_GRADERS)
+        raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
+    return grader(output, expected)
+
+
+def make_langsmith_evaluators(prompt_id: str) -> list[Any]:
+    """Build LangSmith-compatible evaluator functions wrapping `grade_case`."""
+    if prompt_id not in _GRADERS:
+        supported = ", ".join(_GRADERS)
+        raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
+
+    def _evaluate(run: Any, example: Any) -> dict[str, Any]:
+        if getattr(run, "error", None):
+            return {"results": [{"key": "pass", "score": 0.0, "comment": str(run.error)}]}
+        grade = grade_case(prompt_id, run.outputs or {}, example.outputs or {})
+        return {
+            "results": [
+                {"key": "pass", "score": 1.0 if grade.passed else 0.0, "comment": grade.details},
+                *[{"key": k, "score": v} for k, v in grade.scores.items()],
+            ]
+        }
+
+    return [_evaluate]
