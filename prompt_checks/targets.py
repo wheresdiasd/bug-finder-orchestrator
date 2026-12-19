@@ -1,4 +1,4 @@
-"""Stage execution targets adapting golden eval inputs to orchestrator stages."""
+"""Stage execution targets adapting synthetic check inputs to orchestrator stages."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from src.orchestrator.state import create_initial_state
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def run_eval_target(
+def run_check_target(
     prompt_id: str,
     inputs: dict[str, Any],
     *,
@@ -37,7 +37,7 @@ def run_eval_target(
 
     if prompt_id == "classify_bug_diagnosis":
         state = create_initial_state(
-            BugReportInput(text=inputs["intent"].get("actual_behavior", "eval"))
+            BugReportInput(text=inputs["intent"].get("actual_behavior", "check"))
         )
         state["intent"] = BugIntent.model_validate(inputs["intent"])
         state["scratchpad"]["investigation"] = InvestigationSummary.model_validate(
@@ -68,7 +68,7 @@ def run_eval_target(
 
     if prompt_id == "investigate_codebase":
         state = create_initial_state(
-            BugReportInput(text=inputs["intent"].get("actual_behavior", "eval"))
+            BugReportInput(text=inputs["intent"].get("actual_behavior", "check"))
         )
         state["intent"] = BugIntent.model_validate(inputs["intent"])
         repo_root = (repo_root_base / inputs["repo_path"]).resolve()

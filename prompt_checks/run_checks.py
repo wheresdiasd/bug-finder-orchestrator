@@ -1,4 +1,8 @@
-"""CLI runner for executing local or LangSmith prompt evaluations."""
+"""CLI runner for deterministic contract & guardrail checks on versioned prompts.
+
+Runs synthetic contract checks locally or logs them to LangSmith via its
+`evaluate()` SDK API. Not a substitute for real-trace behavioral evals.
+"""
 
 from __future__ import annotations
 
@@ -11,35 +15,40 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from evals.datasets import (
+from prompt_checks.checks import check_case, make_langsmith_checkers
+from prompt_checks.datasets import (
     DATASETS_DIR,
     SUPPORTED_PROMPTS,
-    EvalCase,
+    CheckCase,
     load_dataset,
     sync_langsmith_dataset,
 )
-from evals.graders import grade_case, make_langsmith_evaluators
-from evals.reporting import (
+from prompt_checks.reporting import (
     CaseOutcome,
-    EvalSummary,
+    CheckSummary,
     format_comparison_report,
     format_single_report,
     summarize_outcomes,
 )
-from evals.targets import run_eval_target
+from prompt_checks.targets import run_check_target
 from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the argument parser for running prompt evaluations."""
-    parser = argparse.ArgumentParser(description="Run local or LangSmith evaluations for versioned prompts.")
+    """Create the argument parser for running deterministic prompt contract checks."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run deterministic contract & guardrail checks on versioned prompts "
+            "(local or logged to LangSmith). Not a substitute for real-trace behavioral evals."
+        )
+    )
     parser.add_argument(
         "--prompt",
         required=True,
         choices=[*SUPPORTED_PROMPTS, "all"],
-        help="Prompt ID to evaluate, or 'all' for every supported prompt.",
+        help="Prompt ID to check, or 'all' for every supported prompt.",
     )
     parser.add_argument("--version", default=None, help="Prompt version (defaults to manifest active)")
     parser.add_argument(
@@ -64,9 +73,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         default=None,
-        help="Optional JSON file path to save structured EvalSummary results",
+        help="Optional JSON file path to save structured CheckSummary results",
     )
-    parser.add_argument("--datasets-dir", type=Path, default=DATASETS_DIR, help="Root directory for eval datasets.")
+    parser.add_argument("--datasets-dir", type=Path, default=DATASETS_DIR, help="Root directory for check datasets.")
     parser.add_argument("--prompts-dir", type=Path, default=PROMPTS_DIR, help="Root directory for prompt files.")
     return parser
 
@@ -77,32 +86,32 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
-def run_local_eval(
+def run_local_checks(
     prompt_id: str,
     spec: PromptSpec,
-    cases: list[EvalCase],
+    cases: list[CheckCase],
     model_obj: Any,
     model_label: str,
-) -> EvalSummary:
-    """Execute evaluation cases locally without syncing or uploading to LangSmith."""
+) -> CheckSummary:
+    """Execute deterministic contract checks locally without syncing or uploading to LangSmith."""
     outcomes: list[CaseOutcome] = []
     for case in cases:
         started = time.perf_counter()
         try:
-            output = run_eval_target(
+            output = run_check_target(
                 prompt_id,
                 case.inputs,
                 prompt_version=spec.version,
                 model=model_obj,
             )
-            grade = grade_case(prompt_id, output, case.expected)
+            result = check_case(prompt_id, output, case.expected)
             latency_s = round(time.perf_counter() - started, 4)
             outcomes.append(
                 CaseOutcome(
                     case_id=case.id,
-                    passed=grade.passed,
-                    scores=grade.scores,
-                    details=grade.details,
+                    passed=result.passed,
+                    scores=result.scores,
+                    details=result.details,
                     latency_s=latency_s,
                 )
             )
@@ -169,14 +178,14 @@ def _row_to_case_outcome(row: Any, index: int) -> CaseOutcome:
     )
 
 
-def run_langsmith_eval(
+def run_langsmith_checks(
     prompt_id: str,
     spec: PromptSpec,
-    cases: list[EvalCase],
+    cases: list[CheckCase],
     model_obj: Any,
     model_label: str,
-) -> EvalSummary:
-    """Sync dataset and run evaluation experiment in LangSmith."""
+) -> CheckSummary:
+    """Sync synthetic check dataset and log deterministic contract checks via LangSmith."""
     api_key = os.getenv("LANGSMITH_API_KEY", "").strip()
     if not api_key or "replace" in api_key.lower() or api_key.lower() in {"your-key", "changeme"}:
         raise ValueError(
@@ -191,13 +200,13 @@ def run_langsmith_eval(
     dataset_name = sync_langsmith_dataset(prompt_id, cases, client)
 
     def _target(inputs: dict[str, Any]) -> dict[str, Any]:
-        return run_eval_target(prompt_id, inputs, prompt_version=spec.version, model=model_obj)
+        return run_check_target(prompt_id, inputs, prompt_version=spec.version, model=model_obj)
 
     results = evaluate(
         _target,
         data=dataset_name,
-        evaluators=make_langsmith_evaluators(prompt_id),
-        experiment_prefix=f"{prompt_id}-{spec.version}-{spec.content_hash}",
+        evaluators=make_langsmith_checkers(prompt_id),
+        experiment_prefix=f"checks-{prompt_id}-{spec.version}-{spec.content_hash}",
         metadata={**spec.metadata, "prompt_ref": spec.ref, "model": model_label},
         client=client,
     )
@@ -219,7 +228,7 @@ def _write_output(path: Path, payload: Any) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments, run requested evaluations, and print/save reports."""
+    """Parse CLI arguments, run deterministic contract checks, and print/save reports."""
     load_dotenv()
     args = build_parser().parse_args(argv)
 
@@ -231,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("--limit must be a positive integer.")
 
     model_obj = get_model_by_spec(args.model) if args.model else None
-    runner = run_local_eval if args.local else run_langsmith_eval
+    runner = run_local_checks if args.local else run_langsmith_checks
 
     if args.compare is not None:
         from_v, to_v = args.compare
@@ -258,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [args.prompt]
-    summaries: list[EvalSummary] = []
+    summaries: list[CheckSummary] = []
     reports: list[str] = []
     for prompt_id in prompt_ids:
         spec = load_prompt(prompt_id, version=args.version, prompts_dir=args.prompts_dir)

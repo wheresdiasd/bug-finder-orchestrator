@@ -1,4 +1,4 @@
-"""Golden JSONL dataset loader and LangSmith dataset synchronization."""
+"""Synthetic deterministic contract-check dataset loader and LangSmith sync."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ SUPPORTED_PROMPTS = (
 )
 
 
-class EvalCase(BaseModel):
-    """Single golden evaluation case loaded from a prompt JSONL dataset."""
+class CheckCase(BaseModel):
+    """Single synthetic contract-check case loaded from a prompt JSONL dataset."""
 
     id: str
     inputs: dict[str, Any]
@@ -29,28 +29,28 @@ def load_dataset(
     prompt_id: str,
     datasets_dir: Path = DATASETS_DIR,
     limit: int | None = None,
-) -> list[EvalCase]:
-    """Load and validate EvalCase rows from `<datasets_dir>/<prompt_id>.jsonl`."""
+) -> list[CheckCase]:
+    """Load and validate CheckCase rows from `<datasets_dir>/<prompt_id>.jsonl`."""
     if prompt_id not in SUPPORTED_PROMPTS:
         supported = ", ".join(SUPPORTED_PROMPTS)
         raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
 
     path = Path(datasets_dir) / f"{prompt_id}.jsonl"
     cases = [
-        EvalCase.model_validate_json(line)
+        CheckCase.model_validate_json(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     return cases[:limit] if limit is not None else cases
 
 
-def sync_langsmith_dataset(prompt_id: str, cases: list[EvalCase], client: Any) -> str:
-    """Create or upsert golden eval cases into a LangSmith dataset and return its name."""
-    dataset_name = f"bug-finder-eval-{prompt_id}"
+def sync_langsmith_dataset(prompt_id: str, cases: list[CheckCase], client: Any) -> str:
+    """Create or upsert synthetic contract-check cases into a LangSmith dataset and return its name."""
+    dataset_name = f"bug-finder-checks-{prompt_id}"
     if not client.has_dataset(dataset_name=dataset_name):
         client.create_dataset(
             dataset_name=dataset_name,
-            description=f"Golden evaluation dataset for prompt '{prompt_id}'.",
+            description=f"Synthetic deterministic contract check cases for prompt '{prompt_id}'.",
         )
 
     existing: dict[str, Any] = {}

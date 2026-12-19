@@ -1,4 +1,4 @@
-"""Mocked unit tests for Phase 1-2 golden datasets, deterministic graders, and eval runner."""
+"""Mocked unit tests verifying the prompt_checks harness (datasets, deterministic checks, and CLI runner — no live LLM calls)."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from evals.datasets import SUPPORTED_PROMPTS, EvalCase, load_dataset, sync_langsmith_dataset
-from evals.graders import grade_case, make_langsmith_evaluators
-from evals.run_eval import main as eval_main
+from prompt_checks.checks import check_case, make_langsmith_checkers
+from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, sync_langsmith_dataset
+from prompt_checks.run_checks import main as checks_main
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_all_golden_datasets_load_with_unique_ids_and_valid_schemas() -> None:
+def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
     """All 4 JSONL datasets load cleanly, have unique IDs, and validate against stage schemas."""
     expected_counts = {
         "extract_bug_intent": 10,
@@ -47,10 +47,10 @@ def test_all_golden_datasets_load_with_unique_ids_and_valid_schemas() -> None:
                 assert (REPO_ROOT / case.inputs["repo_path"]).is_dir()
 
 
-def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
-    """Deterministic graders catch contract regressions and pass valid outputs."""
+def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
+    """Deterministic checks catch contract regressions and pass valid outputs."""
     # 1. extract_bug_intent
-    g_ok = grade_case(
+    g_ok = check_case(
         "extract_bug_intent",
         {
             "status": "complete",
@@ -73,7 +73,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     )
     assert g_ok.passed is True
 
-    g_bad = grade_case(
+    g_bad = check_case(
         "extract_bug_intent",
         {
             "status": "complete",
@@ -87,7 +87,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     assert g_bad.scores["status_exact"] == 0.0
 
     # 2. classify_bug_diagnosis
-    c_ok = grade_case(
+    c_ok = check_case(
         "classify_bug_diagnosis",
         {
             "status": "complete",
@@ -98,7 +98,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     )
     assert c_ok.passed is True
 
-    c_bad = grade_case(
+    c_bad = check_case(
         "classify_bug_diagnosis",
         {
             "status": "complete",
@@ -120,7 +120,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
         "    page.locator('#apply-promo').click()\n"
         "    expect(page.locator('#total')).to_have_text('$80.00')\n"
     )
-    r_ok = grade_case(
+    r_ok = check_case(
         "generate_repro_script",
         {"summary": "Check promo", "code": clean_code},
         {"must_pass_ast": True, "must_use_expect": True, "forbid_blind_first": True, "expected_tokens": ["#total"]},
@@ -133,7 +133,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
         "    page.wait_for_timeout(500)\n"
         "    page.locator('button').first.click()\n"
     )
-    r_bad = grade_case(
+    r_bad = check_case(
         "generate_repro_script",
         {"summary": "Bad script", "code": bad_code},
         {"must_pass_ast": True, "must_use_expect": True, "forbid_blind_first": True, "expected_tokens": ["#total"]},
@@ -145,7 +145,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     assert r_bad.scores["token_hit"] == 0.0
 
     # 4. investigate_codebase (positive hit + negative clean escalation)
-    i_pos = grade_case(
+    i_pos = check_case(
         "investigate_codebase",
         {
             "status": "complete",
@@ -169,7 +169,7 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     )
     assert i_pos.passed is True
 
-    i_neg = grade_case(
+    i_neg = check_case(
         "investigate_codebase",
         {
             "status": "escalated",
@@ -180,14 +180,14 @@ def test_deterministic_graders_pass_and_fail_expected_cases() -> None:
     )
     assert i_neg.passed is True
 
-    # LangSmith evaluator wrapper handles normal + error runs
-    evaluator = make_langsmith_evaluators("extract_bug_intent")[0]
-    err_res = evaluator(SimpleNamespace(error="Boom", outputs=None), SimpleNamespace(outputs={}))
+    # LangSmith checker wrapper handles normal + error runs
+    checker = make_langsmith_checkers("extract_bug_intent")[0]
+    err_res = checker(SimpleNamespace(error="Boom", outputs=None), SimpleNamespace(outputs={}))
     assert err_res["results"][0]["score"] == 0.0
     assert "Boom" in err_res["results"][0]["comment"]
 
 
-def test_local_eval_cli_single_all_and_compare_modes(
+def test_local_checks_cli_single_all_and_compare_modes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -278,12 +278,12 @@ def test_local_eval_cli_single_all_and_compare_modes(
             },
         }
 
-    monkeypatch.setattr("evals.run_eval.run_eval_target", _fake_target)
-    monkeypatch.setattr("evals.run_eval.get_model_by_spec", lambda spec: f"mock:{spec}")
+    monkeypatch.setattr("prompt_checks.run_checks.run_check_target", _fake_target)
+    monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
 
     # 1. --compare v1 v2
     out_cmp = tmp_path / "compare.json"
-    rc = eval_main(
+    rc = checks_main(
         [
             "--prompt", "extract_bug_intent",
             "--compare", "v1", "v2",
@@ -305,7 +305,7 @@ def test_local_eval_cli_single_all_and_compare_modes(
 
     # 2. --prompt all --local --limit 1
     out_all = tmp_path / "all.json"
-    rc_all = eval_main(
+    rc_all = checks_main(
         [
             "--prompt", "all",
             "--local",
@@ -323,19 +323,19 @@ def test_local_eval_cli_single_all_and_compare_modes(
 
     # 3. Guardrail errors
     with pytest.raises(ValueError, match="--compare cannot be combined with --version"):
-        eval_main(["--prompt", "extract_bug_intent", "--compare", "v1", "v2", "--version", "v1", "--local"])
+        checks_main(["--prompt", "extract_bug_intent", "--compare", "v1", "v2", "--version", "v1", "--local"])
     with pytest.raises(ValueError, match="--compare cannot be combined with --prompt all"):
-        eval_main(["--prompt", "all", "--compare", "v1", "v2", "--local"])
+        checks_main(["--prompt", "all", "--compare", "v1", "v2", "--local"])
 
 
-def test_langsmith_sync_idempotency_and_eval_metadata(
+def test_langsmith_sync_idempotency_and_checks_metadata(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """sync_langsmith_dataset avoids duplicates and run_langsmith_eval passes prompt metadata."""
+    """sync_langsmith_dataset avoids duplicates and run_langsmith_checks passes prompt metadata."""
     cases = [
-        EvalCase(id="c1", inputs={"text": "a"}, expected={"is_bug_report": True}, tags=["t1"]),
-        EvalCase(id="c2", inputs={"text": "b"}, expected={"is_bug_report": False}, tags=["t2"]),
+        CheckCase(id="c1", inputs={"text": "a"}, expected={"is_bug_report": True}, tags=["t1"]),
+        CheckCase(id="c2", inputs={"text": "b"}, expected={"is_bug_report": False}, tags=["t2"]),
     ]
 
     class _FakeLSClient:
@@ -372,13 +372,13 @@ def test_langsmith_sync_idempotency_and_eval_metadata(
 
     client = _FakeLSClient()
     ds_name = sync_langsmith_dataset("extract_bug_intent", cases, client)
-    assert ds_name == "bug-finder-eval-extract_bug_intent"
+    assert ds_name == "bug-finder-checks-extract_bug_intent"
     assert client.created == ["c2"]
     assert client.updated == []
 
     # Modify c1 inputs and re-sync: updates c1, does not duplicate c2
     cases_changed = [
-        EvalCase(id="c1", inputs={"text": "a-updated"}, expected={"is_bug_report": True}, tags=["t1"]),
+        CheckCase(id="c1", inputs={"text": "a-updated"}, expected={"is_bug_report": True}, tags=["t1"]),
         cases[1],
     ]
     sync_langsmith_dataset("extract_bug_intent", cases_changed, client)
@@ -414,9 +414,9 @@ def test_langsmith_sync_idempotency_and_eval_metadata(
     monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_real_looking_test_key")
     monkeypatch.setattr("langsmith.Client", lambda: client)
     monkeypatch.setattr("langsmith.evaluation.evaluate", _fake_evaluate)
-    monkeypatch.setattr("evals.run_eval.get_model_by_spec", lambda spec: f"mock:{spec}")
+    monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
 
-    rc = eval_main(
+    rc = checks_main(
         [
             "--prompt", "extract_bug_intent",
             "--limit", "1",
@@ -427,7 +427,7 @@ def test_langsmith_sync_idempotency_and_eval_metadata(
     stdout = capsys.readouterr().out
     assert "Mode:       langsmith" in stdout
     assert "extract_bug_intent-v1-exp" in stdout
-    assert captured["kwargs"]["experiment_prefix"].startswith("extract_bug_intent-v1-")
+    assert captured["kwargs"]["experiment_prefix"].startswith("checks-extract_bug_intent-v1-")
     assert captured["kwargs"]["metadata"]["prompt_id"] == "extract_bug_intent"
     assert captured["kwargs"]["metadata"]["prompt_version"] == "v1"
     assert captured["kwargs"]["metadata"]["model"] == "google_genai:gemini-2.5-flash"

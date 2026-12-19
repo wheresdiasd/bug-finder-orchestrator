@@ -1,4 +1,4 @@
-"""Structured outcome summaries and terminal report formatters for prompt evals."""
+"""Structured outcome summaries and terminal report formatters for deterministic contract & guardrail checks."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from src.orchestrator.prompt_registry import PromptSpec
 
 
 class CaseOutcome(BaseModel):
-    """Execution and grading result for a single evaluation case."""
+    """Execution and deterministic check result for a single contract-check case."""
 
     case_id: str
     passed: bool
@@ -20,8 +20,8 @@ class CaseOutcome(BaseModel):
     error: str | None = None
 
 
-class EvalSummary(BaseModel):
-    """Aggregated evaluation summary for a single prompt version and model."""
+class CheckSummary(BaseModel):
+    """Aggregated deterministic contract & guardrail check summary for a prompt version and model."""
 
     prompt_id: str
     prompt_version: str
@@ -44,7 +44,7 @@ def summarize_outcomes(
     outcomes: list[CaseOutcome],
     experiment_name: str | None = None,
     experiment_url: str | None = None,
-) -> EvalSummary:
+) -> CheckSummary:
     """Aggregate case-level outcomes into pass rate and rounded metric averages."""
     pass_rate = sum(1 for c in outcomes if c.passed) / len(outcomes) if outcomes else 0.0
 
@@ -58,7 +58,7 @@ def summarize_outcomes(
         for key, values in metric_buckets.items()
     }
 
-    return EvalSummary(
+    return CheckSummary(
         prompt_id=prompt_spec.id,
         prompt_version=prompt_spec.version,
         prompt_hash=prompt_spec.content_hash,
@@ -73,11 +73,11 @@ def summarize_outcomes(
     )
 
 
-def format_single_report(summary: EvalSummary) -> str:
-    """Format a single evaluation summary as a readable terminal report."""
+def format_single_report(summary: CheckSummary) -> str:
+    """Format a single deterministic contract & guardrail check summary as a readable terminal report."""
     passed_count = sum(1 for c in summary.cases if c.passed)
     lines = [
-        f"=== Eval Report: {summary.prompt_ref} ===",
+        f"=== Prompt Contract Check Report: {summary.prompt_ref} ===",
         f"Model:      {summary.model}",
         f"Mode:       {summary.mode}",
     ]
@@ -104,7 +104,7 @@ def format_single_report(summary: EvalSummary) -> str:
     return "\n".join(lines)
 
 
-def _format_metric_table(left: EvalSummary, right: EvalSummary) -> list[str]:
+def _format_metric_table(left: CheckSummary, right: CheckSummary) -> list[str]:
     metric_keys = list(dict.fromkeys([*left.metric_averages.keys(), *right.metric_averages.keys()]))
     rows: list[tuple[str, str, str, str]] = [
         (
@@ -129,7 +129,7 @@ def _format_metric_table(left: EvalSummary, right: EvalSummary) -> list[str]:
     return [fmt.format(*headers), divider, *(fmt.format(*row) for row in rows)]
 
 
-def format_comparison_report(left: EvalSummary, right: EvalSummary, prompt_diff: str) -> str:
+def format_comparison_report(left: CheckSummary, right: CheckSummary, prompt_diff: str) -> str:
     """Format a side-by-side comparison report for two prompt versions."""
     diff_section = prompt_diff.strip() if prompt_diff and prompt_diff.strip() else "No body differences."
 

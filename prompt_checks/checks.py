@@ -1,4 +1,4 @@
-"""100% deterministic Python graders and LangSmith evaluator wrappers."""
+"""100% deterministic Python contract and guardrail checks (not behavioral evals)."""
 
 from __future__ import annotations
 
@@ -10,25 +10,25 @@ from pydantic import BaseModel
 from src.sandbox.script_validator import validate_repro_script
 
 
-class GradeResult(BaseModel):
-    """Structured deterministic grading outcome for a single eval case."""
+class CheckResult(BaseModel):
+    """Structured deterministic outcome for a single contract-check case."""
 
     passed: bool
     scores: dict[str, float]
     details: str = ""
 
 
-def _build_result(scores: dict[str, float], extra_details: list[str] | None = None) -> GradeResult:
+def _build_result(scores: dict[str, float], extra_details: list[str] | None = None) -> CheckResult:
     passed = all(v == 1.0 for v in scores.values())
     failed = [k for k, v in scores.items() if v != 1.0]
     notes = list(extra_details or [])
     if failed:
         notes.append(f"Failed checks: {', '.join(failed)}")
-    return GradeResult(passed=passed, scores=scores, details="; ".join(notes))
+    return CheckResult(passed=passed, scores=scores, details="; ".join(notes))
 
 
-def grade_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
-    """Grade Stage 1 BugIntent extraction and routing decisions."""
+def check_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Check Stage 1 BugIntent extraction and Gate 1 routing contract."""
     intent = output.get("intent") or {}
     scores: dict[str, float] = {
         "is_bug_report_exact": 1.0 if bool(intent.get("is_bug_report")) == bool(expected["is_bug_report"]) else 0.0,
@@ -51,8 +51,8 @@ def grade_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -
     return _build_result(scores)
 
 
-def grade_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
-    """Grade Stage 2 classification output and deterministic Gate 2B enforcement."""
+def check_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Check Stage 2 classification output and deterministic Gate 2B enforcement."""
     diag = output.get("diagnosis") or {}
     scores: dict[str, float] = {
         "reproduced_exact": 1.0 if bool(diag.get("reproduced")) == bool(expected["reproduced"]) else 0.0,
@@ -70,8 +70,8 @@ def grade_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any
     return _build_result(scores)
 
 
-def grade_generate_repro_script(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
-    """Grade generated Playwright repro.py via AST safety checks and locator heuristics."""
+def check_generate_repro_script(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Check generated Playwright repro.py via AST safety rules and locator heuristics."""
     code = str(output.get("code") or "")
     scores: dict[str, float] = {}
     extra_details: list[str] = []
@@ -97,8 +97,8 @@ def grade_generate_repro_script(output: dict[str, Any], expected: dict[str, Any]
     return _build_result(scores, extra_details=extra_details)
 
 
-def grade_investigate_codebase(output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
-    """Grade codebase investigation findings and Gate 2A escalation behavior."""
+def check_investigate_codebase(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Check codebase investigation findings and Gate 2A escalation behavior."""
     summary = output.get("summary") or {}
     expect_findings = bool(expected["expect_findings"])
     scores: dict[str, float] = {
@@ -128,38 +128,38 @@ def grade_investigate_codebase(output: dict[str, Any], expected: dict[str, Any])
     return _build_result(scores)
 
 
-_GRADERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], GradeResult]] = {
-    "extract_bug_intent": grade_extract_bug_intent,
-    "investigate_codebase": grade_investigate_codebase,
-    "generate_repro_script": grade_generate_repro_script,
-    "classify_bug_diagnosis": grade_classify_bug_diagnosis,
+_CHECKERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], CheckResult]] = {
+    "extract_bug_intent": check_extract_bug_intent,
+    "investigate_codebase": check_investigate_codebase,
+    "generate_repro_script": check_generate_repro_script,
+    "classify_bug_diagnosis": check_classify_bug_diagnosis,
 }
 
 
-def grade_case(prompt_id: str, output: dict[str, Any], expected: dict[str, Any]) -> GradeResult:
-    """Dispatch deterministic grading for a supported prompt ID."""
-    grader = _GRADERS.get(prompt_id)
-    if grader is None:
-        supported = ", ".join(_GRADERS)
+def check_case(prompt_id: str, output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Dispatch deterministic contract checking for a supported prompt ID."""
+    checker = _CHECKERS.get(prompt_id)
+    if checker is None:
+        supported = ", ".join(_CHECKERS)
         raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
-    return grader(output, expected)
+    return checker(output, expected)
 
 
-def make_langsmith_evaluators(prompt_id: str) -> list[Any]:
-    """Build LangSmith-compatible evaluator functions wrapping `grade_case`."""
-    if prompt_id not in _GRADERS:
-        supported = ", ".join(_GRADERS)
+def make_langsmith_checkers(prompt_id: str) -> list[Any]:
+    """Adapt deterministic contract checks to LangSmith's `evaluate()` SDK API."""
+    if prompt_id not in _CHECKERS:
+        supported = ", ".join(_CHECKERS)
         raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
 
-    def _evaluate(run: Any, example: Any) -> dict[str, Any]:
+    def _run_checker(run: Any, example: Any) -> dict[str, Any]:
         if getattr(run, "error", None):
             return {"results": [{"key": "pass", "score": 0.0, "comment": str(run.error)}]}
-        grade = grade_case(prompt_id, run.outputs or {}, example.outputs or {})
+        result = check_case(prompt_id, run.outputs or {}, example.outputs or {})
         return {
             "results": [
-                {"key": "pass", "score": 1.0 if grade.passed else 0.0, "comment": grade.details},
-                *[{"key": k, "score": v} for k, v in grade.scores.items()],
+                {"key": "pass", "score": 1.0 if result.passed else 0.0, "comment": result.details},
+                *[{"key": k, "score": v} for k, v in result.scores.items()],
             ]
         }
 
-    return [_evaluate]
+    return [_run_checker]
