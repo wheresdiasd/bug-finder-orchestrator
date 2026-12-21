@@ -18,12 +18,17 @@ OUT_PNG = REPO_ROOT / "docs" / "deployment_topology.png"
 S = 2
 W, H = 1600, 980
 
-# macOS native studio typography (Helvetica Neue + Menlo)
+# macOS native studio typography (Helvetica Neue + Menlo) with Linux Liberation fallback
 FONT_SANS_PATH = "/System/Library/Fonts/HelveticaNeue.ttc"
 FONT_MONO_PATH = "/System/Library/Fonts/Menlo.ttc"
 IDX_REG = 0
 IDX_BOLD = 1
 IDX_MED = 10
+
+LINUX_SANS_REG = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+LINUX_SANS_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+LINUX_MONO_REG = "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"
+LINUX_MONO_BOLD = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
 
 # Palette — clean dark slate theme matching docs/architecture_v2.png
 BG = "#0b1120"
@@ -47,12 +52,20 @@ ARROW_CLOUD = "#c084fc"
 
 
 def f_sans(size: float, weight: str = "reg") -> ImageFont.FreeTypeFont:
-    idx = {"reg": IDX_REG, "med": IDX_MED, "bold": IDX_BOLD}[weight]
-    return ImageFont.truetype(FONT_SANS_PATH, int(round(size * S)), index=idx)
+    px = int(round(size * S))
+    if Path(FONT_SANS_PATH).is_file():
+        idx = {"reg": IDX_REG, "med": IDX_MED, "bold": IDX_BOLD}[weight]
+        return ImageFont.truetype(FONT_SANS_PATH, px, index=idx)
+    fallback = LINUX_SANS_BOLD if weight in ("med", "bold") else LINUX_SANS_REG
+    return ImageFont.truetype(fallback, px)
 
 
 def f_mono(size: float, bold: bool = False) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(FONT_MONO_PATH, int(round(size * S)), index=1 if bold else 0)
+    px = int(round(size * S))
+    if Path(FONT_MONO_PATH).is_file():
+        return ImageFont.truetype(FONT_MONO_PATH, px, index=1 if bold else 0)
+    fallback = LINUX_MONO_BOLD if bold else LINUX_MONO_REG
+    return ImageFont.truetype(fallback, px)
 
 
 def hex_to_rgba(h: str, alpha: int = 255) -> tuple[int, int, int, int]:
