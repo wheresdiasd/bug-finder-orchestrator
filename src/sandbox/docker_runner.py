@@ -12,7 +12,9 @@ from typing import Any, Callable
 
 from langsmith import traceable
 
-from src.orchestrator.stage2_schemas import ReproOutcome, ReproProof
+from pydantic import ValidationError
+
+from src.orchestrator.stage2_schemas import PageEvidence, ReproOutcome, ReproProof
 
 DEFAULT_SANDBOX_IMAGE = "bug-finder-playwright-sandbox:latest"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 30
@@ -25,6 +27,7 @@ EXIT_CODE_TO_OUTCOME: dict[int, ReproOutcome] = {
     1: ReproOutcome.ASSERTION_FAILED,
     2: ReproOutcome.SCRIPT_ERROR,
     3: ReproOutcome.ENV_ERROR,
+    4: ReproOutcome.BOUNDARY_BLOCKED,
 }
 
 
@@ -80,14 +83,56 @@ def _read_json_list(path: Path) -> list[dict[str, Any]]:
     return data[:MAX_LOG_ITEMS] if isinstance(data, list) else []
 
 
-def _read_sentinel_exit_code(artifacts_dir: Path) -> int | None:
+def _read_result_metadata(artifacts_dir: Path) -> tuple[int | None, int | None, str | None]:
+    """Read (exit_code, failing_line, failing_statement) from result.json safely."""
     result_file = artifacts_dir / "result.json"
     if not result_file.is_file():
-        return None
+        return None, None, None
     try:
         data = json.loads(result_file.read_text(encoding="utf-8"))
-        return int(data["exit_code"])
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
+        return None, None, None
+    if not isinstance(data, dict):
+        return None, None, None
+
+    exit_code: int | None = None
+    if "exit_code" in data and not isinstance(data["exit_code"], bool):
+        try:
+            exit_code = int(data["exit_code"])
+        except (TypeError, ValueError):
+            exit_code = None
+
+    failing_line: int | None = None
+    raw_line = data.get("failing_line")
+    if raw_line is not None and not isinstance(raw_line, bool):
+        try:
+            failing_line = int(raw_line)
+        except (TypeError, ValueError):
+            failing_line = None
+
+    raw_stmt = data.get("failing_statement")
+    failing_statement = raw_stmt.strip() or None if isinstance(raw_stmt, str) else None
+    return exit_code, failing_line, failing_statement
+
+
+def _read_sentinel_exit_code(artifacts_dir: Path) -> int | None:
+    return _read_result_metadata(artifacts_dir)[0]
+
+
+def _read_page_evidence(artifacts_dir: Path) -> PageEvidence | None:
+    """Validate and return page_evidence.json if present and well-formed, else None."""
+    evidence_file = artifacts_dir / "page_evidence.json"
+    if not evidence_file.is_file():
+        return None
+    try:
+        data = json.loads(evidence_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return PageEvidence.model_validate(data)
+    except ValidationError:
         return None
 
 
@@ -178,6 +223,8 @@ def run_in_docker(
         container_name=container_name,
     )
 
+    failing_line: int | None = None
+    failing_statement: str | None = None
     try:
         if run_cmd is not None:
             proc = run_cmd(cmd, capture_output=True, text=True, timeout=max_timeout_seconds, check=False)
@@ -197,7 +244,7 @@ def run_in_docker(
             outcome = ReproOutcome.ENV_ERROR
             stderr_fallback = timeout_error
         else:
-            sentinel = _read_sentinel_exit_code(artifacts)
+            sentinel, failing_line, failing_statement = _read_result_metadata(artifacts)
             if sentinel == exit_code and exit_code in EXIT_CODE_TO_OUTCOME:
                 outcome = EXIT_CODE_TO_OUTCOME[exit_code]
             else:
@@ -224,4 +271,7 @@ def run_in_docker(
         trace_path=str(trace_zip) if trace_zip.is_file() else None,
         console_errors=_read_json_list(artifacts / "console.json"),
         network_errors=_read_json_list(artifacts / "network_errors.json"),
+        page_evidence=_read_page_evidence(artifacts),
+        failing_line=failing_line,
+        failing_statement=failing_statement,
     )

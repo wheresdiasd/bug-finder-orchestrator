@@ -8,11 +8,11 @@ from typing import Any, Callable
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, get_stronger_repro_model, resolve_model_name
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repro_exec import execute_repro_with_retries
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
+from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof, RetryAttemptRecord
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
 
@@ -34,6 +34,7 @@ def run_reproduce(
     max_retries: int = 2,
     runner_fn: Callable[..., ReproProof] = run_in_docker,
     prompt_version: str | None = None,
+    reflect_prompt_version: str | None = None,
 ) -> ReproProof:
     """Run containerized Playwright reproduction from investigation and persist ReproProof."""
     intent = state.get("intent")
@@ -47,11 +48,38 @@ def run_reproduce(
     prompt_meta = stamp_prompt_metadata(prompt)
     _log(logger, run_id, EventType.STAGE_STARTED, {"target_url": target_url, **prompt_meta})
 
+    def _record_history(history: list[RetryAttemptRecord]) -> None:
+        serialized = [rec.model_dump(mode="json") for rec in history]
+        state["repro_history"] = serialized
+        state["scratchpad"]["repro_history"] = serialized
+
     try:
-        llm = model or get_model(StageName.REPRODUCE)
+        if model is None:
+            primary_model_name = resolve_model_name(StageName.REPRODUCE)
+            llm = get_model(StageName.REPRODUCE)
+            stronger = get_stronger_repro_model(primary_model_name)
+            fallback_model, fallback_model_name = stronger if stronger is not None else (None, "")
+            reflect_model = None
+        else:
+            primary_model_name = getattr(model, "model_name", "") or ""
+            llm = model
+            fallback_model, fallback_model_name = None, ""
+            reflect_model = model
         proof = execute_repro_with_retries(
-            intent, investigation, target_url, artifacts_dir, llm,
-            max_retries=max_retries, runner_fn=runner_fn, system_prompt=prompt.body,
+            intent,
+            investigation,
+            target_url,
+            artifacts_dir,
+            llm,
+            max_retries=max_retries,
+            runner_fn=runner_fn,
+            system_prompt=prompt.body,
+            reflect_model=reflect_model,
+            fallback_model=fallback_model,
+            fallback_model_name=fallback_model_name,
+            primary_model_name=primary_model_name,
+            on_history=_record_history,
+            reflect_prompt_version=reflect_prompt_version,
         )
     except Exception as exc:
         state["status"] = RunStatus.FAILED
@@ -59,10 +87,13 @@ def run_reproduce(
         raise
 
     state["scratchpad"]["repro_proof"] = proof.model_dump(mode="json")
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
+    completed_payload: dict[str, Any] = {
         "outcome": proof.outcome.value,
         "exit_code": proof.exit_code,
         "attempt": proof.attempt,
         "repro_script_path": proof.repro_script_path,
-    })
+    }
+    if proof.blocking_boundary is not None:
+        completed_payload["blocking_boundary"] = proof.blocking_boundary.value
+    _log(logger, run_id, EventType.STAGE_COMPLETED, completed_payload)
     return proof

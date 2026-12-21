@@ -12,6 +12,7 @@ from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
 from src.orchestrator.stage2_schemas import (
+    BoundaryType,
     DiagnosticReport,
     InvestigationSummary,
     ReproOutcome,
@@ -67,6 +68,15 @@ def run_classify(
 
     if proof.outcome != ReproOutcome.ASSERTION_FAILED:
         diagnosis.reproduced = False
+
+    if proof.outcome == ReproOutcome.BOUNDARY_BLOCKED:
+        diagnosis.reproduced = False
+        if proof.blocking_boundary == BoundaryType.APP_TO_THIRD_PARTY:
+            diagnosis.triage_tag = TriageTag.INFRA_DEPENDENCY
+        elif proof.blocking_boundary == BoundaryType.APP_TO_ENVIRONMENT:
+            diagnosis.triage_tag = TriageTag.CONFIG_ENV
+        elif diagnosis.triage_tag not in (TriageTag.INFRA_DEPENDENCY, TriageTag.CONFIG_ENV):
+            diagnosis.triage_tag = TriageTag.CONFIG_ENV
 
     proceed = (
         proof.outcome == ReproOutcome.ASSERTION_FAILED
