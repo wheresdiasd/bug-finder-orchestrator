@@ -3,9 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
+
+from deepagents.backends import StateBackend
+from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.summarization import SummarizationMiddleware
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
 
 from src.orchestrator.repo_agent import (
+    build_investigate_system_prompt,
+    create_repo_agent,
+    find_architecture_doc,
     find_feature_map,
+    load_architecture_doc_with_path,
     load_feature_map,
     load_feature_map_with_path,
 )
@@ -129,3 +140,102 @@ def test_truncation_behavior(tmp_path: Path) -> None:
     assert rel_path == "docs/feature_map.md"
     assert content == ("x" * 50) + "\n...[truncated]"
     assert load_feature_map(tmp_path, max_chars=50) == content
+
+
+def test_large_feature_map_not_truncated_by_default(tmp_path: Path) -> None:
+    """Feature maps larger than 8,000 chars keep trailing boundary sections by default."""
+    marker = "### Application Boundaries Crossed\n- POST /api/submit -> backend API\n"
+    text = ("# Feature Map\n" + ("- Entry\n" * 1900) + marker)
+    assert len(text) > 15_000
+    assert len(text) < 40_000
+    _write(tmp_path / "feature_map.md", text)
+
+    content, rel_path = load_feature_map_with_path(tmp_path)
+    assert rel_path == "feature_map.md"
+    assert content == text
+    assert marker in content
+    assert "...[truncated]" not in content
+    assert load_feature_map(tmp_path) == text
+
+
+def test_architecture_doc_priority_and_symlink_safety(tmp_path: Path) -> None:
+    """Priority is ARCHITECTURE.md > docs/ARCHITECTURE.md > AGENTS.md > CLAUDE.md; outside symlinks blocked."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = _write(tmp_path / "outside_arch.md", "secret outside arch")
+    (repo / "ARCHITECTURE.md").symlink_to(outside)
+    assert find_architecture_doc(repo) is None
+    assert load_architecture_doc_with_path(repo) == ("", None)
+    (repo / "ARCHITECTURE.md").unlink()
+
+    claude_doc = _write(repo / "CLAUDE.md", "# Claude Guide\n")
+    agents_doc = _write(repo / "AGENTS.md", "# Agents Guide\n")
+    docs_arch = _write(repo / "docs" / "ARCHITECTURE.md", "# Docs Arch\n")
+    root_arch = _write(repo / "ARCHITECTURE.md", "# Root Arch\n")
+
+    assert load_architecture_doc_with_path(repo) == ("# Root Arch\n", "ARCHITECTURE.md")
+    root_arch.unlink()
+    assert load_architecture_doc_with_path(repo) == ("# Docs Arch\n", "docs/ARCHITECTURE.md")
+    docs_arch.unlink()
+    assert load_architecture_doc_with_path(repo) == ("# Agents Guide\n", "AGENTS.md")
+    agents_doc.unlink()
+    assert load_architecture_doc_with_path(repo) == ("# Claude Guide\n", "CLAUDE.md")
+    claude_doc.unlink()
+    assert load_architecture_doc_with_path(repo) == ("", None)
+
+
+def test_build_investigate_system_prompt_order_and_determinism() -> None:
+    """Static system prompt places role -> arch_doc -> feature_map identically on every call."""
+    first = build_investigate_system_prompt(
+        "  Role instructions.  ",
+        arch_doc="Arch content.",
+        arch_path="docs/ARCHITECTURE.md",
+        feature_map="Feature map content.",
+        feature_map_path="docs/feature_map.md",
+    )
+    second = build_investigate_system_prompt(
+        "  Role instructions.  ",
+        arch_doc="Arch content.",
+        arch_path="docs/ARCHITECTURE.md",
+        feature_map="Feature map content.",
+        feature_map_path="docs/feature_map.md",
+    )
+    assert first == second
+
+    role_idx = first.index("Role instructions.")
+    arch_idx = first.index("## Target Architecture & Guide (docs/ARCHITECTURE.md)\nArch content.")
+    fm_idx = first.index("## Feature Map & Application Boundaries (docs/feature_map.md)\nFeature map content.")
+    assert role_idx < arch_idx < fm_idx
+
+    no_fm = build_investigate_system_prompt("Role only.", arch_doc="Arch only.")
+    assert "## Target Architecture & Guide\nArch only." in no_fm
+    assert "(No feature_map.md found; start with ls, glob, or grep.)" in no_fm
+
+
+def test_create_repo_agent_wires_custom_middleware_with_shared_permissions(tmp_path: Path) -> None:
+    """create_repo_agent shares permissions object and configures eviction + StateBackend compaction."""
+    fake_llm = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    with patch("src.orchestrator.repo_agent.create_deep_agent", return_value="mock-graph") as mock_create:
+        result = create_repo_agent(
+            tmp_path,
+            fake_llm,
+            system_prompt="Static prompt.",
+            read_only=True,
+            tool_token_limit_before_evict=2500,
+            summary_trigger_tokens=18_000,
+            summary_keep_messages=4,
+        )
+
+    assert result == "mock-graph"
+    kwargs = mock_create.call_args.kwargs
+    perms = kwargs["permissions"]
+    middleware = kwargs["middleware"]
+
+    fs_mw = next(m for m in middleware if isinstance(m, FilesystemMiddleware))
+    sum_mw = next(m for m in middleware if isinstance(m, SummarizationMiddleware))
+
+    assert fs_mw._permissions == perms
+    assert fs_mw._tool_token_limit_before_evict == 2500
+    assert isinstance(sum_mw._backend, StateBackend)
+    assert sum_mw._lc_helper.trigger == ("tokens", 18_000)
+    assert sum_mw._lc_helper.keep == ("messages", 4)

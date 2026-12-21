@@ -8,7 +8,12 @@ from typing import Any, Callable
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, get_stronger_repro_model, resolve_model_name
+from src.orchestrator.models import (
+    get_model,
+    get_reflect_model,
+    get_stronger_repro_model,
+    resolve_model_name,
+)
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repro_exec import execute_repro_with_retries
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -59,7 +64,7 @@ def run_reproduce(
             llm = get_model(StageName.REPRODUCE)
             stronger = get_stronger_repro_model(primary_model_name)
             fallback_model, fallback_model_name = stronger if stronger is not None else (None, "")
-            reflect_model = None
+            reflect_model = get_reflect_model(default_model=None)
         else:
             primary_model_name = getattr(model, "model_name", "") or ""
             llm = model

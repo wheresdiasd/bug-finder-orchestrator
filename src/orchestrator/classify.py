@@ -7,7 +7,7 @@ from typing import Any
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
@@ -55,7 +55,7 @@ def run_classify(
 
     try:
         llm = model or get_model(StageName.CLASSIFY)
-        diagnosis = llm.with_structured_output(DiagnosticReport).invoke(
+        diagnosis = structured_output(llm, DiagnosticReport).invoke(
             build_classify_diagnosis_messages(prompt.body, intent, investigation, proof)
         )
         if diagnosis is None:

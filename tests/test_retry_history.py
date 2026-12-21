@@ -14,6 +14,12 @@ from src.orchestrator.models import get_stronger_repro_model
 from src.orchestrator.repro_exec import execute_repro_with_retries
 from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.schemas import BugIntent, BugReportInput
+from src.orchestrator.stage2_prompts import (
+    _format_page_evidence,
+    _format_retry_history,
+    build_investigate_user_message,
+    build_reflect_failure_messages,
+)
 from src.orchestrator.stage2_schemas import (
     AttemptReflection,
     BoundaryCrossing,
@@ -371,3 +377,123 @@ def test_get_stronger_repro_model_returns_none_when_equal(monkeypatch: pytest.Mo
     monkeypatch.setattr("src.orchestrator.models.get_model_by_spec", lambda spec, **kw: sentinel)
     res = get_stronger_repro_model("openai:base-model")
     assert res == (sentinel, "openai:stronger-model")
+
+
+def test_format_page_evidence_filters_hidden_controls_from_flagged_and_count() -> None:
+    evidence_with_flagged = PageEvidence(
+        page_url="http://localhost:3000/form",
+        interactive_controls=[
+            {"tag": "button", "name": "HiddenDisabled", "disabled": True, "visible": False},
+            {"tag": "button", "name": "HiddenAriaDisabled", "aria_disabled": "true", "visible": False},
+            {"tag": "input", "name": "HiddenAriaInvalid", "aria_invalid": "true", "visible": False},
+            {"tag": "button", "name": "VisibleDisabled", "disabled": True, "visible": True},
+            {"tag": "input", "name": "ImplicitVisibleInvalid", "aria_invalid": "true"},
+        ],
+    )
+    formatted = _format_page_evidence(evidence_with_flagged)
+    assert "HiddenDisabled" not in formatted
+    assert "HiddenAriaDisabled" not in formatted
+    assert "HiddenAriaInvalid" not in formatted
+    assert "VisibleDisabled" in formatted
+    assert "ImplicitVisibleInvalid" in formatted
+
+    evidence_count_only = PageEvidence(
+        page_url="http://localhost:3000/form",
+        interactive_controls=[
+            {"tag": "button", "name": "HiddenEnabled", "visible": False},
+            {"tag": "button", "name": "HiddenDisabled", "disabled": True, "visible": False},
+            {"tag": "button", "name": "VisibleEnabled", "visible": True},
+            {"tag": "input", "name": "ImplicitVisible"},
+        ],
+    )
+    formatted_count = _format_page_evidence(evidence_count_only)
+    assert "disabled_or_invalid_controls:" not in formatted_count
+    assert "interactive_controls_count: 2" in formatted_count
+
+
+def test_format_page_evidence_filters_hidden_alerts() -> None:
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/form",
+        status_and_alerts=[
+            {"role": "alert", "text": "HIDDEN_STALE_ERROR", "visible": False},
+            {"role": "alert", "text": "VISIBLE_ACTIVE_ERROR", "visible": True},
+            {"role": "status", "text": "IMPLICIT_VISIBLE_STATUS"},
+        ],
+    )
+    formatted = _format_page_evidence(evidence)
+    assert "HIDDEN_STALE_ERROR" not in formatted
+    assert "VISIBLE_ACTIVE_ERROR" in formatted
+    assert "IMPLICIT_VISIBLE_STATUS" in formatted
+
+
+def test_reflect_and_retry_history_exclude_hidden_alert_text(tmp_path: Path) -> None:
+    _, intent, investigation = _make_state()
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/form",
+        status_and_alerts=[
+            {"role": "alert", "text": "SECRET_HIDDEN_ALERT", "visible": False},
+            {"role": "alert", "text": "SHOWN_ALERT", "visible": True},
+        ],
+    )
+    proof = _make_proof(
+        tmp_path / "attempt_1",
+        ReproOutcome.SCRIPT_ERROR,
+        2,
+        error="Click failed",
+        page_evidence=evidence,
+    )
+    history = [
+        RetryAttemptRecord(
+            attempt=1,
+            outcome=ReproOutcome.SCRIPT_ERROR,
+            exit_code=2,
+            error="Click failed",
+            page_evidence=evidence,
+        )
+    ]
+
+    history_text = _format_retry_history(history)
+    assert "SECRET_HIDDEN_ALERT" not in history_text
+    assert "SHOWN_ALERT" in history_text
+
+    messages = build_reflect_failure_messages(
+        "sys",
+        intent,
+        investigation,
+        proof,
+        VALID_SCRIPT,
+        retry_history=history,
+    )
+    human_text = messages[1].content
+    assert "SECRET_HIDDEN_ALERT" not in human_text
+    assert "SHOWN_ALERT" in human_text
+
+
+def test_build_investigate_user_message_omits_empty_feature_map_and_includes_explicit() -> None:
+    _, intent, _ = _make_state()
+    expected_intent = f"BugIntent:\n{intent.model_dump_json(indent=2)}"
+
+    default_msg = build_investigate_user_message(intent)
+    assert default_msg.content == expected_intent
+    assert "feature_map.md" not in default_msg.content
+
+    empty_msg = build_investigate_user_message(intent, feature_map="")
+    assert empty_msg.content == expected_intent
+    assert "feature_map.md" not in empty_msg.content
+
+    whitespace_msg = build_investigate_user_message(intent, feature_map="   \n\t  ")
+    assert whitespace_msg.content == expected_intent
+    assert "feature_map.md" not in whitespace_msg.content
+
+    explicit_msg = build_investigate_user_message(intent, feature_map="- /login -> src/login.tsx")
+    assert explicit_msg.content == f"{expected_intent}\n\nfeature_map.md:\n- /login -> src/login.tsx"
+
+    explicit_with_path = build_investigate_user_message(
+        intent,
+        feature_map="- /login -> src/login.tsx",
+        feature_map_path="docs/feature_map.md",
+    )
+    assert (
+        explicit_with_path.content
+        == f"{expected_intent}\n\nfeature_map.md (docs/feature_map.md):\n- /login -> src/login.tsx"
+    )

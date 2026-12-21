@@ -39,6 +39,10 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+def _is_visible(entry: dict[str, Any]) -> bool:
+    return entry.get("visible", True) is True
+
+
 def _format_page_evidence(
     evidence: PageEvidence | dict[str, Any] | None,
     *,
@@ -53,7 +57,7 @@ def _format_page_evidence(
     if data.get("page_title"):
         lines.append(f"title: {data['page_title']}")
 
-    controls = data.get("interactive_controls") or []
+    controls = [c for c in (data.get("interactive_controls") or []) if _is_visible(c)]
     flagged = [
         c
         for c in controls
@@ -68,7 +72,7 @@ def _format_page_evidence(
     elif controls:
         lines.append(f"interactive_controls_count: {len(controls)}")
 
-    alerts = data.get("status_and_alerts") or []
+    alerts = [alert for alert in (data.get("status_and_alerts") or []) if _is_visible(alert)]
     if alerts:
         lines.append("status_and_alerts:")
         for alert in alerts[:10]:
@@ -132,21 +136,22 @@ def _format_retry_history(
 
 def build_investigate_user_message(
     intent: BugIntent,
-    feature_map: str,
+    feature_map: str = "",
     feature_map_path: str | None = None,
+    *,
+    max_turns: int | None = None,
 ) -> HumanMessage:
     """Build the initial HumanMessage for the read-only investigation agent."""
-    if feature_map:
+    parts = [f"BugIntent:\n{intent.model_dump_json(indent=2)}"]
+    if feature_map.strip():
         fm_header = f"feature_map.md ({feature_map_path}):" if feature_map_path else "feature_map.md:"
-        fm_block = feature_map
-    else:
-        fm_header = "feature_map.md:"
-        fm_block = "(No feature_map.md found; start with ls, glob, or grep.)"
-    user_text = (
-        f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n"
-        f"{fm_header}\n{fm_block}"
-    )
-    return HumanMessage(content=user_text)
+        parts.append(f"{fm_header}\n{feature_map}")
+    if max_turns is not None:
+        parts.append(
+            f"Search budget: at most {max_turns} tool-call turns; stop as soon as you verify "
+            "the relevant files, selectors, form fields, and boundaries."
+        )
+    return HumanMessage(content="\n\n".join(parts))
 
 
 def build_repro_script_messages(

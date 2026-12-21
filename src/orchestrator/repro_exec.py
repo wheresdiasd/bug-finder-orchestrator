@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from src.orchestrator.failure_sorting import normalize_error_signature, sort_attempt_failure
+from src.orchestrator.models import structured_output
 from src.orchestrator.prompt_registry import load_prompt
 from src.orchestrator.repro_reflect import reflect_repro_failure, should_reflect_with_llm
 from src.orchestrator.schemas import BugIntent
@@ -89,7 +90,7 @@ def execute_repro_with_retries(
             active_model = llm
             active_model_name = primary_model_name
 
-        script = active_model.with_structured_output(ReproScript).invoke(
+        script = structured_output(active_model, ReproScript).invoke(
             build_repro_script_messages(
                 prompt_body,
                 intent,

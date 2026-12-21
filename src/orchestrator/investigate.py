@@ -5,14 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
-from src.orchestrator.repo_agent import create_repo_agent, load_feature_map_with_path
+from src.orchestrator.repo_agent import (
+    build_investigate_system_prompt,
+    create_repo_agent,
+    load_architecture_doc_with_path,
+    load_feature_map_with_path,
+)
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import (
     INVESTIGATE_SUMMARIZE_INSTRUCTION,
@@ -54,9 +59,70 @@ def _has_actionable_findings(summary: InvestigationSummary) -> bool:
     return bool(findings.guilty_files or findings.selectors)
 
 
+def _message_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            item["text"] if isinstance(item, dict) and isinstance(item.get("text"), str) else str(item)
+            for item in content
+        )
+    return str(content)
+
+
+def _replace_tool_content(msg: Any, new_content: str) -> Any:
+    if hasattr(msg, "model_copy"):
+        return msg.model_copy(update={"content": new_content})
+    return ToolMessage(
+        content=new_content,
+        tool_call_id=getattr(msg, "tool_call_id", "unknown"),
+        name=getattr(msg, "name", None),
+    )
+
+
+def _compact_messages_for_summary(
+    messages: list[Any],
+    *,
+    max_tool_chars: int = 1200,
+    max_total_chars: int = 24_000,
+) -> list[Any]:
+    """Compact oversized ToolMessage payloads while preserving HumanMessage and AIMessage content."""
+    compacted: list[Any] = []
+    tool_indices: list[int] = []
+    lengths: list[int] = []
+
+    for idx, msg in enumerate(messages):
+        is_tool = isinstance(msg, ToolMessage) or getattr(msg, "type", None) == "tool"
+        text = _message_content_text(getattr(msg, "content", ""))
+        if is_tool:
+            tool_indices.append(idx)
+            if len(text) > max_tool_chars:
+                text = f"{text[:max_tool_chars]}\n...[compacted {len(text) - max_tool_chars} chars]"
+                msg = _replace_tool_content(msg, text)
+        compacted.append(msg)
+        lengths.append(len(text))
+
+    total_chars = sum(lengths)
+    if total_chars > max_total_chars:
+        for idx in tool_indices:
+            if total_chars <= max_total_chars:
+                break
+            msg = compacted[idx]
+            tool_name = getattr(msg, "name", None) or "tool"
+            tool_id = getattr(msg, "tool_call_id", None) or "unknown"
+            placeholder = f"[compacted earlier {tool_name} output id={tool_id}]"
+            if len(placeholder) < lengths[idx]:
+                compacted[idx] = _replace_tool_content(msg, placeholder)
+                total_chars -= lengths[idx] - len(placeholder)
+                lengths[idx] = len(placeholder)
+
+    return compacted
+
+
 def _summarize(llm: Any, messages: list[Any]) -> InvestigationSummary:
-    summary = llm.with_structured_output(InvestigationSummary).invoke(
-        messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
+    compacted = _compact_messages_for_summary(messages)
+    summary = structured_output(llm, InvestigationSummary).invoke(
+        compacted + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
     )
     if summary is None:
         raise RuntimeError("Investigate stage returned no structured InvestigationSummary.")
@@ -99,7 +165,7 @@ def run_investigate(
     repo_root: str | Path,
     model: Any = None,
     logger: EventLogger | None = None,
-    max_turns: int = 12,
+    max_turns: int = 8,
     prompt_version: str | None = None,
 ) -> InvestigateResult:
     """Search repo_root read-only, handle recursion limits, and gate reproduction on leads."""
@@ -109,12 +175,15 @@ def run_investigate(
 
     root = Path(repo_root).resolve()
     run_id = state["run_id"]
-    recursion_limit = max(12, max_turns * 4)
+    recursion_limit = max(12, max_turns * 2 + 6)
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     prompt_meta = stamp_prompt_metadata(prompt)
+    arch_text, arch_path = load_architecture_doc_with_path(root)
     fm_text, fm_path = load_feature_map_with_path(root)
     _log(logger, run_id, EventType.STAGE_STARTED, {
         "repo_root": str(root),
+        "has_architecture_doc": bool(arch_path),
+        "architecture_doc_path": arch_path,
         "has_feature_map": bool(fm_path),
         "feature_map_path": fm_path,
         **prompt_meta,
@@ -122,8 +191,15 @@ def run_investigate(
 
     try:
         llm = model or get_model(StageName.INVESTIGATE)
-        agent = create_repo_agent(root, llm, system_prompt=prompt.body, read_only=True)
-        user_msg = build_investigate_user_message(intent, fm_text, feature_map_path=fm_path)
+        static_system_prompt = build_investigate_system_prompt(
+            prompt.body,
+            arch_doc=arch_text,
+            arch_path=arch_path,
+            feature_map=fm_text,
+            feature_map_path=fm_path,
+        )
+        agent = create_repo_agent(root, llm, system_prompt=static_system_prompt, read_only=True)
+        user_msg = build_investigate_user_message(intent, "", max_turns=max_turns)
         try:
             agent_out = agent.invoke({"messages": [user_msg]}, config={"recursion_limit": recursion_limit})
             summary = _summarize(llm, agent_out["messages"])

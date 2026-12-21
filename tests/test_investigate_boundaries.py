@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.investigate import run_investigate
+from src.orchestrator.investigate import _compact_messages_for_summary, run_investigate
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     BoundaryCrossing,
@@ -88,9 +88,10 @@ def _make_state(run_id: str) -> dict[str, Any]:
 
 
 def test_investigate_loads_docs_feature_map_with_path_and_logs_it(tmp_path: Path) -> None:
-    """Feature map under docs/feature_map.md is discovered, logged, and passed with path."""
+    """Feature map and arch doc live in static SystemMessage prefix, not duplicated in HumanMessage."""
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir()
+    (docs_dir / "ARCHITECTURE.md").write_text("# Arch\n- Web -> API\n", encoding="utf-8")
     (docs_dir / "feature_map.md").write_text("# Map\n- Signup: src/pages/Signup.tsx\n", encoding="utf-8")
 
     log_path = tmp_path / "events.jsonl"
@@ -114,13 +115,26 @@ def test_investigate_loads_docs_feature_map_with_path_and_logs_it(tmp_path: Path
     assert result.status == RunStatus.COMPLETE
     assert result.proceed_to_reproduce is True
 
-    first_human = next(m for m in model.capture["agent_calls"][0] if m.type == "human")
-    assert "docs/feature_map.md" in str(first_human.content)
-    assert "Signup: src/pages/Signup.tsx" in str(first_human.content)
+    first_call = model.capture["agent_calls"][0]
+    first_system = next(m for m in first_call if m.type == "system")
+    first_human = next(m for m in first_call if m.type == "human")
+    sys_text = str(first_system.content)
+    human_text = str(first_human.content)
+
+    assert "docs/ARCHITECTURE.md" in sys_text
+    assert "docs/feature_map.md" in sys_text
+    assert "Signup: src/pages/Signup.tsx" in sys_text
+    assert sys_text.index("docs/ARCHITECTURE.md") < sys_text.index("docs/feature_map.md")
+    assert first_call.index(first_system) < first_call.index(first_human)
+    assert "docs/feature_map.md" not in human_text
+    assert "Signup: src/pages/Signup.tsx" not in human_text
+    assert "BugIntent:" in human_text
 
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     started = next(r for r in records if r["event"] == EventType.STAGE_STARTED.value)
     assert started["stage"] == StageName.INVESTIGATE.value
+    assert started["payload"]["has_architecture_doc"] is True
+    assert started["payload"]["architecture_doc_path"] == "docs/ARCHITECTURE.md"
     assert started["payload"]["has_feature_map"] is True
     assert started["payload"]["feature_map_path"] == "docs/feature_map.md"
 
@@ -153,6 +167,8 @@ def test_investigate_persists_feature_map_draft_when_map_missing(tmp_path: Path)
 
     records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     started = next(r for r in records if r["event"] == EventType.STAGE_STARTED.value)
+    assert started["payload"]["has_architecture_doc"] is False
+    assert started["payload"]["architecture_doc_path"] is None
     assert started["payload"]["has_feature_map"] is False
     assert started["payload"]["feature_map_path"] is None
 
@@ -312,3 +328,45 @@ def test_investigate_handles_recursion_error_during_ui_followup(tmp_path: Path) 
     assert state["scratchpad"]["feature_map_draft"] == draft
     assert "recursion limit" in result.summary.reason.lower()
     assert "no verified ui selectors" in result.summary.reason.lower()
+
+
+def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning() -> None:
+    """Oversized ToolMessages are compacted while HumanMessage and AIMessage findings stay intact."""
+    intent_msg = HumanMessage(content="BugIntent: signup form fails on submit.")
+    ai_reasoning = AIMessage(
+        content=(
+            "Verified file src/pages/Signup.tsx selector button[data-testid='submit-signup'] "
+            "and boundary client_to_backend -> POST /api/signup."
+        )
+    )
+    tool_old = ToolMessage(content="A" * 2000, tool_call_id="tc-old", name="read_file")
+    tool_list = ToolMessage(
+        content=[{"type": "text", "text": "B" * 1600}],
+        tool_call_id="tc-list",
+        name="grep",
+    )
+    tool_recent = ToolMessage(content="C" * 900, tool_call_id="tc-recent", name="read_file")
+
+    compacted = _compact_messages_for_summary(
+        [intent_msg, tool_old, tool_list, tool_recent, ai_reasoning],
+        max_tool_chars=500,
+        max_total_chars=1500,
+    )
+
+    assert len(compacted) == 5
+    assert compacted[0].content == intent_msg.content
+    assert compacted[4].content == ai_reasoning.content
+    assert "src/pages/Signup.tsx" in str(compacted[4].content)
+    assert "button[data-testid='submit-signup']" in str(compacted[4].content)
+    assert "client_to_backend" in str(compacted[4].content)
+
+    # Oldest tool message trimmed to placeholder to honor max_total_chars.
+    assert "compacted earlier read_file output id=tc-old" in str(compacted[1].content)
+    # Oversized list-content tool message compacted with char count suffix or placeholder.
+    assert "compacted" in str(compacted[2].content)
+    # Tool call IDs stay preserved across compaction.
+    assert compacted[1].tool_call_id == "tc-old"
+    assert compacted[2].tool_call_id == "tc-list"
+    assert compacted[3].tool_call_id == "tc-recent"
+    total = sum(len(str(m.content)) for m in compacted)
+    assert total <= 1500

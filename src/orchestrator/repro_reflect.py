@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.orchestrator.models import structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_prompts import build_reflect_failure_messages
@@ -46,7 +47,7 @@ def reflect_repro_failure(
         script_code,
         retry_history=retry_history,
     )
-    reflection = model.with_structured_output(AttemptReflection).invoke(messages)
+    reflection = structured_output(model, AttemptReflection).invoke(messages)
     if reflection is None:
         raise RuntimeError("Repro reflection returned no structured AttemptReflection.")
     return reflection

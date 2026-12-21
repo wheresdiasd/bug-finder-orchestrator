@@ -157,19 +157,21 @@ def sort_attempt_failure(
     if proof.outcome == ReproOutcome.PASSED:
         return proof
 
-    if proof.outcome == ReproOutcome.ASSERTION_FAILED and is_precondition_assertion(repro_code, proof.failing_line):
+    if proof.outcome == ReproOutcome.ASSERTION_FAILED:
         boundary, reason = detect_boundary_block(proof, target_url, investigation, reflection)
         if boundary is not None and reason is not None:
             return _promote_boundary_block(proof, boundary, reason)
-        return proof.model_copy(
-            update={
-                "outcome": ReproOutcome.SCRIPT_ERROR,
-                "error": (
-                    "Precondition assertion failed before the user action and does NOT count as bug reproduction. "
-                    f"Original: {proof.error or ''}"
-                ).strip(),
-            }
-        )
+        if is_precondition_assertion(repro_code, proof.failing_line):
+            return proof.model_copy(
+                update={
+                    "outcome": ReproOutcome.SCRIPT_ERROR,
+                    "error": (
+                        "Precondition assertion failed before the user action and does NOT count as bug reproduction. "
+                        f"Original: {proof.error or ''}"
+                    ).strip(),
+                }
+            )
+        return proof
 
     if proof.outcome in (ReproOutcome.SCRIPT_ERROR, ReproOutcome.ENV_ERROR):
         boundary, reason = detect_boundary_block(proof, target_url, investigation, reflection)

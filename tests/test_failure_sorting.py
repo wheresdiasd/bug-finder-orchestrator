@@ -275,6 +275,135 @@ def test_same_origin_500_after_click_stays_assertion_failed(tmp_path: Path) -> N
     assert sorted_proof.blocking_boundary is None
 
 
+def test_non_precondition_assertion_with_visible_env_alert_is_environment_block(tmp_path: Path) -> None:
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.goto(target_url)\n"
+        "    page.locator('#submit-btn').click()\n"
+        "    expect(page.get_by_text('Saved')).to_be_visible()\n"
+    )
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/",
+        status_and_alerts=[
+            {"role": "alert", "text": "API key not configured", "visible": True}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.ASSERTION_FAILED,
+        exit_code=1,
+        error="Locator expected to be visible: get_by_text('Saved')",
+        failing_line=5,
+        page_evidence=evidence,
+    )
+    sorted_proof = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.BOUNDARY_BLOCKED
+    assert sorted_proof.blocking_boundary == BoundaryType.APP_TO_ENVIRONMENT
+    assert "app_to_environment" in (sorted_proof.error or "")
+
+
+def test_non_precondition_assertion_with_visible_third_party_block_is_third_party_block(
+    tmp_path: Path,
+) -> None:
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.goto(target_url)\n"
+        "    page.locator('#submit-btn').click()\n"
+        "    expect(page.get_by_text('Saved')).to_be_visible()\n"
+    )
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/",
+        interactive_controls=[
+            {"tag": "button", "name": "Submit", "disabled": True, "visible": True}
+        ],
+        status_and_alerts=[
+            {"role": "alert", "text": "External service unavailable", "visible": True}
+        ],
+        failed_requests=[
+            {"url": "https://cdn.external-verify.example/widget.js", "method": "GET", "failure": "net::ERR_FAILED"}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.ASSERTION_FAILED,
+        exit_code=1,
+        error="Locator expected to be visible: get_by_text('Saved')",
+        failing_line=5,
+        page_evidence=evidence,
+    )
+    sorted_proof = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.BOUNDARY_BLOCKED
+    assert sorted_proof.blocking_boundary == BoundaryType.APP_TO_THIRD_PARTY
+    assert "app_to_third_party" in (sorted_proof.error or "")
+
+
+def test_non_precondition_assertion_with_hidden_boundary_alerts_stays_assertion_failed(
+    tmp_path: Path,
+) -> None:
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.goto(target_url)\n"
+        "    page.locator('#submit-btn').click()\n"
+        "    expect(page.get_by_text('Saved')).to_be_visible()\n"
+    )
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/",
+        interactive_controls=[
+            {"tag": "button", "name": "Submit", "disabled": True, "visible": False}
+        ],
+        status_and_alerts=[
+            {"role": "alert", "text": "API key not configured", "visible": False},
+            {"role": "alert", "text": "External service unavailable", "visible": False},
+        ],
+        failed_requests=[
+            {"url": "https://cdn.external-verify.example/widget.js", "method": "GET", "failure": "net::ERR_FAILED"}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.ASSERTION_FAILED,
+        exit_code=1,
+        error="Locator expected to be visible: get_by_text('Saved')",
+        failing_line=5,
+        page_evidence=evidence,
+    )
+    sorted_proof = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.ASSERTION_FAILED
+    assert sorted_proof.blocking_boundary is None
+
+
+def test_non_precondition_assertion_without_boundary_block_stays_assertion_failed(
+    tmp_path: Path,
+) -> None:
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.goto(target_url)\n"
+        "    page.locator('#submit-btn').click()\n"
+        "    expect(page.get_by_text('Saved')).to_be_visible()\n"
+    )
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/",
+        status_and_alerts=[
+            {"role": "alert", "text": "Could not save form", "visible": True}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.ASSERTION_FAILED,
+        exit_code=1,
+        error="Locator expected to be visible: get_by_text('Saved')",
+        failing_line=5,
+        page_evidence=evidence,
+    )
+    sorted_proof = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.ASSERTION_FAILED
+    assert sorted_proof.blocking_boundary is None
+
+
 @pytest.mark.parametrize(
     ("blocking_boundary", "initial_tag", "expected_tag"),
     [

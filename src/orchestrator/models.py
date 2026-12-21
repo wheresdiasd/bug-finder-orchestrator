@@ -36,11 +36,15 @@ CODING_MODEL = "openai:gpt-6.1-terra"
 # VISION_MODEL = "google_genai:gemini-3.8-flash"
 # TRIAGE_MODEL = "google_genai:gemini-3.8-flash"
 # CODING_MODEL = "google_genai:gemini-3.8-pro"
+# Lower-cost Gemini option:
+# TRIAGE_MODEL = "google_genai:gemini-3.5-flash"
 
 # Anthropic (requires ANTHROPIC_API_KEY in .env)
 # VISION_MODEL = "anthropic:claude-haiku-4-5"
 # TRIAGE_MODEL = "anthropic:claude-haiku-4-5"
 # CODING_MODEL = "anthropic:claude-sonnet-5-5"
+# Newer Anthropic coding option:
+# CODING_MODEL = "anthropic:claude-sonnet-5-6"
 
 # OpenRouter (OpenAI-compatible; requires OPENROUTER_API_KEY in .env)
 # VISION_MODEL = "openrouter:nvidia/nemotron-3.5-super-vl:free"
@@ -75,6 +79,7 @@ OPTIONAL_PROVIDER_EXTRAS: dict[str, str] = {
     "google_genai": "google",
 }
 DEFAULT_MAX_RETRIES = 2
+_DISABLE_SENTINELS = frozenset({"none", "off", "false", "disabled", "0"})
 
 STAGE_TIERS: dict[StageName, str] = {
     StageName.EXTRACT_INTENT: "triage",
@@ -177,9 +182,28 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
     )
 
 
+def resolve_reflect_model_name() -> str | None:
+    """Return the canonical `provider:model` spec for reflection, or None to reuse repro model."""
+    raw = (os.getenv("REFLECT_MODEL") or "").strip()
+    if not raw or raw.lower() in _DISABLE_SENTINELS:
+        return None
+    return _normalize_spec(raw)
+
+
+def get_reflect_model(default_model: Any = None) -> Any:
+    """Instantiate the REFLECT_MODEL override when configured, otherwise return default_model."""
+    spec = resolve_reflect_model_name()
+    if spec is None:
+        return default_model
+    return get_model_by_spec(spec, timeout=60)
+
+
 def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str] | None:
     """Return (model, normalized_spec) for a distinct stronger repro fallback model, or None."""
-    raw_spec = (os.getenv("REPRO_FALLBACK_MODEL") or "").strip() or resolve_model_name(StageName.PLAN_FIX)
+    env_override = (os.getenv("REPRO_FALLBACK_MODEL") or "").strip()
+    if env_override.lower() in _DISABLE_SENTINELS:
+        return None
+    raw_spec = env_override or resolve_model_name(StageName.PLAN_FIX)
     if not raw_spec:
         return None
     normalized = _normalize_spec(raw_spec)
@@ -187,3 +211,18 @@ def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str]
     if normalized == _normalize_spec(primary_raw):
         return None
     return get_model_by_spec(normalized, timeout=120), normalized
+
+
+def structured_output(llm: Any, schema: type[Any]) -> Any:
+    """Wrap llm with schema-constrained output, using native json_schema on Anthropic."""
+    # TODO: Remove once langchain-anthropic defaults with_structured_output() to
+    # method="json_schema" (or adds claude-sonnet-5-6+ to _supports_forced_tool_choice
+    # without unforced tool-call fallback). Tested against langchain-anthropic==1.9.1 / 1.9.2.
+    try:
+        from langchain_anthropic import ChatAnthropic
+    except ImportError:
+        ChatAnthropic = ()  # type: ignore[assignment,misc]
+
+    if isinstance(llm, ChatAnthropic):
+        return llm.with_structured_output(schema, method="json_schema")
+    return llm.with_structured_output(schema)
