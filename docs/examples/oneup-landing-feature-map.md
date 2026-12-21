@@ -26,14 +26,12 @@ Allow visitors on the OneUp Tech landing page to open the waitlist signup dialog
 
 | Entry Point | Action / Behavior | Preferred Locator (`role` / `label` / `test_id`) | CSS Fallback | Source File |
 | --- | --- | --- | --- | --- |
-| Header navigation button | Closes mobile nav menu and should open the waitlist dialog | `header.journey-navigation` → `get_by_role("button", name="Join the waitlist")` | `button.journey-navigation__join` | `src/JourneyNavigation.tsx` (lines 62–66) |
+| Header navigation button | Closes mobile nav menu and should open the waitlist dialog | `header.journey-navigation` → `get_by_role("button", name="Join the waitlist")` | `button.journey-navigation__join` | `src/JourneyNavigation.tsx` |
 | Hero CTA button | Calls `openSignup()` to open `signupDialog.current?.showModal()` | `section#home` → `get_by_role("button", name="Join the waitlist")` | `button.oneup-waitlist` | `src/App.tsx` (lines 22–24, 96) |
 | Closing section CTA button | Calls `openSignup()` | `section#join` → `get_by_role("button", name="Join the waitlist")` | `button.journey-cta` | `src/ImmersiveDirection.tsx` (line 212) |
 | Footer privacy notice button | Calls `openPrivacyNotice()`, opening the dialog and expanding `#privacy-notice` | `get_by_role("button", name="Waitlist privacy notice")` | `footer.journey-footer button` | `src/ImmersiveDirection.tsx` (lines 49–52, 236) |
 | Waitlist modal dialog | Houses `WaitlistForm` once hydrated | `get_by_role("dialog", name="Join the waitlist")` (or `"Confirm your email"` / `"Email confirmed"` / `"Check your inbox"`) | `dialog.journey-waitlist-dialog` | `src/ImmersiveDirection.tsx` (lines 241–246) |
 | Dialog close button | Closes `signupDialog` and increments `dialogReset` | `get_by_role("button", name="Close waitlist")` | `dialog.journey-waitlist-dialog button.journey-waitlist-close` | `src/ImmersiveDirection.tsx` (lines 241–244) |
-
-> **Note:** `src/JourneyNavigation.tsx` line 62 accepts `onJoinWaitlist` as a prop, but its `onClick` handler currently only runs `setOpen(false)` without invoking `onJoinWaitlist()`.
 
 ### Form Fields & Interactive Controls
 
