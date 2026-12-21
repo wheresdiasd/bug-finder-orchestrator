@@ -58,6 +58,10 @@ def _origin(url: str | None) -> tuple[str, str, int] | None:
     return (parsed.scheme.lower(), parsed.hostname.lower(), port)
 
 
+def _is_visible(entry: dict[str, object]) -> bool:
+    return entry.get("visible", True) is True
+
+
 def _is_disabled(control: dict[str, object]) -> bool:
     return control.get("disabled") is True or str(control.get("aria_disabled", "")).lower() == "true"
 
@@ -100,10 +104,12 @@ def detect_boundary_block(
                 cross_origin_failures.append(f"{status} {resp_url}")
 
         for ctrl in evidence.interactive_controls:
-            if _is_disabled(ctrl):
+            if _is_visible(ctrl) and _is_disabled(ctrl):
                 disabled_controls.append(str(ctrl.get("name") or ctrl.get("role") or ctrl.get("tag") or "control"))
 
         for alert in evidence.status_and_alerts:
+            if not _is_visible(alert):
+                continue
             text = str(alert.get("text") or "").strip()
             if text:
                 alert_texts.append(text)

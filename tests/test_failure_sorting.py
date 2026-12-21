@@ -161,7 +161,9 @@ def test_precondition_assertion_with_cross_origin_failure_and_aria_disabled_is_t
 def test_not_configured_alert_detects_environment_boundary_block(tmp_path: Path) -> None:
     evidence = PageEvidence(
         page_url="http://localhost:3000/",
-        status_and_alerts=[{"role": "alert", "text": "Service is not configured in this environment."}],
+        status_and_alerts=[
+            {"role": "alert", "text": "Service is not configured in this environment.", "visible": True}
+        ],
     )
     proof = _proof(
         tmp_path,
@@ -177,6 +179,70 @@ def test_not_configured_alert_detects_environment_boundary_block(tmp_path: Path)
     sorted_proof = sort_attempt_failure(proof, "def repro(page, target_url): pass\n", "http://localhost:3000/", _investigation())
     assert sorted_proof.outcome == ReproOutcome.BOUNDARY_BLOCKED
     assert sorted_proof.blocking_boundary == BoundaryType.APP_TO_ENVIRONMENT
+
+
+def test_hidden_alert_and_hidden_disabled_control_do_not_trigger_boundary_block(tmp_path: Path) -> None:
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.goto(target_url)\n"
+        "    expect(page.get_by_role('dialog', name='Join')).to_be_visible()\n"
+        "    page.get_by_role('button', name='Open').click()\n"
+    )
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/",
+        interactive_controls=[
+            {"tag": "button", "name": "Submit", "disabled": False, "aria_disabled": "true", "visible": False}
+        ],
+        status_and_alerts=[
+            {"role": "alert", "text": "Service is not configured yet.", "visible": False}
+        ],
+        failed_requests=[
+            {"url": "https://cdn.external-verify.example/widget.js", "method": "GET", "failure": "net::ERR_FAILED"}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.ASSERTION_FAILED,
+        exit_code=1,
+        error="Locator expected to be visible",
+        failing_line=4,
+        page_evidence=evidence,
+    )
+    boundary, reason = detect_boundary_block(proof, "http://localhost:3000/", _investigation())
+    assert boundary is None and reason is None
+
+    sorted_proof = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.SCRIPT_ERROR
+    assert sorted_proof.blocking_boundary is None
+
+
+def test_visible_aria_disabled_button_with_cross_origin_failure_is_third_party_block(
+    tmp_path: Path,
+) -> None:
+    evidence = PageEvidence(
+        page_url="http://localhost:3000/form",
+        interactive_controls=[
+            {"tag": "button", "name": "Submit", "disabled": False, "aria_disabled": "true", "visible": True}
+        ],
+        failed_requests=[
+            {"url": "https://cdn.external-verify.example/widget.js", "method": "GET", "failure": "net::ERR_FAILED"}
+        ],
+    )
+    proof = _proof(
+        tmp_path,
+        outcome=ReproOutcome.SCRIPT_ERROR,
+        exit_code=2,
+        error="Button remained disabled",
+        page_evidence=evidence,
+    )
+    boundary, reason = detect_boundary_block(proof, "http://localhost:3000/", _investigation())
+    assert boundary == BoundaryType.APP_TO_THIRD_PARTY
+    assert reason is not None and "cross-origin" in reason.lower()
+
+    sorted_proof = sort_attempt_failure(proof, "def repro(page, target_url): pass\n", "http://localhost:3000/", _investigation())
+    assert sorted_proof.outcome == ReproOutcome.BOUNDARY_BLOCKED
+    assert sorted_proof.blocking_boundary == BoundaryType.APP_TO_THIRD_PARTY
 
 
 def test_same_origin_500_after_click_stays_assertion_failed(tmp_path: Path) -> None:

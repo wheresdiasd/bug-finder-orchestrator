@@ -9,10 +9,12 @@ from typing import Any
 
 from src.sandbox.container_entry import (
     EXIT_BOUNDARY_BLOCKED,
+    INTERACTIVE_CONTROLS_JS,
     MAX_ARIA_SNAPSHOT_CHARS,
     MAX_FAILED_REQUESTS,
     MAX_NETWORK_RESPONSES,
     MAX_RESPONSE_BODY_SNIPPET,
+    STATUS_AND_ALERTS_JS,
     _capture_page_evidence,
     _extract_failing_frame,
     _record_failed_request,
@@ -68,6 +70,19 @@ class _FakePage:
 def test_exit_boundary_blocked_constant() -> None:
     """EXIT_BOUNDARY_BLOCKED is exposed with exit code 4."""
     assert EXIT_BOUNDARY_BLOCKED == 4
+
+
+def test_evidence_js_checks_visibility_and_sorts_visible_alerts_first() -> None:
+    """Both DOM extraction scripts check closed dialogs/hidden ancestors and emit visible."""
+    for script in (INTERACTIVE_CONTROLS_JS, STATUS_AND_ALERTS_JS):
+        assert "isVisible(el)" in script
+        assert "dialog:not([open])" in script
+        assert "[hidden]" in script
+        assert '[aria-hidden="true"]' in script
+        assert "visible:" in script or "\n      visible," in script
+    assert "visibleItems" in STATUS_AND_ALERTS_JS
+    assert "hiddenItems" in STATUS_AND_ALERTS_JS
+    assert "visibleItems.concat(hiddenItems).slice(0, maxItems)" in STATUS_AND_ALERTS_JS
 
 
 def test_is_precondition_assertion_cases() -> None:
@@ -242,7 +257,7 @@ def test_capture_page_evidence_writes_valid_json_and_truncates(tmp_path: Path) -
             "visible": True,
         }
     ]
-    alerts = [{"role": "alert", "aria_live": "polite", "text": "Validation required"}]
+    alerts = [{"role": "alert", "aria_live": "polite", "text": "Validation required", "visible": True}]
     failed_reqs = [{"url": "https://cdn.example/widget.js", "method": "GET", "resource_type": "script", "failure": "net::ERR_FAILED"}]
     responses = [{"url": "http://demo:8000/api/items", "method": "POST", "status": 500, "status_text": "Internal Server Error", "content_type": "application/json", "body_snippet": '{"error":"db"}'}]
 

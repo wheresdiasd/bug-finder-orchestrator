@@ -39,6 +39,14 @@ TEXT_CONTENT_TYPE_MARKERS = (
 BINARY_CONTENT_TYPE_PREFIXES = ("image/", "audio/", "video/", "font/")
 BINARY_CONTENT_TYPE_SUBSTRINGS = ("octet-stream", "application/pdf", "application/zip")
 
+_IS_VISIBLE_JS = """  const isVisible = (el) => {
+    if (el.closest('dialog:not([open]), [hidden], [aria-hidden="true"]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };"""
+
 INTERACTIVE_CONTROLS_JS = """(maxItems) => {
   const selector = 'button, input, textarea, select, a, [role="button"], [role="dialog"]';
   const collapse = (val, limit) => (val || "").replace(/\\s+/g, " ").trim().slice(0, limit);
@@ -69,12 +77,7 @@ INTERACTIVE_CONTROLS_JS = """(maxItems) => {
     }
     return "";
   };
-  const isVisible = (el) => {
-    const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  };
+""" + _IS_VISIBLE_JS + """
   const out = [];
   for (const el of document.querySelectorAll(selector)) {
     if (out.length >= maxItems) break;
@@ -107,16 +110,25 @@ INTERACTIVE_CONTROLS_JS = """(maxItems) => {
 STATUS_AND_ALERTS_JS = """(maxItems) => {
   const selector = '[role="alert"], [role="status"], [aria-live]';
   const collapse = (val, limit) => (val || "").replace(/\\s+/g, " ").trim().slice(0, limit);
-  const out = [];
+""" + _IS_VISIBLE_JS + """
+  const visibleItems = [];
+  const hiddenItems = [];
   for (const el of document.querySelectorAll(selector)) {
-    if (out.length >= maxItems) break;
-    out.push({
+    const visible = isVisible(el);
+    const entry = {
       role: el.getAttribute("role") || null,
       aria_live: el.getAttribute("aria-live") || null,
       text: collapse(el.innerText || el.textContent, 300),
-    });
+      visible,
+    };
+    if (visible) {
+      visibleItems.push(entry);
+      if (visibleItems.length >= maxItems) break;
+    } else if (hiddenItems.length < maxItems) {
+      hiddenItems.push(entry);
+    }
   }
-  return out;
+  return visibleItems.concat(hiddenItems).slice(0, maxItems);
 }"""
 
 ENV_ERROR_MARKERS = (
