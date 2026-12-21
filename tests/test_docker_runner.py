@@ -122,6 +122,15 @@ def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_pa
 def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path) -> None:
     """container_entry separates assertions (1), script/syntax errors (2), and env errors (3)."""
     assert _classify_exception(AssertionError("expected visible")) == EXIT_ASSERTION_FAILED
+    assert (
+        _classify_exception(
+            AssertionError(
+                "Locator expected to be visible\n"
+                "Error: strict mode violation: get_by_role('button') resolved to 4 elements"
+            )
+        )
+        == EXIT_SCRIPT_ERROR
+    )
     assert _classify_exception(PlaywrightError("net::ERR_CONNECTION_REFUSED")) == EXIT_ENV_ERROR
     assert _classify_exception(PlaywrightError("Locator timeout on #missing")) == EXIT_SCRIPT_ERROR
     assert _classify_exception(ValueError("bad selector")) == EXIT_SCRIPT_ERROR

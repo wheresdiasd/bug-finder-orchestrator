@@ -112,8 +112,10 @@ def _normalize_spec(spec: str) -> str:
 def resolve_model_name(stage: StageName | str, has_image: bool = False) -> str:
     """Return the canonical `provider:model` identifier for a pipeline stage."""
     tier = _resolve_tier(stage, has_image=has_image)
+    stage_key = stage.value if isinstance(stage, StageName) else str(stage)
+    stage_env = None if has_image else os.getenv(f"{stage_key.upper()}_MODEL")
     primary_env, legacy_env, default_model, _ = TIER_CONFIG[tier]
-    spec = os.getenv(primary_env) or os.getenv(legacy_env) or default_model
+    spec = stage_env or os.getenv(primary_env) or os.getenv(legacy_env) or default_model
     return _normalize_spec(spec)
 
 

@@ -25,7 +25,7 @@ def run_stage2(
     artifacts_dir: str | Path,
     model: Any = None,
     logger: EventLogger | None = None,
-    max_search_turns: int = 6,
+    max_search_turns: int = 12,
     max_repro_retries: int = 2,
     runner_fn: Callable[..., ReproProof] = run_in_docker,
     prompt_versions: dict[str, str] | None = None,

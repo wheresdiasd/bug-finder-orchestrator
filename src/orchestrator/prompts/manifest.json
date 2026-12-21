@@ -1,6 +1,6 @@
 {
-  "extract_bug_intent": "v1",
+  "extract_bug_intent": "v2",
   "investigate_codebase": "v1",
-  "generate_repro_script": "v1",
+  "generate_repro_script": "v2",
   "classify_bug_diagnosis": "v1"
 }

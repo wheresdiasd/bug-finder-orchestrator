@@ -13,6 +13,7 @@ import pytest
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, sync_langsmith_dataset
 from prompt_checks.run_checks import main as checks_main
+from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
 
@@ -427,7 +428,8 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
     stdout = capsys.readouterr().out
     assert "Mode:       langsmith" in stdout
     assert "extract_bug_intent-v1-exp" in stdout
-    assert captured["kwargs"]["experiment_prefix"].startswith("checks-extract_bug_intent-v1-")
+    active_version = load_manifest()["extract_bug_intent"]
+    assert captured["kwargs"]["experiment_prefix"].startswith(f"checks-extract_bug_intent-{active_version}-")
     assert captured["kwargs"]["metadata"]["prompt_id"] == "extract_bug_intent"
-    assert captured["kwargs"]["metadata"]["prompt_version"] == "v1"
+    assert captured["kwargs"]["metadata"]["prompt_version"] == active_version
     assert captured["kwargs"]["metadata"]["model"] == "google_genai:gemini-2.5-flash"

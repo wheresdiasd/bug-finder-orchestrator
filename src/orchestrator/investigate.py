@@ -35,7 +35,7 @@ def run_investigate(
     repo_root: str | Path,
     model: Any = None,
     logger: EventLogger | None = None,
-    max_turns: int = 6,
+    max_turns: int = 12,
     prompt_version: str | None = None,
 ) -> InvestigateResult:
     """Search repo_root read-only, handle recursion limits, and gate reproduction on leads."""

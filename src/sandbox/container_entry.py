@@ -28,6 +28,13 @@ ENV_ERROR_MARKERS = (
     "err_internet_disconnected",
 )
 
+SCRIPT_ASSERTION_ERROR_MARKERS = (
+    "strict mode violation",
+    "unknown engine",
+    "malformed selector",
+    "unexpected token",
+)
+
 
 def _touch_heartbeat(artifacts_dir: Path) -> None:
     try:
@@ -50,6 +57,9 @@ def _load_repro_fn(script_path: Path) -> Any:
 
 def _classify_exception(exc: Exception) -> int:
     if isinstance(exc, AssertionError):
+        msg = str(exc).lower()
+        if any(m in msg for m in SCRIPT_ASSERTION_ERROR_MARKERS):
+            return EXIT_SCRIPT_ERROR
         return EXIT_ASSERTION_FAILED
     if isinstance(exc, PlaywrightError) and any(m in str(exc).lower() for m in ENV_ERROR_MARKERS):
         return EXIT_ENV_ERROR
