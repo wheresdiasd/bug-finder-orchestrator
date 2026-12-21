@@ -17,6 +17,7 @@ from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import (
+    AttemptReflection,
     DiagnosticReport,
     InvestigationFindings,
     InvestigationSummary,
@@ -271,6 +272,15 @@ def test_stage2_retries_only_script_error_with_per_attempt_isolation(tmp_path: P
                 ReproScript(summary="Attempt 1", code=SAMPLE_REPRO_CODE),
                 ReproScript(summary="Attempt 2", code=SAMPLE_REPRO_CODE),
             ],
+            AttemptReflection: [
+                AttemptReflection(
+                    what_failed="Locator #bad timed out",
+                    likely_cause="Wrong selector used in attempt 1",
+                    stopped_at_boundary="script_bug",
+                    is_boundary_block=False,
+                    recommended_change="Use verified selector #join",
+                )
+            ],
             DiagnosticReport: [
                 DiagnosticReport(
                     reproduced=True,  # Hallucinated True despite PASSED outcome -> must be clamped!
@@ -458,5 +468,7 @@ def test_stage2_ast_validator_blocks_bad_script_before_docker_and_retries(tmp_pa
     )
     assert docker_calls == [tmp_path / "art" / "attempt_2"]
     assert (tmp_path / "art" / "attempt_1" / "artifacts" / "error.txt").is_file()
+    call_schemas = [name for name, _ in model.capture.get("structured_calls", [])]
+    assert "AttemptReflection" not in call_schemas
     assert result.status == RunStatus.COMPLETE
     assert result.proceed_to_stage3 is True

@@ -175,3 +175,15 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
         max_retries=kwargs.pop("max_retries", DEFAULT_MAX_RETRIES),
         **kwargs,
     )
+
+
+def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str] | None:
+    """Return (model, normalized_spec) for a distinct stronger repro fallback model, or None."""
+    raw_spec = (os.getenv("REPRO_FALLBACK_MODEL") or "").strip() or resolve_model_name(StageName.PLAN_FIX)
+    if not raw_spec:
+        return None
+    normalized = _normalize_spec(raw_spec)
+    primary_raw = (primary_spec or "").strip() or resolve_model_name(StageName.REPRODUCE)
+    if normalized == _normalize_spec(primary_raw):
+        return None
+    return get_model_by_spec(normalized, timeout=120), normalized
