@@ -1,0 +1,91 @@
+# Use ./bf rather than calling this directly: it fills in the folders and user IDs.
+name: bug-finder
+
+x-locked: &locked
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+services:
+  # Has the model keys and internet. Has no Docker access, and can only read run folders.
+  bug-finder:
+    <<: *locked
+    profiles: [run]
+    image: bug-finder:${BF_VERSION:-dev}
+    build: {context: ., dockerfile: docker/bug-finder/Dockerfile}
+    user: "${BF_UID}:${BF_GID}"
+    init: true
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    env_file: [config/models.env]
+    environment:
+      BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
+      BF_RUNS_DIR: ${BF_RUNS_DIR}
+      BF_TARGET_URL: http://127.0.0.1:5173/
+      # Models are set only in config/models.env. A model name listed here would override that file.
+      # Names only: passed through when set in the shell or .env, and left out otherwise.
+      OPENAI_API_KEY:
+      ANTHROPIC_API_KEY:
+      GOOGLE_API_KEY:
+      GEMINI_API_KEY:
+      OPENROUTER_API_KEY:
+      LANGSMITH_API_KEY:
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+      LANGSMITH_PROJECT:
+    volumes:
+      - runner-socket:/run/bug-finder:ro
+      - ${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro
+      - ${BF_SITE_DIR}:/repo:ro
+
+  # Controls Docker, which means it controls the server. Has no keys and no network.
+  runner:
+    <<: *locked
+    image: bug-finder-runner:${BF_VERSION:-dev}
+    build: {context: ., dockerfile: docker/runner/Dockerfile}
+    user: "${BF_UID}:${BF_GID}"
+    group_add: ["${BF_DOCKER_GID}"]
+    network_mode: none
+    restart: unless-stopped
+    stop_grace_period: 20s
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    environment:
+      BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
+      BF_RUNS_DIR: ${BF_RUNS_DIR}
+      BF_TARGET_URL: http://127.0.0.1:5173/
+      BF_SANDBOX_IMAGE: bug-finder-sandbox:${BF_VERSION:-dev}
+      BF_SANDBOX_NETWORK: container:bug-finder-website
+    volumes:
+      - runner-socket:/run/bug-finder
+      - ${BF_RUNS_DIR}:${BF_RUNS_DIR}
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # No network at all. Browser tests join this container's private loopback, so they reach
+  # the site at 127.0.0.1 and nothing else: no internet, no server, no other containers.
+  website:
+    image: bug-finder-website:${BF_SITE:-none}
+    container_name: bug-finder-website
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 1
+    pids_limit: 512
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+  # Never started here: the runner starts it, once per test.
+  sandbox:
+    profiles: [build-only]
+    image: bug-finder-sandbox:${BF_VERSION:-dev}
+    build: {context: ., dockerfile: docker/playwright-sandbox/Dockerfile}
+    network_mode: none
+
+volumes:
+  runner-socket:

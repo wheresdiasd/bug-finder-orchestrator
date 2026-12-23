@@ -29,6 +29,27 @@ flowchart LR
 - Node.js 18 or newer for Playwright browsers
 - An OpenAI API key
 
+## Run in containers
+
+This is the safest way to run it. A bug report or test script can't reach your keys, the server or the internet through the browser test.
+
+1. Put your model keys in `.env` (copy `.env.example`). Model choices go in `config/models.env`.
+2. Build the images: `./bf build`
+3. Start a website branch: `./bf start test/waitlist-header-click`
+4. Analyse a report: `./bf run "The join button in the header does nothing"`
+5. Stop everything: `./bf stop`
+
+| Container | Has keys | Has internet | Controls Docker |
+|---|---|---|---|
+| `bug-finder` | Yes | Yes | No |
+| `runner` | No | No | Yes |
+| `website` | No | No | No |
+| Browser test (one per attempt) | No | No | No |
+
+The website and browser test share one private loopback connection, so the test opens `http://127.0.0.1:5173/` and nothing else. The runner restarts the website before each test, so tests don't affect each other. Results are in `var/runs`, logs in `var/logs`. Cloudflare's bot check is replaced by a stand-in, because it needs the internet.
+
+Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
+
 ## Setup
 
 1. Copy the environment template and set `OPENAI_API_KEY` in `.env`:

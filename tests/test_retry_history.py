@@ -17,6 +17,7 @@ from src.orchestrator.schemas import BugIntent, BugReportInput
 from src.orchestrator.stage2_prompts import (
     _format_page_evidence,
     _format_retry_history,
+    REPO_PATH_NOTE,
     build_investigate_user_message,
     build_reflect_failure_messages,
 )
@@ -471,7 +472,7 @@ def test_reflect_and_retry_history_exclude_hidden_alert_text(tmp_path: Path) -> 
 
 def test_build_investigate_user_message_omits_empty_feature_map_and_includes_explicit() -> None:
     _, intent, _ = _make_state()
-    expected_intent = f"BugIntent:\n{intent.model_dump_json(indent=2)}"
+    expected_intent = f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n{REPO_PATH_NOTE}"
 
     default_msg = build_investigate_user_message(intent)
     assert default_msg.content == expected_intent
@@ -497,3 +498,28 @@ def test_build_investigate_user_message_omits_empty_feature_map_and_includes_exp
         explicit_with_path.content
         == f"{expected_intent}\n\nfeature_map.md (docs/feature_map.md):\n- /login -> src/login.tsx"
     )
+
+
+def test_failed_reflection_does_not_end_the_run(tmp_path: Path) -> None:
+    _, intent, investigation = _make_state()
+
+    class _Broken:
+        def with_structured_output(self, schema: Any, **_: Any) -> Any:
+            raise RuntimeError("reflection model unavailable")
+
+    model = _FakeLoopModel(
+        label="primary",
+        calls=[],
+        structured_outputs={ReproScript: [ReproScript(summary="try", code=VALID_SCRIPT) for _ in range(2)]},
+    )
+    outcomes = [(ReproOutcome.SCRIPT_ERROR, 2, "missing locator"), (ReproOutcome.ASSERTION_FAILED, 1, "bug")]
+
+    def _runner(url: str, attempt_dir: Path, code: str) -> ReproProof:
+        outcome, exit_code, error = outcomes.pop(0)
+        return _make_proof(attempt_dir, outcome, exit_code, error=error)
+
+    proof = execute_repro_with_retries(
+        intent, investigation, "http://localhost:3000/", tmp_path, model, runner_fn=_runner, reflect_model=_Broken()
+    )
+    assert proof.outcome == ReproOutcome.ASSERTION_FAILED
+    assert proof.attempt == 2

@@ -23,3 +23,6 @@ targets/
 
 # macOS
 .DS_Store
+
+# Container runs, logs and exported website copies
+var/

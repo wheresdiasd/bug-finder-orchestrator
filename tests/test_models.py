@@ -225,3 +225,14 @@ def test_structured_output_uses_json_schema_for_anthropic(monkeypatch: pytest.Mo
         (BugIntent, {"method": "json_schema"}),
         (BugIntent, {}),
     ]
+
+
+def test_unusable_default_fallback_is_skipped_but_explicit_one_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing key for a fallback nobody asked for must not stop a run."""
+    for name in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "CODING_MODEL", "OPENAI_CODING_MODEL", "REPRO_FALLBACK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TRIAGE_MODEL", "openrouter:x/y")
+    assert models.get_stronger_repro_model() is None
+    monkeypatch.setenv("REPRO_FALLBACK_MODEL", "openai:gpt-6.1-terra")
+    with pytest.raises(Exception):
+        models.get_stronger_repro_model()

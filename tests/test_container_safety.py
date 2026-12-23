@@ -1,0 +1,240 @@
+"""Safety tests for reading untrusted results and for the runner's strict request rules."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import socketserver
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from src.orchestrator.stage2_schemas import ReproOutcome
+from src.sandbox import docker_runner, runner_client, runner_service, safe_results
+from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.launch import _run_with_heartbeat
+
+
+@pytest.fixture(autouse=True)
+def _no_real_docker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_service, "reset_website", lambda network: None)
+
+
+SCRIPT = "def repro(page, target_url): pass\n"
+SETTINGS = {
+    "BF_TARGET_URL": "http://127.0.0.1:5173/",
+    "BF_SANDBOX_IMAGE": "sandbox:test",
+    "BF_SANDBOX_NETWORK": "container:site",
+}
+
+
+def _request(**changes: Any) -> bytes:
+    return json.dumps({"action": "run", "run_id": "0123456789ab", "attempt": 1, "script": SCRIPT, **changes}).encode()
+
+
+@pytest.mark.parametrize("name", ["error.txt", "console.json", "page_evidence.json", "failure.png", "trace.zip"])
+def test_linked_result_files_are_ignored(tmp_path: Path, name: str) -> None:
+    secret = tmp_path / "secret.env"
+    secret.write_text('["FAKE-KEY"]', encoding="utf-8")
+    attempt = tmp_path / "attempt_1"
+
+    def _attack(cmd: list[str], **_: Any) -> Any:
+        (attempt / "artifacts" / name).symlink_to(secret)
+        return SimpleNamespace(returncode=2, stdout="", stderr="plain error")
+
+    proof = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack)
+    assert "FAKE-KEY" not in proof.model_dump_json()
+    assert proof.failure_screenshot_path is None and proof.trace_path is None
+
+
+def test_linked_artifacts_folder_is_ignored(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "error.txt").write_text("FAKE-KEY", encoding="utf-8")
+    attempt = tmp_path / "attempt_1"
+
+    def _attack(cmd: list[str], **_: Any) -> Any:
+        (attempt / "artifacts").rmdir()
+        (attempt / "artifacts").symlink_to(outside)
+        return SimpleNamespace(returncode=2, stdout="", stderr="plain error")
+
+    assert run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack).error == "plain error"
+
+
+def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    os.mkfifo(artifacts / "error.txt")
+    assert safe_results.read_result_text(artifacts, "error.txt") is None
+    monkeypatch.setattr(safe_results, "MAX_TEXT_BYTES", 10)
+    (artifacts / "big.json").write_text("x" * 50, encoding="utf-8")
+    assert safe_results.read_result_text(artifacts, "big.json") is None
+    assert safe_results.read_result_text(artifacts, "big.json", truncate=True) == "x" * 10
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json",
+        b"[]",
+        _request(image="evil"),
+        _request(network="host"),
+        _request(target_url="http://example.com"),
+        _request(attempt_dir="/etc"),
+        _request(action="exec"),
+        _request(run_id="../../etc"),
+        _request(run_id="0123456789ab\n"),
+        _request(attempt=0),
+        _request(attempt=True),
+        _request(attempt=11),
+        _request(attempt="1"),
+        _request(script=["x"]),
+        _request(script="\ud800"),
+        _request(script="x" * (runner_service.MAX_SCRIPT_BYTES + 1)),
+        b"x" * (runner_service.MAX_REQUEST_BYTES + 1),
+    ],
+)
+def test_runner_refuses_anything_unexpected(raw: bytes) -> None:
+    with pytest.raises(runner_service.Refused):
+        runner_service.parse_request(raw)
+
+
+def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    def _fake(cmd: list[str], *_: Any) -> tuple[int, str, str, None]:
+        seen.append(cmd)
+        return 0, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
+    assert runner_service.handle_request(_request(), settings)["exit_code"] == 0
+    cmd = seen[0]
+    assert cmd[-4:-2] == ["sandbox:test", "http://127.0.0.1:5173/"]
+    assert cmd[cmd.index("--network") + 1] == "container:site"
+    assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
+    with pytest.raises(runner_service.Refused, match="already exists"):
+        runner_service.handle_request(_request(), settings)
+
+
+def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fake(cmd: list[str], artifacts: Path, *_: Any) -> tuple[int, str, str, None]:
+        (artifacts / "result.json").write_text('{"exit_code": 1, "failing_line": 3}', encoding="utf-8")
+        (artifacts / "error.txt").write_text("AssertionError: broken", encoding="utf-8")
+        return 1, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    monkeypatch.setattr(docker_runner, "_run_with_heartbeat", lambda *a, **k: pytest.fail("used Docker directly"))
+    sock = tmp_path / "r.sock"
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    server = socketserver.UnixStreamServer(str(sock), runner_service._Handler)
+    server.settings = {**SETTINGS, "BF_RUNS_DIR": str(runs)}  # type: ignore[attr-defined]
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    monkeypatch.setenv(runner_client.SOCKET_ENV, str(sock))
+    monkeypatch.setenv("BF_TARGET_URL", "http://127.0.0.1:5173/")
+    run = runs / "0123456789ab"
+    try:
+        proof = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT)
+        assert (proof.outcome, proof.failing_line) == (ReproOutcome.ASSERTION_FAILED, 3)
+        assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT).outcome == ReproOutcome.ENV_ERROR
+        docker_runner.save_rejected_script(run / "attempt_2", "bad", "why")
+        assert (run / "attempt_2" / "repro.py").read_text() == "bad"
+        with pytest.raises(ValueError, match="only tests"):
+            run_in_docker("http://example.com/", run / "attempt_3", SCRIPT)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", SCRIPT).outcome == ReproOutcome.ENV_ERROR
+
+
+def test_oversized_output_is_stopped_and_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_service, "MAX_ATTEMPT_BYTES", 100)
+
+    def _fake(cmd: list[str], artifacts: Path, *rest: Any) -> tuple[int, str, str, None]:
+        assert rest[-1]() is None
+        (artifacts / "big").write_bytes(b"x" * 500)
+        assert "too much" in rest[-1]()
+        return 0, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    reply = runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)})
+    assert "too much data" in reply["timeout_error"]
+    assert not (tmp_path / "0123456789ab" / "attempt_1" / "artifacts").exists()
+
+
+def test_many_small_files_and_low_disk_are_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_service, "MAX_ATTEMPT_FILES", 5)
+    for i in range(6):
+        (tmp_path / str(i)).touch()
+    assert runner_service.folder_too_big(tmp_path)
+    monkeypatch.setattr(runner_service, "MIN_FREE_BYTES", 1 << 60)
+    with pytest.raises(runner_service.Refused, match="disk"):
+        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)})
+
+
+def test_slow_and_departed_callers_do_not_hold_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_service, "REQUEST_DEADLINE_SECONDS", 0.3)
+    ours, theirs = socket.socketpair()
+    stop = threading.Event()
+
+    def _drip() -> None:
+        while not stop.wait(0.05):
+            try:
+                theirs.send(b"x")
+            except OSError:
+                return
+
+    threading.Thread(target=_drip, daemon=True).start()
+    started = time.monotonic()
+    with pytest.raises(runner_service.Refused, match="too slow"):
+        runner_service.read_request(ours)
+    assert time.monotonic() - started < 2
+    stop.set()
+    ours.close()
+    theirs.close()
+    with pytest.raises(runner_service.Refused, match="caller left"):
+        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, lambda: True)
+    assert not list(tmp_path.iterdir())
+
+
+def test_chatty_and_binary_output_is_not_mistaken_for_a_hang(tmp_path: Path) -> None:
+    code = "import sys; sys.stdout.buffer.write(b'\\xff' * 500_000 + b'END')"
+    exit_code, stdout, _, error = _run_with_heartbeat([sys.executable, "-c", code], tmp_path, "x", 5, 10, 0.05)
+    assert (exit_code, error) == (0, None)
+    assert stdout.endswith("END") and len(stdout) <= 16 * 1024
+
+
+@pytest.mark.parametrize("value", ["Infinity", "1e999", "NaN", "true", '"7"', "[1]", "9" * 4000])
+def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
+    attempt = tmp_path / "attempt_1"
+
+    def _fake(cmd: list[str], **_: Any) -> Any:
+        body = f'{{"exit_code": 1, "failing_line": {value}, "failing_statement": "\\ud800{"y" * 5000}"}}'
+        (attempt / "artifacts" / "result.json").write_text(body, encoding="utf-8")
+        return SimpleNamespace(returncode=1, stdout="", stderr="e")
+
+    proof = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_fake)
+    assert proof.failing_line is None
+    assert len(proof.failing_statement or "") <= 2000
+    proof.model_dump_json()
+
+
+def test_failure_to_save_a_rejected_script_does_not_end_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(runner_client.SOCKET_ENV, str(tmp_path / "missing.sock"))
+    docker_runner.save_rejected_script(tmp_path / "0123456789ab" / "attempt_1", "bad", "why")
+
+
+def test_compose_does_not_override_the_model_file() -> None:
+    """Listing a model under `environment` makes Compose ignore config/models.env, so none may appear there."""
+    root = Path(__file__).parent.parent
+    assert "_MODEL" not in (root / "compose.yaml").read_text(encoding="utf-8")
+    assert "REPRODUCE_MODEL=" in (root / "config" / "models.env").read_text(encoding="utf-8")

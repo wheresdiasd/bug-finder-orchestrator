@@ -229,7 +229,6 @@ def _write_output(path: Path, payload: Any) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, run deterministic contract checks, and print/save reports."""
-    load_dotenv()
     args = build_parser().parse_args(argv)
 
     if args.compare is not None and args.version is not None:
@@ -289,4 +288,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Only the real command reads .env. Importing or testing main() must never load real keys.
+    load_dotenv()
     raise SystemExit(main())

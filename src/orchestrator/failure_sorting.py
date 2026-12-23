@@ -22,11 +22,14 @@ _DURATION_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|sec(?:onds?)
 _TIMEOUT_NUM_RE = re.compile(r"\b(timeout[\s=:]+)\d+(?:\.\d+)?\b")
 
 _ENV_HINT_RE = re.compile(
-    r"\b(?:not configured|missing key|api key|env|environment variable|env var|unconfigured|missing credential)\b",
+    r"\b(?:not configured|unconfigured|missing (?:api )?key|missing credentials?|missing env(?:ironment)?(?: var(?:iable)?)?"
+    r"|(?:api key|env(?:ironment)? var(?:iable)?|credentials?) (?:is |are |was |were )?"
+    r"(?:missing|not set|not found|invalid|required|unavailable))\b",
     re.IGNORECASE,
 )
 _THIRD_PARTY_HINT_RE = re.compile(
-    r"\b(?:verification|could not load|failed to load|blocked|captcha|unavailable|external service)\b",
+    r"\b(?:could not load|couldn't load|failed to load|unavailable|not available"
+    r"|(?:verification|captcha|external service|request|script) (?:has |is |was )?(?:failed|blocked|error|timed out))\b",
     re.IGNORECASE,
 )
 
@@ -66,6 +69,15 @@ def _is_disabled(control: dict[str, object]) -> bool:
     return control.get("disabled") is True or str(control.get("aria_disabled", "")).lower() == "true"
 
 
+def _control_label(control: dict[str, object]) -> str:
+    return str(control.get("name") or control.get("role") or control.get("tag") or "control")
+
+
+def _script_uses(control: dict[str, object], repro_code: str) -> bool:
+    name = str(control.get("name") or "").strip().lower()
+    return bool(name) and name in repro_code.lower()
+
+
 def _promote_boundary_block(proof: ReproProof, boundary: BoundaryType, reason: str) -> ReproProof:
     return proof.model_copy(
         update={
@@ -81,8 +93,14 @@ def detect_boundary_block(
     target_url: str,
     investigation: InvestigationSummary,
     reflection: AttemptReflection | None = None,
+    *,
+    repro_code: str | None = None,
 ) -> tuple[BoundaryType | None, str | None]:
-    """Return (BoundaryType, reason) when evidence indicates an external or env block."""
+    """Return (BoundaryType, reason) when evidence indicates an external or env block.
+
+    Pass repro_code when a real post-action assertion failed. Disabled controls then count only
+    if the script uses them, so an unrelated disabled button cannot hide a reproduced bug.
+    """
     target_origin = _origin(target_url)
     evidence = proof.page_evidence
 
@@ -104,8 +122,8 @@ def detect_boundary_block(
                 cross_origin_failures.append(f"{status} {resp_url}")
 
         for ctrl in evidence.interactive_controls:
-            if _is_visible(ctrl) and _is_disabled(ctrl):
-                disabled_controls.append(str(ctrl.get("name") or ctrl.get("role") or ctrl.get("tag") or "control"))
+            if _is_visible(ctrl) and _is_disabled(ctrl) and (repro_code is None or _script_uses(ctrl, repro_code)):
+                disabled_controls.append(_control_label(ctrl))
 
         for alert in evidence.status_and_alerts:
             if not _is_visible(alert):
@@ -158,10 +176,13 @@ def sort_attempt_failure(
         return proof
 
     if proof.outcome == ReproOutcome.ASSERTION_FAILED:
-        boundary, reason = detect_boundary_block(proof, target_url, investigation, reflection)
+        is_precondition = is_precondition_assertion(repro_code, proof.failing_line)
+        boundary, reason = detect_boundary_block(
+            proof, target_url, investigation, reflection, repro_code=None if is_precondition else repro_code
+        )
         if boundary is not None and reason is not None:
             return _promote_boundary_block(proof, boundary, reason)
-        if is_precondition_assertion(repro_code, proof.failing_line):
+        if is_precondition:
             return proof.model_copy(
                 update={
                     "outcome": ReproOutcome.SCRIPT_ERROR,

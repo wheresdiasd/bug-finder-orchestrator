@@ -433,3 +433,14 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
     assert captured["kwargs"]["metadata"]["prompt_id"] == "extract_bug_intent"
     assert captured["kwargs"]["metadata"]["prompt_version"] == active_version
     assert captured["kwargs"]["metadata"]["model"] == "google_genai:gemini-2.5-flash"
+
+
+def test_commands_do_not_load_env_when_called_from_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only `python -m ...` may read .env. Tests calling main() must never see real keys."""
+    from prompt_checks import run_checks
+    from src.orchestrator import cli
+
+    for module in (run_checks, cli):
+        monkeypatch.setattr(module, "load_dotenv", lambda *a, **k: pytest.fail("loaded .env"))
+        with pytest.raises(SystemExit):
+            module.main(["--help"])

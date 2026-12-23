@@ -19,6 +19,7 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -66,6 +67,8 @@ CODING_MODEL = "openai:gpt-6.1-terra"
 
 # AWS Bedrock (install `uv sync --extra bedrock`; requires AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
 # CODING_MODEL = "bedrock_converse:anthropic.claude-sonnet-4-6"
+
+_logger = logging.getLogger(__name__)
 
 OPENAI_COMPAT_PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
@@ -199,7 +202,11 @@ def get_reflect_model(default_model: Any = None) -> Any:
 
 
 def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str] | None:
-    """Return (model, normalized_spec) for a distinct stronger repro fallback model, or None."""
+    """Return (model, normalized_spec) for a distinct stronger repro fallback model, or None.
+
+    An explicit REPRO_FALLBACK_MODEL must work. The implicit default is skipped when unusable
+    (for example, no key for that provider), because most runs never need it.
+    """
     env_override = (os.getenv("REPRO_FALLBACK_MODEL") or "").strip()
     if env_override.lower() in _DISABLE_SENTINELS:
         return None
@@ -210,7 +217,13 @@ def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str]
     primary_raw = (primary_spec or "").strip() or resolve_model_name(StageName.REPRODUCE)
     if normalized == _normalize_spec(primary_raw):
         return None
-    return get_model_by_spec(normalized, timeout=120), normalized
+    try:
+        return get_model_by_spec(normalized, timeout=120), normalized
+    except Exception as exc:
+        if env_override:
+            raise
+        _logger.warning("Continuing without fallback model %s (%s).", normalized, type(exc).__name__)
+        return None
 
 
 def structured_output(llm: Any, schema: type[Any]) -> Any:

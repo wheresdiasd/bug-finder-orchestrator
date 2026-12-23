@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -24,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-file", default=None, help="Optional JSONL event log path.")
     parser.add_argument("--repo-path", default=None, help="Target repo root to enable Stage 2.")
     parser.add_argument("--target-url", default=None, help="Running target URL to enable Stage 2.")
-    parser.add_argument("--artifacts-dir", default=".artifacts", help="Directory for Playwright artifacts.")
+    parser.add_argument("--artifacts-dir", default=os.getenv("BF_RUNS_DIR", ".artifacts"), help="Directory for Playwright artifacts.")
     return parser
 
 
@@ -58,7 +59,6 @@ def _run_pipeline(
 
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, execute Stage 1 (and Stage 2 when configured), and print JSON."""
-    load_dotenv()
     args = build_parser().parse_args(argv)
     if bool(args.repo_path) != bool(args.target_url):
         raise ValueError("Pass both --repo-path and --target-url together to run Stage 2.")
@@ -78,4 +78,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Only the real command reads .env. Importing or testing main() must never load real keys.
+    load_dotenv()
     raise SystemExit(main())

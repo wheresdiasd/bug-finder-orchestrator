@@ -450,3 +450,46 @@ def test_gate_2b_clamps_boundary_blocked_outcomes(
     assert result.proceed_to_stage3 is False
     assert result.status == RunStatus.ESCALATED
     assert result.diagnosis.triage_tag == expected_tag
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"alerts": ["Verification complete."]},
+        {"alerts": ["Verification email sent"]},
+        {"alerts": ["API key copied"]},
+        {"alerts": [], "failed": "https://analytics.example/a.js"},
+    ],
+)
+def test_reproduced_bug_is_not_hidden_by_unrelated_page_state(tmp_path: Path, evidence: dict[str, Any]) -> None:
+    """Success messages, blocked analytics and unrelated disabled buttons must not hide a real bug."""
+    code = (
+        "from playwright.sync_api import expect\n"
+        "def repro(page, target_url):\n"
+        "    page.get_by_role('button', name='Join').click()\n"
+        "    expect(page.get_by_text('Check your inbox')).to_be_visible()\n"
+    )
+    failed = [{"url": evidence["failed"]}] if "failed" in evidence else []
+    page = PageEvidence(
+        interactive_controls=[{"tag": "button", "name": "Still illustration", "disabled": True, "visible": True}],
+        status_and_alerts=[{"text": text, "visible": True} for text in evidence["alerts"]],
+        failed_requests=failed,
+    )
+    proof = _proof(tmp_path, failing_line=4, page_evidence=page)
+    result = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert result.outcome == ReproOutcome.ASSERTION_FAILED
+
+
+def test_blocked_control_used_by_the_script_is_still_a_boundary_block(tmp_path: Path) -> None:
+    code = (
+        "def repro(page, target_url):\n"
+        "    page.get_by_role('button', name='Join').click()\n"
+        "    expect(page.get_by_text('Done')).to_be_visible()\n"
+    )
+    page = PageEvidence(
+        interactive_controls=[{"tag": "button", "name": "Join", "aria_disabled": "true", "visible": True}],
+        failed_requests=[{"url": "https://verify.example/widget.js"}],
+    )
+    proof = _proof(tmp_path, failing_line=3, page_evidence=page)
+    result = sort_attempt_failure(proof, code, "http://localhost:3000/", _investigation())
+    assert result.outcome == ReproOutcome.BOUNDARY_BLOCKED
