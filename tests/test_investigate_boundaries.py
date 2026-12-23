@@ -12,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.investigate import _compact_messages_for_summary, run_investigate
+from src.orchestrator.stage2_prompts import build_investigate_user_message
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     BoundaryCrossing,
@@ -370,3 +371,37 @@ def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning
     assert compacted[3].tool_call_id == "tc-recent"
     total = sum(len(str(m.content)) for m in compacted)
     assert total <= 1500
+
+
+def test_investigate_message_says_where_repository_paths_start() -> None:
+    """Models otherwise invent a root such as /workspace and run out of search turns."""
+    intent = BugIntent(
+        page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown", missing_info=[]
+    )
+    text = build_investigate_user_message(intent, max_turns=8).content
+    assert "repository root, which is `/`" in text
+
+
+def test_search_cut_off_by_step_limit_keeps_what_it_found(tmp_path: Path) -> None:
+    """Running out of steps must not discard files already read, or the browser test never happens."""
+    loop = [
+        AIMessage(content="", tool_calls=[{"id": f"c{i}", "name": "ls", "args": {"path": "/"}}]) for i in range(30)
+    ]
+    model = _FakeInvestigateModel(
+        tool_replies=loop,
+        structured_summaries=[
+            InvestigationSummary(
+                findings=InvestigationFindings(
+                    guilty_files=["src/Header.tsx"], route="/", selectors=["button.join"],
+                    is_ui_bug=True, repro_hypothesis="Click join.",
+                ),
+                reason="Read the header.",
+            )
+        ],
+    )
+    result = run_investigate(_make_state("run-cut-off"), tmp_path, model=model, max_turns=2)
+    assert result.proceed_to_reproduce is True
+    assert "recursion limit" in result.summary.reason.lower()
+    sent = model.capture["structured_calls"][0][1]
+    answered = {m.tool_call_id for m in sent if m.type == "tool"}
+    assert answered and all(c["id"] in answered for m in sent for c in getattr(m, "tool_calls", None) or [])

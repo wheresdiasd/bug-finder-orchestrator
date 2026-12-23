@@ -17,6 +17,7 @@ from src.orchestrator.schemas import BugIntent, BugReportInput
 from src.orchestrator.stage2_prompts import (
     _format_page_evidence,
     _format_retry_history,
+    REPO_PATH_NOTE,
     build_investigate_user_message,
     build_reflect_failure_messages,
 )
@@ -471,7 +472,7 @@ def test_reflect_and_retry_history_exclude_hidden_alert_text(tmp_path: Path) -> 
 
 def test_build_investigate_user_message_omits_empty_feature_map_and_includes_explicit() -> None:
     _, intent, _ = _make_state()
-    expected_intent = f"BugIntent:\n{intent.model_dump_json(indent=2)}"
+    expected_intent = f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n{REPO_PATH_NOTE}"
 
     default_msg = build_investigate_user_message(intent)
     assert default_msg.content == expected_intent

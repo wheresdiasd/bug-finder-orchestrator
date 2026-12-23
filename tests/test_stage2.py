@@ -386,7 +386,11 @@ def test_investigate_handles_graph_recursion_error_as_escalation(tmp_path: Path)
 
     result = run_stage2(
         state, tmp_path / "repo", "http://app:9999/", tmp_path / "art",
-        model=_FakeStage2Model(loop_forever=True), logger=logger, max_search_turns=2, runner_fn=_fail_if_called,
+        model=_FakeStage2Model(
+            loop_forever=True,
+            structured_outputs={InvestigationSummary: [InvestigationSummary(findings=None, reason="No leads.")]},
+        ),
+        logger=logger, max_search_turns=2, runner_fn=_fail_if_called,
     )
     assert result.status == RunStatus.ESCALATED
     assert result.proceed_to_stage3 is False

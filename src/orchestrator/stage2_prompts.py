@@ -134,6 +134,13 @@ def _format_retry_history(
     return "\n\n".join(blocks)
 
 
+# Without this, models guess a folder such as /workspace and spend the search budget on it.
+REPO_PATH_NOTE = (
+    "File tool paths start at the repository root, which is `/`. For example, `src/App.tsx` in "
+    "the docs is `/src/App.tsx`. Do not add any other folder in front."
+)
+
+
 def build_investigate_user_message(
     intent: BugIntent,
     feature_map: str = "",
@@ -142,7 +149,10 @@ def build_investigate_user_message(
     max_turns: int | None = None,
 ) -> HumanMessage:
     """Build the initial HumanMessage for the read-only investigation agent."""
-    parts = [f"BugIntent:\n{intent.model_dump_json(indent=2)}"]
+    parts = [
+        f"BugIntent:\n{intent.model_dump_json(indent=2)}",
+        REPO_PATH_NOTE,
+    ]
     if feature_map.strip():
         fm_header = f"feature_map.md ({feature_map_path}):" if feature_map_path else "feature_map.md:"
         parts.append(f"{fm_header}\n{feature_map}")

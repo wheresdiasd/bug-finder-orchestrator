@@ -129,6 +129,22 @@ def _summarize(llm: Any, messages: list[Any]) -> InvestigationSummary:
     return summary
 
 
+def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:
+    """Run the search; return its messages and whether it was cut off by the step limit."""
+    found = messages
+    try:
+        for step in agent.stream(
+            {"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values"
+        ):
+            found = step["messages"]
+    except GraphRecursionError:
+        # A tool call that never got its answer is rejected by model providers.
+        while found and getattr(found[-1], "tool_calls", None):
+            found = found[:-1]
+        return found, True
+    return found, False
+
+
 def _retry_for_ui_selectors(
     agent: Any,
     llm: Any,
@@ -201,15 +217,21 @@ def run_investigate(
         agent = create_repo_agent(root, llm, system_prompt=static_system_prompt, read_only=True)
         user_msg = build_investigate_user_message(intent, "", max_turns=max_turns)
         try:
-            agent_out = agent.invoke({"messages": [user_msg]}, config={"recursion_limit": recursion_limit})
-            summary = _summarize(llm, agent_out["messages"])
-            if (
+            messages, cut_off = _search(agent, [user_msg], recursion_limit)
+            if cut_off and not any(getattr(m, "type", None) == "tool" for m in messages):
+                raise GraphRecursionError("The search ended before reading anything.")
+            # A search that runs out of steps still knows which files it read, so use that.
+            summary = _summarize(llm, messages)
+            if cut_off:
+                note = f"Repo search hit recursion limit ({recursion_limit}); this uses what it had found."
+                summary = summary.model_copy(update={"reason": f"{summary.reason.strip()} {note}".strip()})
+            elif (
                 summary.findings is not None
                 and summary.findings.is_ui_bug
                 and not _has_verified_selectors(summary)
             ):
                 summary = _retry_for_ui_selectors(
-                    agent, llm, agent_out["messages"], summary, recursion_limit
+                    agent, llm, messages, summary, recursion_limit
                 )
         except GraphRecursionError:
             summary = InvestigationSummary(
