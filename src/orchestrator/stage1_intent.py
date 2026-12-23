@@ -6,7 +6,7 @@ from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.inputs import build_stage1_messages
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import (
     BugIntent, EventType, RunStatus, Stage1Result, StageName,
@@ -48,7 +48,7 @@ def run_stage1(
     try:
         messages = build_stage1_messages(prompt.body, report)
         llm = model or get_model(StageName.EXTRACT_INTENT, has_image=has_image)
-        intent = llm.with_structured_output(BugIntent).invoke(messages)
+        intent = structured_output(llm, BugIntent).invoke(messages)
         if intent is None:
             raise RuntimeError("Stage 1 model returned no structured BugIntent.")
     except Exception as exc:

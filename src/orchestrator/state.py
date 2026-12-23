@@ -13,6 +13,7 @@ class SharedState(TypedDict):
     report: BugReportInput
     intent: BugIntent | None
     diagnosis: dict[str, Any] | None
+    repro_history: list[dict[str, Any]]
     fix_plan: dict[str, Any] | None
     scratchpad: dict[str, Any]
     status: RunStatus
@@ -28,6 +29,7 @@ def create_initial_state(
         report=report,
         intent=None,
         diagnosis=None,
+        repro_history=[],
         fix_plan=None,
         scratchpad={},
         status=RunStatus.INITIALIZED,

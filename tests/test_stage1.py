@@ -12,6 +12,7 @@ from langchain_openai import ChatOpenAI
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model, get_model_by_spec, resolve_model_name
+from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.state import create_initial_state
@@ -75,6 +76,8 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Complete report with image routes to vision tier, encodes base64, and logs."""
+    monkeypatch.delenv("VISION_MODEL", raising=False)
+    monkeypatch.delenv("TRIAGE_MODEL", raising=False)
     monkeypatch.setenv("OPENAI_VISION_MODEL", "gpt-4o-vision-test")
     monkeypatch.setenv("OPENAI_TRIAGE_MODEL", "gpt-4o-mini-test")
     log_path = tmp_path / "pipeline.jsonl"
@@ -162,7 +165,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     ]
     assert records[0]["payload"]["has_image"] is False
     assert records[0]["payload"]["prompt_id"] == "extract_bug_intent"
-    assert records[0]["payload"]["prompt_version"] == "v1"
+    assert records[0]["payload"]["prompt_version"] == load_manifest()["extract_bug_intent"]
     assert len(records[0]["payload"]["prompt_hash"]) == 8
     assert records[1]["payload"]["status"] == "exploratory_fallback"
     assert records[2]["payload"]["has_image"] is True
@@ -262,6 +265,13 @@ def test_get_model_tiers_defaults_and_env_overrides(
     bare_openai = get_model_by_spec("gpt-4o-mini")
     assert isinstance(bare_openai, ChatOpenAI)
     assert bare_openai.model_name == "gpt-4o-mini"
+
+    # Per-stage override (e.g. INVESTIGATE_MODEL) takes precedence over TRIAGE_MODEL
+    monkeypatch.setenv("TRIAGE_MODEL", "openrouter:prime-intellect/intellect-4:free")
+    monkeypatch.setenv("INVESTIGATE_MODEL", "google_genai:gemini-3.5-flash-lite")
+    assert resolve_model_name(StageName.EXTRACT_INTENT) == "openrouter:prime-intellect/intellect-4:free"
+    assert resolve_model_name(StageName.INVESTIGATE) == "google_genai:gemini-3.5-flash-lite"
+    monkeypatch.delenv("INVESTIGATE_MODEL", raising=False)
 
     with pytest.raises(ValueError, match="Unknown stage"):
         get_model("unknown_stage")

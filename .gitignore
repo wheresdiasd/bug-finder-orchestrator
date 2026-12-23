@@ -1,5 +1,6 @@
-# Local agent rules
+# Local agent rules & tool directories
 GEMINI.md
+.claude/
 
 # Python and uv
 .venv/
@@ -11,6 +12,7 @@ __pycache__/
 .env
 
 # Playwright and runtime outputs
+.artifacts/
 artifacts/
 playwright-report/
 test-results/

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,120 @@ EXIT_PASSED = 0
 EXIT_ASSERTION_FAILED = 1
 EXIT_SCRIPT_ERROR = 2
 EXIT_ENV_ERROR = 3
+EXIT_BOUNDARY_BLOCKED = 4
 
 DEFAULT_ACTION_TIMEOUT_MS = 10_000
 DEFAULT_NAVIGATION_TIMEOUT_MS = 15_000
+
+MAX_FAILED_REQUESTS = 25
+MAX_NETWORK_RESPONSES = 25
+MAX_RESPONSE_BODY_SNIPPET = 500
+MAX_ARIA_SNAPSHOT_CHARS = 6000
+MAX_INTERACTIVE_CONTROLS = 40
+MAX_STATUS_ALERTS = 20
+
+TEXT_CONTENT_TYPE_MARKERS = (
+    "text/",
+    "json",
+    "xml",
+    "javascript",
+    "x-www-form-urlencoded",
+    "problem+",
+)
+BINARY_CONTENT_TYPE_PREFIXES = ("image/", "audio/", "video/", "font/")
+BINARY_CONTENT_TYPE_SUBSTRINGS = ("octet-stream", "application/pdf", "application/zip")
+
+_IS_VISIBLE_JS = """  const isVisible = (el) => {
+    if (el.closest('dialog:not([open]), [hidden], [aria-hidden="true"]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };"""
+
+INTERACTIVE_CONTROLS_JS = """(maxItems) => {
+  const selector = 'button, input, textarea, select, a, [role="button"], [role="dialog"]';
+  const collapse = (val, limit) => (val || "").replace(/\\s+/g, " ").trim().slice(0, limit);
+  const textById = (id) => {
+    const ref = id ? document.getElementById(id) : null;
+    return ref ? collapse(ref.innerText || ref.textContent, 240) : "";
+  };
+  const labelText = (el) => {
+    const ariaLabel = el.getAttribute("aria-label");
+    if (ariaLabel) return collapse(ariaLabel, 160);
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const joined = labelledBy.split(/\\s+/).map(textById).filter(Boolean).join(" ");
+      if (joined) return collapse(joined, 160);
+    }
+    if (el.id) {
+      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (lbl) return collapse(lbl.innerText || lbl.textContent, 160);
+    }
+    const parentLabel = el.closest("label");
+    if (parentLabel) return collapse(parentLabel.innerText || parentLabel.textContent, 160);
+    if (el.getAttribute("placeholder")) return collapse(el.getAttribute("placeholder"), 160);
+    if (el.getAttribute("title")) return collapse(el.getAttribute("title"), 160);
+    const txt = collapse(el.innerText || el.textContent, 160);
+    if (txt) return txt;
+    if (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.type || "").toLowerCase())) {
+      return collapse(el.value, 160);
+    }
+    return "";
+  };
+""" + _IS_VISIBLE_JS + """
+  const out = [];
+  for (const el of document.querySelectorAll(selector)) {
+    if (out.length >= maxItems) break;
+    const describedBy = el.getAttribute("aria-describedby");
+    let describedText = null;
+    if (describedBy) {
+      const joined = describedBy.split(/\\s+/).map(textById).filter(Boolean).join(" ");
+      describedText = joined ? collapse(joined, 240) : null;
+    }
+    let disabled = Boolean(el.disabled || el.hasAttribute("disabled"));
+    try {
+      if (!disabled && el.matches(":disabled")) disabled = true;
+    } catch (_err) {
+      // ignore unsupported pseudo-class errors
+    }
+    out.push({
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute("role") || null,
+      name: labelText(el) || null,
+      disabled,
+      aria_disabled: el.getAttribute("aria-disabled"),
+      aria_invalid: el.getAttribute("aria-invalid"),
+      aria_describedby_text: describedText,
+      visible: isVisible(el),
+    });
+  }
+  return out;
+}"""
+
+STATUS_AND_ALERTS_JS = """(maxItems) => {
+  const selector = '[role="alert"], [role="status"], [aria-live]';
+  const collapse = (val, limit) => (val || "").replace(/\\s+/g, " ").trim().slice(0, limit);
+""" + _IS_VISIBLE_JS + """
+  const visibleItems = [];
+  const hiddenItems = [];
+  for (const el of document.querySelectorAll(selector)) {
+    const visible = isVisible(el);
+    const entry = {
+      role: el.getAttribute("role") || null,
+      aria_live: el.getAttribute("aria-live") || null,
+      text: collapse(el.innerText || el.textContent, 300),
+      visible,
+    };
+    if (visible) {
+      visibleItems.push(entry);
+      if (visibleItems.length >= maxItems) break;
+    } else if (hiddenItems.length < maxItems) {
+      hiddenItems.push(entry);
+    }
+  }
+  return visibleItems.concat(hiddenItems).slice(0, maxItems);
+}"""
 
 ENV_ERROR_MARKERS = (
     "err_connection_refused",
@@ -26,6 +138,13 @@ ENV_ERROR_MARKERS = (
     "err_connection_reset",
     "err_address_unreachable",
     "err_internet_disconnected",
+)
+
+SCRIPT_ASSERTION_ERROR_MARKERS = (
+    "strict mode violation",
+    "unknown engine",
+    "malformed selector",
+    "unexpected token",
 )
 
 
@@ -50,10 +169,229 @@ def _load_repro_fn(script_path: Path) -> Any:
 
 def _classify_exception(exc: Exception) -> int:
     if isinstance(exc, AssertionError):
+        msg = str(exc).lower()
+        if any(m in msg for m in SCRIPT_ASSERTION_ERROR_MARKERS):
+            return EXIT_SCRIPT_ERROR
         return EXIT_ASSERTION_FAILED
     if isinstance(exc, PlaywrightError) and any(m in str(exc).lower() for m in ENV_ERROR_MARKERS):
         return EXIT_ENV_ERROR
     return EXIT_SCRIPT_ERROR
+
+
+def _extract_failing_frame(exc: BaseException, script_path: Path) -> tuple[int | None, str | None]:
+    """Return (failing_line, failing_statement) for the deepest frame inside script_path."""
+    tb = exc.__traceback__
+    if tb is None:
+        return None, None
+    try:
+        target = script_path.resolve()
+    except OSError:
+        target = script_path
+
+    matched_frame: traceback.FrameSummary | None = None
+    for frame in traceback.extract_tb(tb):
+        try:
+            frame_path = Path(frame.filename).resolve()
+        except OSError:
+            frame_path = Path(frame.filename)
+        if frame_path == target or frame.filename == str(script_path):
+            matched_frame = frame
+
+    if matched_frame is None:
+        return None, None
+
+    lineno = matched_frame.lineno
+    statement = matched_frame.line.strip() if matched_frame.line else None
+    if not statement and lineno is not None:
+        try:
+            lines = script_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if 1 <= lineno <= len(lines):
+                statement = lines[lineno - 1].strip() or None
+        except OSError:
+            statement = None
+    return lineno, statement or None
+
+
+def _is_text_response(content_type: str, resource_type: str | None) -> bool:
+    ct = (content_type or "").lower()
+    if any(prefix in ct for prefix in BINARY_CONTENT_TYPE_PREFIXES):
+        return False
+    if any(marker in ct for marker in BINARY_CONTENT_TYPE_SUBSTRINGS):
+        return False
+    if any(marker in ct for marker in TEXT_CONTENT_TYPE_MARKERS):
+        return True
+    return not ct and resource_type in ("xhr", "fetch")
+
+
+def _extract_header(headers: Any, name: str) -> str:
+    if not isinstance(headers, dict):
+        return ""
+    target = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == target:
+            return str(value)
+    return ""
+
+
+def _record_failed_request(request: Any, failed_requests: list[dict[str, Any]]) -> None:
+    if len(failed_requests) >= MAX_FAILED_REQUESTS:
+        return
+    try:
+        failure = getattr(request, "failure", None)
+    except Exception:
+        failure = None
+    if isinstance(failure, dict):
+        failure_val: Any = failure.get("errorText") or str(failure)
+    elif failure is not None:
+        failure_val = str(failure)
+    else:
+        failure_val = None
+    failed_requests.append({
+        "url": getattr(request, "url", None),
+        "method": getattr(request, "method", None),
+        "resource_type": getattr(request, "resource_type", None),
+        "failure": failure_val,
+    })
+
+
+def _record_network_response(
+    resp: Any,
+    network_errors: list[dict[str, Any]],
+    network_responses: list[dict[str, Any]],
+) -> None:
+    status = getattr(resp, "status", 0)
+    request = getattr(resp, "request", None)
+    method = getattr(request, "method", None) if request is not None else None
+    resource_type = getattr(request, "resource_type", None) if request is not None else None
+    url = getattr(resp, "url", None)
+    status_text = getattr(resp, "status_text", "")
+
+    if status >= 400:
+        network_errors.append({
+            "url": url,
+            "status": status,
+            "status_text": status_text,
+            "method": method,
+        })
+
+    if len(network_responses) >= MAX_NETWORK_RESPONSES:
+        return
+    if resource_type not in ("xhr", "fetch") and status < 400:
+        return
+
+    try:
+        content_type = _extract_header(getattr(resp, "headers", None), "content-type")
+    except Exception:
+        content_type = ""
+
+    body_snippet: str | None = None
+    if _is_text_response(content_type, resource_type):
+        try:
+            text = resp.text()
+            if isinstance(text, str):
+                body_snippet = text[:MAX_RESPONSE_BODY_SNIPPET]
+        except Exception:
+            body_snippet = None
+
+    network_responses.append({
+        "url": url,
+        "method": method,
+        "status": status,
+        "status_text": status_text,
+        "content_type": content_type,
+        "body_snippet": body_snippet,
+    })
+
+
+def _capture_failure_screenshot(page: Any, artifacts_dir: Path) -> None:
+    try:
+        _touch_heartbeat(artifacts_dir)
+        page.screenshot(
+            path=str(artifacts_dir / "failure.png"),
+            full_page=False,
+            animations="disabled",
+            timeout=5_000,
+        )
+    except Exception as screenshot_exc:
+        sys.stderr.write(f"artifact warning (screenshot): {screenshot_exc}\n")
+
+
+def _capture_page_evidence(
+    page: Any,
+    artifacts_dir: Path,
+    failed_requests: list[dict[str, Any]],
+    network_responses: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Capture structured page state and network diagnostics into page_evidence.json."""
+    page_url: str | None = None
+    try:
+        url_val = page.url
+        page_url = str(url_val) if url_val is not None else None
+    except Exception:
+        page_url = None
+
+    page_title: str | None = None
+    try:
+        title_val = page.title()
+        page_title = str(title_val) if title_val is not None else None
+    except Exception:
+        page_title = None
+
+    aria_snapshot: str | None = None
+    try:
+        snap = page.locator("body").aria_snapshot()
+        if isinstance(snap, str):
+            aria_snapshot = snap[:MAX_ARIA_SNAPSHOT_CHARS]
+    except Exception as snap_exc:
+        sys.stderr.write(f"artifact warning (aria_snapshot): {snap_exc}\n")
+        aria_snapshot = None
+
+    interactive_controls: list[dict[str, Any]] = []
+    try:
+        evaluated = page.evaluate(INTERACTIVE_CONTROLS_JS, MAX_INTERACTIVE_CONTROLS)
+        if isinstance(evaluated, list):
+            interactive_controls = evaluated[:MAX_INTERACTIVE_CONTROLS]
+    except Exception as eval_exc:
+        sys.stderr.write(f"artifact warning (interactive_controls): {eval_exc}\n")
+
+    status_and_alerts: list[dict[str, Any]] = []
+    try:
+        evaluated = page.evaluate(STATUS_AND_ALERTS_JS, MAX_STATUS_ALERTS)
+        if isinstance(evaluated, list):
+            status_and_alerts = evaluated[:MAX_STATUS_ALERTS]
+    except Exception as eval_exc:
+        sys.stderr.write(f"artifact warning (status_and_alerts): {eval_exc}\n")
+
+    evidence: dict[str, Any] = {
+        "page_url": page_url,
+        "page_title": page_title,
+        "aria_snapshot": aria_snapshot,
+        "interactive_controls": interactive_controls,
+        "status_and_alerts": status_and_alerts,
+        "failed_requests": list(failed_requests[:MAX_FAILED_REQUESTS]),
+        "network_responses": list(network_responses[:MAX_NETWORK_RESPONSES]),
+    }
+    try:
+        (artifacts_dir / "page_evidence.json").write_text(
+            json.dumps(evidence, indent=2), encoding="utf-8"
+        )
+    except OSError as write_exc:
+        sys.stderr.write(f"artifact warning (page_evidence): {write_exc}\n")
+    return evidence
+
+
+def _write_result_json(
+    artifacts_dir: Path,
+    exit_code: int,
+    failing_line: int | None = None,
+    failing_statement: str | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "exit_code": exit_code,
+        "failing_line": failing_line,
+        "failing_statement": failing_statement,
+    }
+    (artifacts_dir / "result.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
 def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path) -> int:
@@ -61,16 +399,21 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     console_errors: list[dict[str, Any]] = []
     network_errors: list[dict[str, Any]] = []
+    failed_requests: list[dict[str, Any]] = []
+    network_responses: list[dict[str, Any]] = []
     error_text: str | None = None
+    failing_line: int | None = None
+    failing_statement: str | None = None
     exit_code = EXIT_ENV_ERROR
 
     try:
         repro_fn = _load_repro_fn(script_path)
     except Exception as exc:
+        failing_line, failing_statement = _extract_failing_frame(exc, script_path)
         (artifacts_dir / "console.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "network_errors.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "error.txt").write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8")
-        (artifacts_dir / "result.json").write_text(json.dumps({"exit_code": EXIT_SCRIPT_ERROR}), encoding="utf-8")
+        _write_result_json(artifacts_dir, EXIT_SCRIPT_ERROR, failing_line, failing_statement)
         return EXIT_SCRIPT_ERROR
 
     try:
@@ -93,17 +436,18 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                 if msg.type == "error":
                     console_errors.append({"type": msg.type, "text": msg.text, "location": msg.location})
 
+            def _on_request_failed(req: Any) -> None:
+                _touch_heartbeat(artifacts_dir)
+                _record_failed_request(req, failed_requests)
+
             def _on_response(resp: Response) -> None:
                 _touch_heartbeat(artifacts_dir)
-                if resp.status >= 400:
-                    network_errors.append({
-                        "url": resp.url, "status": resp.status,
-                        "status_text": resp.status_text, "method": resp.request.method,
-                    })
+                _record_network_response(resp, network_errors, network_responses)
 
             page.on("console", _on_console)
             page.on("pageerror", lambda exc: console_errors.append({"type": "pageerror", "text": str(exc)}))
             page.on("request", lambda _r: _touch_heartbeat(artifacts_dir))
+            page.on("requestfailed", _on_request_failed)
             page.on("response", _on_response)
             page.on("framenavigated", lambda _f: _touch_heartbeat(artifacts_dir))
             page.on("load", lambda _p: _touch_heartbeat(artifacts_dir))
@@ -116,17 +460,10 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
             except Exception as exc:
                 exit_code = _classify_exception(exc)
                 error_text = f"{type(exc).__name__}: {exc}"
-                if exit_code in (EXIT_ASSERTION_FAILED, EXIT_SCRIPT_ERROR):
-                    try:
-                        _touch_heartbeat(artifacts_dir)
-                        page.screenshot(
-                            path=str(artifacts_dir / "failure.png"),
-                            full_page=False,
-                            animations="disabled",
-                            timeout=5_000,
-                        )
-                    except Exception as screenshot_exc:
-                        sys.stderr.write(f"artifact warning (screenshot): {screenshot_exc}\n")
+                failing_line, failing_statement = _extract_failing_frame(exc, script_path)
+                if exit_code != EXIT_PASSED:
+                    _capture_failure_screenshot(page, artifacts_dir)
+                    _capture_page_evidence(page, artifacts_dir, failed_requests, network_responses)
             finally:
                 try:
                     _touch_heartbeat(artifacts_dir)
@@ -147,7 +484,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
         (artifacts_dir / "network_errors.json").write_text(json.dumps(network_errors, indent=2), encoding="utf-8")
         if error_text:
             (artifacts_dir / "error.txt").write_text(error_text, encoding="utf-8")
-        (artifacts_dir / "result.json").write_text(json.dumps({"exit_code": exit_code}), encoding="utf-8")
+        _write_result_json(artifacts_dir, exit_code, failing_line, failing_statement)
 
     return exit_code
 

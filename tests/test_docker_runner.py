@@ -54,6 +54,7 @@ def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_pat
         (1, ReproOutcome.ASSERTION_FAILED),
         (2, ReproOutcome.SCRIPT_ERROR),
         (3, ReproOutcome.ENV_ERROR),
+        (4, ReproOutcome.BOUNDARY_BLOCKED),
         (125, ReproOutcome.ENV_ERROR),
         (137, ReproOutcome.ENV_ERROR),
     ],
@@ -61,14 +62,14 @@ def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_pat
 def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
     tmp_path: Path, exit_code: int, expected_outcome: ReproOutcome
 ) -> None:
-    """Exit codes 0/1/2/3 map strictly to ReproOutcome and unexpected codes map to env_error."""
+    """Exit codes 0/1/2/3/4 map strictly to ReproOutcome and unexpected codes map to env_error."""
     attempt_dir = tmp_path / "attempt_1"
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
         artifacts = attempt_dir / "artifacts"
         (artifacts / "console.json").write_text('[{"type": "error", "text": "boom"}]', encoding="utf-8")
         (artifacts / "network_errors.json").write_text('[{"status": 500, "url": "/api"}]', encoding="utf-8")
-        if exit_code in (0, 1, 2, 3):
+        if exit_code in (0, 1, 2, 3, 4):
             (artifacts / "result.json").write_text(f'{{"exit_code": {exit_code}}}', encoding="utf-8")
         if exit_code in (1, 2):
             (artifacts / "failure.png").write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -84,10 +85,52 @@ def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
     assert len(proof.console_errors) == 1
     assert len(proof.network_errors) == 1
     assert proof.trace_path == str(attempt_dir / "artifacts" / "trace.zip")
+    assert proof.failing_line is None
+    assert proof.failing_statement is None
+    assert proof.page_evidence is None
     if exit_code in (1, 2):
         assert proof.failure_screenshot_path == str(attempt_dir / "artifacts" / "failure.png")
     else:
         assert proof.failure_screenshot_path is None
+
+
+def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -> None:
+    """run_in_docker parses failing_line, failing_statement, and page_evidence.json safely."""
+    attempt_dir = tmp_path / "attempt_meta"
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        artifacts = attempt_dir / "artifacts"
+        (artifacts / "result.json").write_text(
+            '{"exit_code": 1, "failing_line": 7, "failing_statement": "expect(btn).to_be_enabled()"}',
+            encoding="utf-8",
+        )
+        (artifacts / "page_evidence.json").write_text(
+            '{"page_url": "http://demo:8000/", "interactive_controls": [{"tag": "button", "disabled": true}], '
+            '"status_and_alerts": [{"role": "alert", "text": "Service unavailable"}]}',
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=1, stdout="", stderr="AssertionError")
+
+    proof = run_in_docker("http://demo:8000/", attempt_dir, "def repro(page, url): pass\n", run_cmd=_fake_run)
+    assert proof.outcome == ReproOutcome.ASSERTION_FAILED
+    assert proof.failing_line == 7
+    assert proof.failing_statement == "expect(btn).to_be_enabled()"
+    assert proof.page_evidence is not None
+    assert proof.page_evidence.page_url == "http://demo:8000/"
+    assert proof.page_evidence.interactive_controls[0]["disabled"] is True
+    assert proof.page_evidence.status_and_alerts[0]["text"] == "Service unavailable"
+
+    corrupt_dir = tmp_path / "attempt_corrupt"
+
+    def _fake_corrupt(cmd: list[str], **kwargs: Any) -> Any:
+        artifacts = corrupt_dir / "artifacts"
+        (artifacts / "result.json").write_text('{"exit_code": 2}', encoding="utf-8")
+        (artifacts / "page_evidence.json").write_text("{not valid json", encoding="utf-8")
+        return SimpleNamespace(returncode=2, stdout="", stderr="Error")
+
+    corrupt_proof = run_in_docker("http://demo:8000/", corrupt_dir, "def repro(page, url): pass\n", run_cmd=_fake_corrupt)
+    assert corrupt_proof.outcome == ReproOutcome.SCRIPT_ERROR
+    assert corrupt_proof.page_evidence is None
 
 
 def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> None:
@@ -122,6 +165,15 @@ def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_pa
 def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path) -> None:
     """container_entry separates assertions (1), script/syntax errors (2), and env errors (3)."""
     assert _classify_exception(AssertionError("expected visible")) == EXIT_ASSERTION_FAILED
+    assert (
+        _classify_exception(
+            AssertionError(
+                "Locator expected to be visible\n"
+                "Error: strict mode violation: get_by_role('button') resolved to 4 elements"
+            )
+        )
+        == EXIT_SCRIPT_ERROR
+    )
     assert _classify_exception(PlaywrightError("net::ERR_CONNECTION_REFUSED")) == EXIT_ENV_ERROR
     assert _classify_exception(PlaywrightError("Locator timeout on #missing")) == EXIT_SCRIPT_ERROR
     assert _classify_exception(ValueError("bad selector")) == EXIT_SCRIPT_ERROR
