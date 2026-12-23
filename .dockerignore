@@ -1,0 +1,8 @@
+# Deny everything, then allow only what the images need. Keys and website copies can never slip in.
+*
+!pyproject.toml
+!uv.lock
+!src
+**/__pycache__
+**/.env
+**/.env.*

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,19 +20,18 @@ from src.orchestrator.stage2_schemas import (
     ReproScript,
     RetryAttemptRecord,
 )
-from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.docker_runner import run_in_docker, save_rejected_script
 from src.sandbox.script_validator import validate_repro_script
 
+_logger = logging.getLogger(__name__)
 _BOUNDARY_BLOCK_NAMES = frozenset({"app_to_third_party", "app_to_environment"})
 
 
 def _rejected_proof(attempt_dir: Path, code: str, reason: str, attempt: int) -> ReproProof:
     artifacts = attempt_dir / "artifacts"
-    artifacts.mkdir(parents=True, exist_ok=True)
     script_path = attempt_dir / "repro.py"
-    script_path.write_text(code, encoding="utf-8")
     error = f"Script validation failed: {reason}"
-    (artifacts / "error.txt").write_text(error, encoding="utf-8")
+    save_rejected_script(attempt_dir, code, error)
     return ReproProof(
         outcome=ReproOutcome.SCRIPT_ERROR,
         exit_code=2,
@@ -140,15 +140,21 @@ def execute_repro_with_retries(
 
         last_reflection = None
         if should_reflect_with_llm(proof, is_static_ast_error=is_ast_error):
-            last_reflection = reflect_repro_failure(
-                intent,
-                investigation,
-                proof,
-                cleaned_code,
-                model=reflect_model or llm,
-                retry_history=history[:-1] or None,
-                prompt_version=reflect_prompt_version,
-            )
+            try:
+                last_reflection = reflect_repro_failure(
+                    intent,
+                    investigation,
+                    proof,
+                    cleaned_code,
+                    model=reflect_model or llm,
+                    retry_history=history[:-1] or None,
+                    prompt_version=reflect_prompt_version,
+                )
+            except Exception as exc:
+                # Reflection only improves the next attempt, so its failure must not end the run.
+                _logger.warning("Reflection failed (%s); retrying without it.", type(exc).__name__)
+
+        if last_reflection is not None:
             history[-1] = history[-1].model_copy(update={"reflection": last_reflection})
             if on_history is not None:
                 on_history(history)

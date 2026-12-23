@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -15,12 +15,23 @@ from langsmith import traceable
 from pydantic import ValidationError
 
 from src.orchestrator.stage2_schemas import PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.launch import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_MAX_TIMEOUT_SECONDS,
+    DEFAULT_SANDBOX_IMAGE,
+    POLL_INTERVAL_SECONDS,
+    _run_with_heartbeat,
+    build_docker_command,
+)
+from src.sandbox.runner_client import RunnerError, request, runner_socket
+from src.sandbox.safe_results import is_result_file, read_result_text
 
-DEFAULT_SANDBOX_IMAGE = "bug-finder-playwright-sandbox:latest"
-DEFAULT_IDLE_TIMEOUT_SECONDS = 30
-DEFAULT_MAX_TIMEOUT_SECONDS = 300
-POLL_INTERVAL_SECONDS = 0.5
 MAX_LOG_ITEMS = 15
+MAX_ERROR_CHARS = 20_000
+MAX_FIELD_CHARS = 2000
+MAX_FIELD_ITEMS = 100
+
+_logger = logging.getLogger(__name__)
 
 EXIT_CODE_TO_OUTCOME: dict[int, ReproOutcome] = {
     0: ReproOutcome.PASSED,
@@ -31,85 +42,43 @@ EXIT_CODE_TO_OUTCOME: dict[int, ReproOutcome] = {
 }
 
 
-def _default_docker_user() -> str:
-    return f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "pwuser"
+def _clean(value: Any) -> Any:
+    """Trim untrusted JSON and drop characters that can't be stored, so it can't crash or flood a run."""
+    if isinstance(value, str):
+        limit = 8000 if len(value) > MAX_FIELD_CHARS and "\n" in value else MAX_FIELD_CHARS
+        return value[:limit].encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, list):
+        return [_clean(item) for item in value[:MAX_FIELD_ITEMS]]
+    if isinstance(value, dict):
+        return {_clean(key): _clean(item) for key, item in list(value.items())[:MAX_FIELD_ITEMS]}
+    return value
 
 
-def build_docker_command(
-    target_url: str,
-    attempt_dir: Path,
-    *,
-    image: str = DEFAULT_SANDBOX_IMAGE,
-    docker_network: str | None = None,
-    user: str | None = None,
-    container_name: str | None = None,
-) -> list[str]:
-    """Build hardened docker run flags with no host secrets and no --network=host."""
-    if docker_network == "host":
-        raise ValueError("Using --network=host on Playwright containers is forbidden.")
-
-    resolved_user = user or _default_docker_user()
-    if resolved_user in ("0", "0:0", "root"):
-        raise ValueError("Running Playwright containers as root is forbidden.")
-
-    cmd = ["docker", "run", "--rm"]
-    if container_name:
-        cmd.extend(["--name", container_name])
-    cmd.extend([
-        "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",
-        "--cap-drop=ALL",
-        "--user", resolved_user,
-        "--memory=2g",
-        "--cpus=1",
-        "-e", "HOME=/tmp",
-        "-e", "XDG_CONFIG_HOME=/tmp",
-        "-e", "XDG_CACHE_HOME=/tmp",
-        "-v", f"{attempt_dir.resolve()}:/work:rw",
-    ])
-    if docker_network:
-        cmd.extend(["--network", docker_network])
-    cmd.extend([image, target_url, "/work/repro.py", "/work/artifacts"])
-    return cmd
-
-
-def _read_json_list(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
+def _load_json(artifacts_dir: Path, name: str) -> Any:
+    text = read_result_text(artifacts_dir, name)
+    if text is None:
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    return data[:MAX_LOG_ITEMS] if isinstance(data, list) else []
+        return _clean(json.loads(text, parse_constant=lambda _: None))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _read_json_list(artifacts_dir: Path, name: str) -> list[dict[str, Any]]:
+    data = _load_json(artifacts_dir, name)
+    return [item for item in data if isinstance(item, dict)][:MAX_LOG_ITEMS] if isinstance(data, list) else []
 
 
 def _read_result_metadata(artifacts_dir: Path) -> tuple[int | None, int | None, str | None]:
     """Read (exit_code, failing_line, failing_statement) from result.json safely."""
-    result_file = artifacts_dir / "result.json"
-    if not result_file.is_file():
-        return None, None, None
-    try:
-        data = json.loads(result_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, None, None
+    data = _load_json(artifacts_dir, "result.json")
     if not isinstance(data, dict):
         return None, None, None
 
-    exit_code: int | None = None
-    if "exit_code" in data and not isinstance(data["exit_code"], bool):
-        try:
-            exit_code = int(data["exit_code"])
-        except (TypeError, ValueError):
-            exit_code = None
-
-    failing_line: int | None = None
-    raw_line = data.get("failing_line")
-    if raw_line is not None and not isinstance(raw_line, bool):
-        try:
-            failing_line = int(raw_line)
-        except (TypeError, ValueError):
-            failing_line = None
-
+    exit_code, failing_line = (
+        value if type(value := data.get(key)) is int and abs(value) < 1_000_000 else None
+        for key in ("exit_code", "failing_line")
+    )
     raw_stmt = data.get("failing_statement")
     failing_statement = raw_stmt.strip() or None if isinstance(raw_stmt, str) else None
     return exit_code, failing_line, failing_statement
@@ -121,13 +90,7 @@ def _read_sentinel_exit_code(artifacts_dir: Path) -> int | None:
 
 def _read_page_evidence(artifacts_dir: Path) -> PageEvidence | None:
     """Validate and return page_evidence.json if present and well-formed, else None."""
-    evidence_file = artifacts_dir / "page_evidence.json"
-    if not evidence_file.is_file():
-        return None
-    try:
-        data = json.loads(evidence_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    data = _load_json(artifacts_dir, "page_evidence.json")
     if not isinstance(data, dict):
         return None
     try:
@@ -137,59 +100,10 @@ def _read_page_evidence(artifacts_dir: Path) -> PageEvidence | None:
 
 
 def _read_error_text(artifacts_dir: Path, fallback: str | None) -> str | None:
-    err_file = artifacts_dir / "error.txt"
-    if err_file.is_file():
-        text = err_file.read_text(encoding="utf-8", errors="replace").strip()
-        if text:
-            return text
+    text = (read_result_text(artifacts_dir, "error.txt", truncate=True) or "").strip()
+    if text:
+        return text[:MAX_ERROR_CHARS]
     return fallback.strip() if fallback and fallback.strip() else None
-
-
-def _kill_timed_out_process(proc: subprocess.Popen[str], container_name: str) -> None:
-    proc.terminate()
-    subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
-    try:
-        proc.communicate(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-
-
-def _run_with_heartbeat(
-    cmd: list[str],
-    artifacts_dir: Path,
-    container_name: str,
-    idle_timeout: float,
-    max_timeout: float,
-    poll_interval: float,
-) -> tuple[int, str, str, str | None]:
-    """Run subprocess while resetting inactivity timer on .heartbeat file updates."""
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    start = time.monotonic()
-    last_activity = start
-    last_hb_mtime = 0.0
-    hb_path = artifacts_dir / ".heartbeat"
-
-    while proc.poll() is None:
-        try:
-            mtime = hb_path.stat().st_mtime
-            if mtime > last_hb_mtime:
-                last_hb_mtime = mtime
-                last_activity = time.monotonic()
-        except OSError:
-            pass
-
-        now = time.monotonic()
-        if now - last_activity > idle_timeout:
-            _kill_timed_out_process(proc, container_name)
-            return 3, "", "", f"Playwright container hung (no browser activity for {idle_timeout}s)."
-        if now - start > max_timeout:
-            _kill_timed_out_process(proc, container_name)
-            return 3, "", "", f"Playwright container exceeded hard safety cap ({max_timeout}s)."
-        time.sleep(poll_interval)
-
-    stdout, stderr = proc.communicate()
-    return int(proc.returncode), stdout or "", stderr or "", None
 
 
 @traceable(name="docker_playwright_sandbox", run_type="tool")
@@ -208,25 +122,33 @@ def run_in_docker(
     """Write repro.py into attempt_dir, execute inside Docker, and return ReproProof."""
     base = Path(attempt_dir).resolve()
     artifacts = base / "artifacts"
-    artifacts.mkdir(parents=True, exist_ok=True)
     script_path = base / "repro.py"
-    script_path.write_text(repro_code, encoding="utf-8")
-
-    resolved_image = image or os.getenv("PLAYWRIGHT_SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE
-    resolved_network = docker_network or os.getenv("PLAYWRIGHT_DOCKER_NETWORK") or None
+    via_runner = run_cmd is None and runner_socket() is not None
     container_name = f"bf-sandbox-{uuid.uuid4().hex[:8]}"
-    cmd = build_docker_command(
-        target_url,
-        base,
-        image=resolved_image,
-        docker_network=resolved_network,
-        container_name=container_name,
-    )
+    cmd: list[str] = []
+    if via_runner:
+        fixed_url = os.getenv("BF_TARGET_URL")
+        if fixed_url != target_url:
+            raise ValueError(f"The runner only tests {fixed_url}, not {target_url}.")
+    else:
+        artifacts.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(repro_code, encoding="utf-8")
+        cmd = build_docker_command(
+            target_url,
+            base,
+            image=image or os.getenv("PLAYWRIGHT_SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE,
+            docker_network=docker_network or os.getenv("PLAYWRIGHT_DOCKER_NETWORK") or None,
+            container_name=container_name,
+        )
 
     failing_line: int | None = None
     failing_statement: str | None = None
     try:
-        if run_cmd is not None:
+        if via_runner:
+            reply = request("run", base, repro_code)
+            exit_code = int(reply["exit_code"])
+            stdout, stderr, timeout_error = reply["stdout"], reply["stderr"], reply["timeout_error"]
+        elif run_cmd is not None:
             proc = run_cmd(cmd, capture_output=True, text=True, timeout=max_timeout_seconds, check=False)
             exit_code = int(proc.returncode)
             stdout, stderr, timeout_error = proc.stdout or "", proc.stderr or "", None
@@ -254,6 +176,10 @@ def run_in_docker(
         exit_code = 3
         outcome = ReproOutcome.ENV_ERROR
         stderr_fallback = f"Playwright container timed out after {max_timeout_seconds}s."
+    except RunnerError as exc:
+        exit_code = 3
+        outcome = ReproOutcome.ENV_ERROR
+        stderr_fallback = str(exc)
     except OSError as exc:
         exit_code = 3
         outcome = ReproOutcome.ENV_ERROR
@@ -267,11 +193,25 @@ def run_in_docker(
         error=_read_error_text(artifacts, stderr_fallback),
         repro_script_path=str(script_path),
         artifacts_dir=str(artifacts),
-        failure_screenshot_path=str(failure_png) if failure_png.is_file() else None,
-        trace_path=str(trace_zip) if trace_zip.is_file() else None,
-        console_errors=_read_json_list(artifacts / "console.json"),
-        network_errors=_read_json_list(artifacts / "network_errors.json"),
+        failure_screenshot_path=str(failure_png) if is_result_file(artifacts, "failure.png") else None,
+        trace_path=str(trace_zip) if is_result_file(artifacts, "trace.zip") else None,
+        console_errors=_read_json_list(artifacts, "console.json"),
+        network_errors=_read_json_list(artifacts, "network_errors.json"),
         page_evidence=_read_page_evidence(artifacts),
         failing_line=failing_line,
         failing_statement=failing_statement,
     )
+
+
+def save_rejected_script(attempt_dir: Path, repro_code: str, error: str) -> None:
+    """Keep a script that failed validation for later review, without running it."""
+    if runner_socket() is not None:
+        try:
+            request("save", attempt_dir, repro_code)
+        except RunnerError as exc:
+            _logger.warning("Could not save the rejected script: %s", exc)
+        return
+    artifacts = attempt_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (attempt_dir / "repro.py").write_text(repro_code, encoding="utf-8")
+    (artifacts / "error.txt").write_text(error, encoding="utf-8")
