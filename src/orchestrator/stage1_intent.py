@@ -5,24 +5,16 @@ from typing import Any
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import Stage1Result
 from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import (
-    BugIntent, EventType, RunStatus, Stage1Result, StageName,
+    BugIntent, EventType, RunStatus, StageName,
 )
 from src.orchestrator.state import SharedState
 
 PROMPT_ID = "extract_bug_intent"
-
-
-def _classify_stage1(intent: BugIntent) -> tuple[RunStatus, bool]:
-    """Choose the Stage 1 status and whether to continue to Stage 2."""
-    if not intent.is_bug_report:
-        return RunStatus.NOT_A_BUG, False
-    has_missing = any(item.strip() for item in intent.missing_info)
-    status = RunStatus.EXPLORATORY_FALLBACK if has_missing else RunStatus.COMPLETE
-    return status, True
 
 
 @traceable(name="stage1_extract_intent", run_type="chain")
@@ -62,10 +54,9 @@ def run_stage1(
             )
         raise
 
-    status, proceed = _classify_stage1(intent)
-    result = Stage1Result(status=status, proceed_to_stage2=proceed, intent=intent)
+    result = Stage1Result(intent=intent)
     state["intent"] = intent
-    state["status"] = status
+    state["status"] = result.status
 
     if logger is not None:
         logger.log(state["run_id"], StageName.EXTRACT_INTENT, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))

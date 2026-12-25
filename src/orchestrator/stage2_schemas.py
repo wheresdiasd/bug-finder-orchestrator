@@ -5,8 +5,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from src.orchestrator.schemas import RunStatus
-
 
 class TriageTag(str, Enum):
     """Defect categories assigned after browser reproduction evidence is collected."""
@@ -151,14 +149,6 @@ class InvestigationSummary(BaseModel):
     )
 
 
-class InvestigateResult(BaseModel):
-    """Outcome of the investigation node and Gate 2A findings check."""
-
-    status: Literal[RunStatus.COMPLETE, RunStatus.ESCALATED]
-    proceed_to_reproduce: bool
-    summary: InvestigationSummary
-
-
 class ReproScript(BaseModel):
     """LLM-generated Playwright repro.py module executed inside Docker."""
 
@@ -186,19 +176,10 @@ class ReproProof(BaseModel):
 
 
 class DiagnosticReport(BaseModel):
-    """Evidence-backed classification produced by Step C of Stage 2."""
+    """The model's classification. Facts that our own code knows do not belong here."""
 
     reproduced: bool = Field(description="True only when proof.outcome is 'assertion_failed'.")
     triage_tag: TriageTag
     confidence: float = Field(ge=0.0, le=1.0)
     guilty_files: list[str] = Field(default_factory=list)
     evidence_summary: str = Field(description="Concise summary of code and browser proof.")
-    repro_script_path: str | None = None
-
-
-class Stage2Result(BaseModel):
-    """Outcome of Stage 2 reproduction, classification, and Gate 2 routing."""
-
-    status: Literal[RunStatus.COMPLETE, RunStatus.ESCALATED]
-    proceed_to_stage3: bool
-    diagnosis: DiagnosticReport

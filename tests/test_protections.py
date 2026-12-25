@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -10,9 +11,13 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
+from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import GateClosedError, Stage2Result
+from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.schemas import BugIntent, BugReportInput
 from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
@@ -23,6 +28,9 @@ from src.orchestrator.stage2_schemas import (
     TriageTag,
 )
 from src.orchestrator.state import SharedState, create_initial_state
+from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.launch import build_docker_command
+from src.sandbox.script_validator import InvalidScriptError, ValidatedScript
 
 ROOT = Path(__file__).parent.parent
 SERVICES: dict[str, Any] = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["services"]
@@ -123,3 +131,57 @@ def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(RuntimeError, match="stop here"):
         investigate.run_investigate(_state(), tmp_path, model=object())
     assert seen["read_only"] is True
+
+
+def test_only_the_sandbox_says_which_script_ran() -> None:
+    """The fixer will rerun this script as proof, so the model must not be able to choose it."""
+    assert "repro_script_path" not in DiagnosticReport.model_fields
+    diagnosis = DiagnosticReport(
+        reproduced=True, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="e"
+    )
+    proof = ReproProof(
+        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="real.py", artifacts_dir="a"
+    )
+    assert Stage2Result(diagnosis=diagnosis, proof=proof).repro_script_path == "real.py"
+    assert Stage2Result(diagnosis=diagnosis).proceed_to_stage3 is False, "no proof, no fix"
+
+
+@pytest.mark.parametrize("decision", [{"proceed_to_stage3": True}, {"status": "complete"}])
+def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:
+    diagnosis = DiagnosticReport(
+        reproduced=False, triage_tag=TriageTag.OTHER, confidence=0.0, evidence_summary="e"
+    )
+    with pytest.raises(ValidationError):
+        Stage2Result(diagnosis=diagnosis, **decision)
+
+
+def test_reproduction_cannot_start_after_a_stop(tmp_path: Path) -> None:
+    state = _state()
+    state["scratchpad"]["investigation"] = InvestigationSummary(findings=None, reason="nothing").model_dump(mode="json")
+    with pytest.raises(GateClosedError):
+        run_reproduce(state, "http://demo/", tmp_path, model=object())
+
+
+def test_sandbox_accepts_only_validated_scripts(tmp_path: Path) -> None:
+    def _never(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Docker was called")
+
+    with pytest.raises(TypeError, match="ValidatedScript"):
+        run_in_docker("http://demo/", tmp_path, "def repro(page, url): pass", run_cmd=_never)  # type: ignore[arg-type]
+    with pytest.raises(InvalidScriptError, match="os"):
+        ValidatedScript("import os\ndef repro(page, url): pass")
+
+
+def test_sandbox_has_no_network_unless_one_is_chosen(tmp_path: Path) -> None:
+    cmd = build_docker_command("http://demo/", tmp_path)
+    assert cmd[cmd.index("--network") + 1] == "none"
+
+
+def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOME_API_KEY", "unusual/key+format")
+    log = tmp_path / "events.jsonl"
+    text = "used unusual/key+format and sk-" + "a1b2" * 6
+    EventLogger(log).log("run", "stage", "event", {"error": text, "nested": [{"x": text}]})
+    line = log.read_text(encoding="utf-8")
+    assert "unusual/key" not in line and "sk-a1b2" not in line
+    assert json.loads(line)["payload"]["error"] == "used [hidden] and [hidden]"
