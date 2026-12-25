@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
-from src.orchestrator.stage2_schemas import ReproOutcome
 from src.sandbox.container_entry import (
     EXIT_ASSERTION_FAILED,
     EXIT_ENV_ERROR,
@@ -21,6 +20,7 @@ from src.sandbox.container_entry import (
     run_container_repro,
 )
 from src.sandbox.docker_runner import _run_with_heartbeat, build_docker_command, run_in_docker
+from src.sandbox.results import ReproOutcome
 from src.sandbox.script_validator import ValidatedScript
 from src.sandbox.script_validator import validate_repro_script
 

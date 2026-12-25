@@ -24,16 +24,14 @@ from src.orchestrator.stage2_prompts import (
 from src.orchestrator.stage2_schemas import (
     AttemptReflection,
     BoundaryCrossing,
-    BoundaryType,
     InvestigationFindings,
     InvestigationSummary,
-    PageEvidence,
-    ReproOutcome,
-    ReproProof,
     ReproScript,
     RetryAttemptRecord,
 )
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import BoundaryType, PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.script_validator import InvalidScriptError
 
 VALID_SCRIPT = (
     "from playwright.sync_api import expect\n"
@@ -523,3 +521,17 @@ def test_failed_reflection_does_not_end_the_run(tmp_path: Path) -> None:
     )
     assert proof.outcome == ReproOutcome.ASSERTION_FAILED
     assert proof.attempt == 2
+
+
+def test_an_error_while_running_is_not_treated_as_a_rejected_script(tmp_path: Path) -> None:
+    """Only the check before the run may reject a script. The same error from the runner is a real fault."""
+    _, intent, investigation = _make_state()
+
+    def _broken_runner(*args: Any, **kwargs: Any) -> ReproProof:
+        raise InvalidScriptError("raised while running")
+
+    model = _FakeLoopModel(structured_outputs={ReproScript: [ReproScript(summary="Check form", code=VALID_SCRIPT)]})
+    with pytest.raises(InvalidScriptError, match="raised while running"):
+        execute_repro_with_retries(
+            intent, investigation, "http://app.test", tmp_path, model, max_retries=0, runner_fn=_broken_runner
+        )

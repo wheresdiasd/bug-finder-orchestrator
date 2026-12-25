@@ -12,15 +12,9 @@ from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
-from src.orchestrator.stage2_schemas import (
-    BoundaryType,
-    DiagnosticReport,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-    TriageTag,
-)
+from src.orchestrator.stage2_schemas import DiagnosticReport, InvestigationSummary, TriageTag
 from src.orchestrator.state import SharedState
+from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof
 
 PROMPT_ID = "classify_bug_diagnosis"
 
@@ -46,6 +40,8 @@ def run_classify(
 
     investigation = InvestigationSummary.model_validate(raw_inv)
     proof = ReproProof.model_validate(raw_proof)
+    history = state["scratchpad"].get("repro_history") or []
+    script_code = history[-1]["script_code"] if history else ""
     run_id = state["run_id"]
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     prompt_meta = stamp_prompt_metadata(prompt)
@@ -54,7 +50,7 @@ def run_classify(
     try:
         llm = model or get_model(StageName.CLASSIFY)
         diagnosis = structured_output(llm, DiagnosticReport).invoke(
-            build_classify_diagnosis_messages(prompt.body, intent, investigation, proof)
+            build_classify_diagnosis_messages(prompt.body, intent, investigation, proof, script_code)
         )
         if diagnosis is None:
             raise RuntimeError("Classify stage returned no structured DiagnosticReport.")

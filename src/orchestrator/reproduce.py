@@ -18,9 +18,10 @@ from src.orchestrator.models import (
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repro_exec import execute_repro_with_retries
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof, RetryAttemptRecord
+from src.orchestrator.stage2_schemas import InvestigationSummary, RetryAttemptRecord
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.results import ReproProof
 
 PROMPT_ID = "generate_repro_script"
 

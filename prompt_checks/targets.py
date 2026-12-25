@@ -13,8 +13,9 @@ from src.orchestrator.repro_exec import _strip_code_fences
 from src.orchestrator.schemas import BugIntent, BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_prompts import build_repro_script_messages
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof, ReproScript
+from src.orchestrator.stage2_schemas import InvestigationSummary, ReproScript
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import ReproProof
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -46,6 +47,7 @@ def run_check_target(
         state["scratchpad"]["repro_proof"] = ReproProof.model_validate(
             inputs["proof"]
         ).model_dump(mode="json")
+        state["scratchpad"]["repro_history"] = [{"script_code": inputs.get("script", "")}]
         result = run_classify(state, model=model, prompt_version=prompt_version)
         return result.model_dump(mode="json")
 

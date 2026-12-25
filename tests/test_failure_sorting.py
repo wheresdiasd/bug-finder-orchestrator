@@ -18,16 +18,13 @@ from src.orchestrator.failure_sorting import (
 )
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
 from src.orchestrator.stage2_schemas import (
-    BoundaryType,
     DiagnosticReport,
     InvestigationFindings,
     InvestigationSummary,
-    PageEvidence,
-    ReproOutcome,
-    ReproProof,
     TriageTag,
 )
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import BoundaryType, PageEvidence, ReproOutcome, ReproProof
 
 
 class _FakeClassifyModel(BaseChatModel):
@@ -438,6 +435,7 @@ def test_gate_2b_clamps_boundary_blocked_outcomes(
 
     model = _FakeClassifyModel(
         diagnosis=DiagnosticReport(
+            proof_match="same_failure",
             reproduced=True,
             triage_tag=initial_tag,
             confidence=0.95,

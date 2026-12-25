@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 
-from src.orchestrator.stage2_schemas import ReproOutcome
 from src.sandbox import docker_runner, runner_client, runner_service, safe_results
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import _run_with_heartbeat
+from src.sandbox.results import ReproOutcome
 from src.sandbox.script_validator import ValidatedScript
 
 

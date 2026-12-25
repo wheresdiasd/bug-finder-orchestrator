@@ -51,6 +51,10 @@ def validate_repro_script(code: str) -> str | None:
             root = (node.module or "").split(".", 1)[0]
             if root not in ALLOWED_IMPORT_ROOTS:
                 issues.append(f"Disallowed import from '{node.module}'.")
+        elif isinstance(node, (ast.Assert, ast.Raise)):
+            issues.append("Use expect(...) only; assert and raise are not allowed.")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node not in repro_fns:
+            issues.append("Put every step inside repro(); other functions and classes are not allowed.")
         elif isinstance(node, ast.While):
             issues.append("while loops are not allowed; use Playwright expect(...) auto-waiting.")
         elif isinstance(node, ast.Call):

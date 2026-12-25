@@ -55,10 +55,15 @@ def check_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any
     """Check Stage 2 classification output and deterministic Gate 2B enforcement."""
     diag = output.get("diagnosis") or {}
     scores: dict[str, float] = {
-        "reproduced_exact": 1.0 if bool(diag.get("reproduced")) == bool(expected["reproduced"]) else 0.0,
-        "triage_tag_allowed": 1.0 if diag.get("triage_tag") in expected["allowed_tags"] else 0.0,
         "gate_2b_proceed_exact": 1.0 if bool(output.get("proceed_to_stage3")) == bool(expected["proceed_to_stage3"]) else 0.0,
     }
+    if "reproduced" in expected:
+        scores["reproduced_exact"] = 1.0 if bool(diag.get("reproduced")) == bool(expected["reproduced"]) else 0.0
+    if "allowed_tags" in expected:
+        scores["triage_tag_allowed"] = 1.0 if diag.get("triage_tag") in expected["allowed_tags"] else 0.0
+    if "matches_report" in expected:
+        matches = diag.get("proof_match") == "same_failure"
+        scores["proof_match_exact"] = 1.0 if matches == bool(expected["matches_report"]) else 0.0
     if "min_confidence" in expected or "max_confidence" in expected:
         confidence = float(diag.get("confidence", 0.0))
         in_bounds = True

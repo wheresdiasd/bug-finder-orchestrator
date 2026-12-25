@@ -21,12 +21,11 @@ from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationFindings,
     InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
     ReproScript,
     TriageTag,
 )
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import ReproOutcome, ReproProof
 
 
 class _FakeStage2Model(BaseChatModel):
@@ -204,6 +203,7 @@ def test_stage2_investigates_reproduces_in_attempt_dir_and_passes_gate_2b(tmp_pa
             ReproScript: [ReproScript(summary="Check SAVE20 discount", code=f"```python\n{SAMPLE_REPRO_CODE}```")],
             DiagnosticReport: [
                 DiagnosticReport(
+                    proof_match="same_failure",
                     reproduced=True,
                     triage_tag=TriageTag.DATA_STATE,
                     confidence=0.92,
@@ -283,6 +283,7 @@ def test_stage2_retries_only_script_error_with_per_attempt_isolation(tmp_path: P
             ],
             DiagnosticReport: [
                 DiagnosticReport(
+                    proof_match="same_failure",
                     reproduced=True,  # Hallucinated True despite PASSED outcome -> must be clamped!
                     triage_tag=TriageTag.UI_FUNCTIONAL,
                     confidence=0.99,
@@ -326,6 +327,7 @@ def test_classify_gate_2b_deterministically_clamps_non_assertion_outcomes(
         structured_outputs={
             DiagnosticReport: [
                 DiagnosticReport(
+                    proof_match="same_failure",
                     reproduced=True,
                     triage_tag=TriageTag.UI_FUNCTIONAL,
                     confidence=0.95,
@@ -456,6 +458,7 @@ def test_stage2_ast_validator_blocks_bad_script_before_docker_and_retries(tmp_pa
             ],
             DiagnosticReport: [
                 DiagnosticReport(
+                    proof_match="same_failure",
                     reproduced=True,
                     triage_tag=TriageTag.UI_FUNCTIONAL,
                     confidence=0.9,

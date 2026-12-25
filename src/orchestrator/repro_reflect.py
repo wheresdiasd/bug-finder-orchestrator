@@ -8,13 +8,8 @@ from src.orchestrator.models import structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_prompts import build_reflect_failure_messages
-from src.orchestrator.stage2_schemas import (
-    AttemptReflection,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-    RetryAttemptRecord,
-)
+from src.orchestrator.stage2_schemas import AttemptReflection, InvestigationSummary, RetryAttemptRecord
+from src.sandbox.results import ReproOutcome, ReproProof
 
 PROMPT_ID = "reflect_repro_failure"
 

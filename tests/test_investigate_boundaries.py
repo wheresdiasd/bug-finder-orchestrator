@@ -14,13 +14,9 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.investigate import _compact_messages_for_summary, run_investigate
 from src.orchestrator.stage2_prompts import build_investigate_user_message
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
-from src.orchestrator.stage2_schemas import (
-    BoundaryCrossing,
-    BoundaryType,
-    InvestigationFindings,
-    InvestigationSummary,
-)
+from src.orchestrator.stage2_schemas import BoundaryCrossing, InvestigationFindings, InvestigationSummary
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import BoundaryType
 
 
 class _FakeInvestigateModel(BaseChatModel):

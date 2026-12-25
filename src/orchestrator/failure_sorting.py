@@ -5,13 +5,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from src.orchestrator.stage2_schemas import (
-    AttemptReflection,
-    BoundaryType,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-)
+from src.orchestrator.stage2_schemas import AttemptReflection, InvestigationSummary
+from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof
 from src.sandbox.script_validator import is_precondition_assertion
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

@@ -12,9 +12,10 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.reproduce import run_reproduce
-from src.orchestrator.stage2_schemas import DiagnosticReport, ReproProof, TriageTag
+from src.orchestrator.stage2_schemas import DiagnosticReport, ProofMatch, TriageTag
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
+from src.sandbox.results import ReproProof
 
 
 @traceable(name="stage2_repro_classify", run_type="chain")
@@ -38,6 +39,7 @@ def run_stage2(
     )
     if not inv_result.proceed_to_reproduce:
         diagnosis = DiagnosticReport(
+            proof_match=ProofMatch.UNCLEAR,
             reproduced=False,
             triage_tag=TriageTag.UNREPRODUCIBLE,
             confidence=0.0,

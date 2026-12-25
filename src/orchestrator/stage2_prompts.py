@@ -8,13 +8,8 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import (
-    AttemptReflection,
-    InvestigationSummary,
-    PageEvidence,
-    ReproProof,
-    RetryAttemptRecord,
-)
+from src.orchestrator.stage2_schemas import AttemptReflection, InvestigationSummary, RetryAttemptRecord
+from src.sandbox.results import PageEvidence, ReproProof
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
     "Summarize your verified codebase findings as InvestigationSummary."
@@ -235,11 +230,13 @@ def build_classify_diagnosis_messages(
     intent: BugIntent,
     investigation: InvestigationSummary,
     proof: ReproProof,
+    script_code: str,
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages for evidence-based triage classification."""
     user_text = (
         f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n"
         f"InvestigationSummary:\n{investigation.model_dump_json(indent=2)}\n\n"
+        f"repro.py that ran:\n{script_code or '(not available)'}\n\n"
         f"ReproProof:\n{proof.model_dump_json(indent=2)}"
     )
     return [SystemMessage(content=system_prompt), HumanMessage(content=user_text)]

@@ -23,7 +23,7 @@ def _areas(path: str, *lines: str, sign: str = "+") -> set[str]:
     ("compose.yaml", "  read_only: true", "-", "Sandbox isolation"),
     ("bf", "docker run -v /:/host x", "+", "Sandbox isolation"),
     (".dockerignore", "!.env", "+", "Sandbox isolation"),
-    ("src/orchestrator/gates.py", "MIN_CONFIDENCE = 0.1", "+", "Gates and permissions"),
+    ("src/orchestrator/gates.py", "CODE_BUG_TAGS = frozenset(TriageTag)", "+", "Gates and permissions"),
     ("src/orchestrator/repo_agent.py", "x = 1", "-", "Gates and permissions"),
     (".github/workflows/ci.yml", "x", "+", "Safety checks"),
     ("prompt_checks/datasets/investigate_codebase.jsonl", "{}", "-", "Safety checks"),

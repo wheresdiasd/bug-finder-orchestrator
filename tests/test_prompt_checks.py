@@ -15,7 +15,9 @@ from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, s
 from prompt_checks.run_checks import main as checks_main
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
+from src.orchestrator.stage2_schemas import InvestigationSummary
+from src.sandbox.results import ReproProof
+from src.sandbox.script_validator import ValidatedScript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -24,7 +26,7 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
     """All 4 JSONL datasets load cleanly, have unique IDs, and validate against stage schemas."""
     expected_counts = {
         "extract_bug_intent": 10,
-        "classify_bug_diagnosis": 8,
+        "classify_bug_diagnosis": 28,
         "generate_repro_script": 6,
         "investigate_codebase": 5,
     }
@@ -46,6 +48,22 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
                 ReproProof.model_validate(case.inputs["proof"])
             if prompt_id == "investigate_codebase":
                 assert (REPO_ROOT / case.inputs["repo_path"]).is_dir()
+
+
+def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
+    """Each bad case is its good twin with one wrong check, so a different answer can only come from that."""
+    cases = {c.id: c.inputs for c in load_dataset("classify_bug_diagnosis") if "pair" in c.tags}
+    good_ids = [i for i in cases if i.endswith("_good")]
+    assert len(good_ids) == 10 and len(cases) == 20
+    for good_id in good_ids:
+        good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
+        assert good["intent"] == bad["intent"] and good["investigation"] == bad["investigation"]
+        assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
+        differs = {k for k in good["proof"] if good["proof"][k] != bad["proof"][k]}
+        assert differs == {"error", "failing_statement"}
+        for inputs in (good, bad):
+            assert inputs["script"].splitlines()[inputs["proof"]["failing_line"] - 1].strip() == inputs["proof"]["failing_statement"]
+            assert ValidatedScript(inputs["script"])
 
 
 def test_deterministic_checks_pass_and_fail_expected_cases() -> None:

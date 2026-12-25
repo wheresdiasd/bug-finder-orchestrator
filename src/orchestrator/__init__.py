@@ -19,12 +19,11 @@ from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationFindings,
     InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
     ReproScript,
     TriageTag,
 )
 from src.orchestrator.state import SharedState, create_initial_state
+from src.sandbox.results import ReproOutcome, ReproProof
 
 __all__ = [
     "BugIntent",

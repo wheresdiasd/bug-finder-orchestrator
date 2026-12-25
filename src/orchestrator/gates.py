@@ -12,13 +12,12 @@ from src.orchestrator.schemas import BugIntent, RunStatus
 from src.orchestrator.stage2_schemas import (
     DiagnosticReport,
     InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
+    ProofMatch,
     TriageTag,
 )
+from src.sandbox.results import ReproOutcome, ReproProof
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE, TriageTag.CONFIG_ENV})
-MIN_CONFIDENCE = 0.6
 
 
 class GateClosedError(ValueError):
@@ -78,7 +77,7 @@ class InvestigateResult(_GateResult):
 
 
 class Stage2Result(_GateResult):
-    """Gate 2B: a fix needs proof from the sandbox and a confident code-bug diagnosis.
+    """Gate 2B: a fix needs proof from the sandbox that matches the report, and a code-bug diagnosis.
 
     `diagnosis` is the model's opinion. `proof` is what our own sandbox recorded.
     """
@@ -94,15 +93,23 @@ class Stage2Result(_GateResult):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
+    def stop_reason(self) -> str | None:
+        """Return the first reason to stop, or None when the run may continue."""
+        if self.proof is None:
+            return "nothing_was_run"
+        if self.proof.outcome != ReproOutcome.ASSERTION_FAILED:
+            return "not_reproduced"
+        if self.diagnosis.proof_match != ProofMatch.SAME_FAILURE:
+            return "proof_does_not_match_report"
+        if self.diagnosis.triage_tag not in CODE_BUG_TAGS:
+            return "not_a_code_bug"
+        return None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
     def proceed_to_stage3(self) -> bool:
         """Return True when the bug was proven and is worth fixing in code."""
-        return (
-            self.proof is not None
-            and self.proof.outcome == ReproOutcome.ASSERTION_FAILED
-            and self.diagnosis.reproduced
-            and self.diagnosis.triage_tag in CODE_BUG_TAGS
-            and self.diagnosis.confidence >= MIN_CONFIDENCE
-        )
+        return self.stop_reason is None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

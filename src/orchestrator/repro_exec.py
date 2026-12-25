@@ -15,12 +15,11 @@ from src.orchestrator.stage2_prompts import build_repro_script_messages
 from src.orchestrator.stage2_schemas import (
     AttemptReflection,
     InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
     ReproScript,
     RetryAttemptRecord,
 )
 from src.sandbox.docker_runner import run_in_docker, save_rejected_script
+from src.sandbox.results import ReproOutcome, ReproProof
 from src.sandbox.script_validator import InvalidScriptError, ValidatedScript
 
 _logger = logging.getLogger(__name__)
@@ -107,11 +106,13 @@ def execute_repro_with_retries(
         cleaned_code = _strip_code_fences(script.code)
         is_ast_error = False
         try:
-            proof = runner_fn(target_url, attempt_dir, ValidatedScript(cleaned_code))
-            proof = proof.model_copy(update={"attempt": attempt})
+            validated = ValidatedScript(cleaned_code)
         except InvalidScriptError as exc:
             is_ast_error = True
             proof = _rejected_proof(attempt_dir, cleaned_code, str(exc), attempt)
+        else:
+            proof = runner_fn(target_url, attempt_dir, validated)
+            proof = proof.model_copy(update={"attempt": attempt})
 
         proof = sort_attempt_failure(proof, cleaned_code, target_url, investigation)
         sig = normalize_error_signature(proof.error)

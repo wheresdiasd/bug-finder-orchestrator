@@ -10,13 +10,9 @@ import pytest
 
 from src.orchestrator import models, reproduce
 from src.orchestrator.schemas import BugIntent, BugReportInput, StageName
-from src.orchestrator.stage2_schemas import (
-    InvestigationFindings,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-)
+from src.orchestrator.stage2_schemas import InvestigationFindings, InvestigationSummary
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import ReproOutcome, ReproProof
 
 _DISABLE_CASES = ["none", "off", "false", "disabled", "0", "NONE", "Off", "Disabled"]
 
