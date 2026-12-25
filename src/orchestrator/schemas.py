@@ -1,8 +1,6 @@
 """Pydantic schemas and domain enums for Stage 1 extraction and gating."""
 
 from enum import Enum
-from typing import Literal
-
 from pydantic import BaseModel, Field
 
 
@@ -61,11 +59,3 @@ class BugIntent(BaseModel):
         default_factory=list,
         description="Reproduction details missing from the report.",
     )
-
-
-class Stage1Result(BaseModel):
-    """Outcome of Stage 1 intent extraction and readiness routing."""
-
-    status: Literal[RunStatus.COMPLETE, RunStatus.EXPLORATORY_FALLBACK, RunStatus.NOT_A_BUG]
-    proceed_to_stage2: bool = True
-    intent: BugIntent

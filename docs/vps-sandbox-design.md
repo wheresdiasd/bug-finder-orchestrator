@@ -44,7 +44,7 @@ flowchart LR
 
 1. **No host execution of generated scripts:** Never run LLM-generated `repro.py` directly on the Mac or VPS host. Containerized execution is mandatory.
 2. **Host-only secrets:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Never mount `.env`, `.git`, SSH keys, or pass `OPENAI_API_KEY` into a Playwright container.
-3. **Never use `--network=host`:** Passing `--network=host` exposes VPS-local services (Redis, Postgres, FastAPI receivers, metadata endpoints) to untrusted code. Connect containers only to a staging URL or a dedicated per-run Docker bridge network shared with the target app container.
+3. **Never use `--network=host`:** Passing `--network=host` exposes VPS-local services (Redis, Postgres, FastAPI receivers, metadata endpoints) to untrusted code. Connect containers only to a staging URL or a dedicated per-run Docker bridge network shared with the target app container. When no network is chosen (`PLAYWRIGHT_DOCKER_NETWORK` outside `./bf`), the container gets none.
 4. **No VPS concurrency cap for now:** Worker concurrency stays uncapped while validating the single-run and end-to-end Stages 1 to 4 pipeline; revisit container limits when adding webhook queues.
 
 ## 3. Per-Run Container Specification

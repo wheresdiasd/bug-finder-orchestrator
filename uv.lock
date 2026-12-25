@@ -128,6 +128,7 @@ groq = [
 dev = [
     { name = "playwright" },
     { name = "pytest" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -158,6 +159,7 @@ provides-extras = ["azure", "bedrock", "google", "groq", "all"]
 dev = [
     { name = "playwright", specifier = ">=1.49.0" },
     { name = "pytest", specifier = ">=8.0.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
 ]
 
 [[package]]

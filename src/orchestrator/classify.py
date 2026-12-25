@@ -7,6 +7,7 @@ from typing import Any
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -17,13 +18,10 @@ from src.orchestrator.stage2_schemas import (
     InvestigationSummary,
     ReproOutcome,
     ReproProof,
-    Stage2Result,
     TriageTag,
 )
 from src.orchestrator.state import SharedState
 
-CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE, TriageTag.CONFIG_ENV})
-MIN_CONFIDENCE = 0.6
 PROMPT_ID = "classify_bug_diagnosis"
 
 
@@ -60,7 +58,6 @@ def run_classify(
         )
         if diagnosis is None:
             raise RuntimeError("Classify stage returned no structured DiagnosticReport.")
-        diagnosis.repro_script_path = diagnosis.repro_script_path or proof.repro_script_path
     except Exception as exc:
         state["status"] = RunStatus.FAILED
         _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
@@ -78,15 +75,8 @@ def run_classify(
         elif diagnosis.triage_tag not in (TriageTag.INFRA_DEPENDENCY, TriageTag.CONFIG_ENV):
             diagnosis.triage_tag = TriageTag.CONFIG_ENV
 
-    proceed = (
-        proof.outcome == ReproOutcome.ASSERTION_FAILED
-        and diagnosis.reproduced
-        and diagnosis.triage_tag in CODE_BUG_TAGS
-        and diagnosis.confidence >= MIN_CONFIDENCE
-    )
-    status = RunStatus.COMPLETE if proceed else RunStatus.ESCALATED
-    result = Stage2Result(status=status, proceed_to_stage3=proceed, diagnosis=diagnosis)
+    result = Stage2Result(diagnosis=diagnosis, proof=proof)
     state["diagnosis"] = diagnosis.model_dump(mode="json")
-    state["status"] = status
+    state["status"] = result.status
     _log(logger, run_id, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))
     return result

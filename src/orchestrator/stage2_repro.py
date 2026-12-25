@@ -9,10 +9,10 @@ from langsmith import traceable
 
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import Stage2Result
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.reproduce import run_reproduce
-from src.orchestrator.schemas import RunStatus
-from src.orchestrator.stage2_schemas import DiagnosticReport, ReproProof, Stage2Result, TriageTag
+from src.orchestrator.stage2_schemas import DiagnosticReport, ReproProof, TriageTag
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
 
@@ -45,8 +45,9 @@ def run_stage2(
             evidence_summary=inv_result.summary.reason or "No actionable codebase findings.",
         )
         state["diagnosis"] = diagnosis.model_dump(mode="json")
-        state["status"] = RunStatus.ESCALATED
-        return Stage2Result(status=RunStatus.ESCALATED, proceed_to_stage3=False, diagnosis=diagnosis)
+        result = Stage2Result(diagnosis=diagnosis)
+        state["status"] = result.status
+        return result
 
     run_reproduce(
         state, target_url, artifacts_dir,
