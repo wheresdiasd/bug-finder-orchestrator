@@ -1,6 +1,7 @@
 # Local agent rules & tool directories
 GEMINI.md
-.claude/
+.claude/*
+!.claude/skills/
 
 # Python and uv
 .venv/

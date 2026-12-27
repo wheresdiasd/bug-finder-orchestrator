@@ -224,7 +224,7 @@ def test_stage2_investigates_reproduces_in_attempt_dir_and_passes_gate_2b(tmp_pa
     assert result.proceed_to_stage3 is True
     assert result.diagnosis.reproduced is True
     assert result.diagnosis.triage_tag == TriageTag.DATA_STATE
-    assert result.diagnosis.repro_script_path == str(artifacts_dir / "attempt_1" / "repro.py")
+    assert result.repro_script_path == str(artifacts_dir / "attempt_1" / "repro.py")
 
     proof = state["scratchpad"]["repro_proof"]
     assert proof["outcome"] == "assertion_failed"

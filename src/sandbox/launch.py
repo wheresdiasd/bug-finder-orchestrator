@@ -62,8 +62,8 @@ def build_docker_command(
     ])
     if turnstile_stand_in:
         cmd.extend(["-e", "BF_TURNSTILE_STAND_IN=1"])
-    if docker_network:
-        cmd.extend(["--network", docker_network])
+    # Without a chosen network, Docker would give the script internet access.
+    cmd.extend(["--network", docker_network or "none"])
     cmd.extend([image, target_url, "/work/repro.py", "/work/artifacts"])
     return cmd
 

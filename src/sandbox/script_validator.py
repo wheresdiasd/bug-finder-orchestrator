@@ -62,6 +62,23 @@ def validate_repro_script(code: str) -> str | None:
     return "; ".join(dict.fromkeys(issues)) if issues else None
 
 
+class InvalidScriptError(ValueError):
+    """The script breaks a static safety rule."""
+
+
+class ValidatedScript(str):
+    """A repro.py that passed the safety rules. The sandbox accepts nothing else."""
+
+    __slots__ = ()
+
+    def __new__(cls, code: str) -> ValidatedScript:
+        """Check the code, and raise InvalidScriptError when it breaks a rule."""
+        problem = validate_repro_script(code)
+        if problem:
+            raise InvalidScriptError(problem)
+        return super().__new__(cls, code)
+
+
 def _is_expect_call(node: ast.AST) -> bool:
     if not isinstance(node, ast.Call):
         return False
