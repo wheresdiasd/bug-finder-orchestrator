@@ -10,6 +10,7 @@ from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import InvestigateResult
 from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
@@ -23,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     INVESTIGATE_SUMMARIZE_INSTRUCTION,
     build_investigate_user_message,
 )
-from src.orchestrator.stage2_schemas import InvestigateResult, InvestigationSummary
+from src.orchestrator.stage2_schemas import InvestigationSummary
 from src.orchestrator.state import SharedState
 
 PROMPT_ID = "investigate_codebase"
@@ -42,21 +43,6 @@ _MISSING_UI_SELECTORS_NOTE = (
 def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
     if logger is not None:
         logger.log(run_id, StageName.INVESTIGATE, event, payload)
-
-
-def _has_verified_selectors(summary: InvestigationSummary) -> bool:
-    findings = summary.findings
-    return findings is not None and any(s.strip() for s in findings.selectors)
-
-
-def _has_actionable_findings(summary: InvestigationSummary) -> bool:
-    """Return True when investigation findings satisfy Gate 2A."""
-    findings = summary.findings
-    if findings is None:
-        return False
-    if findings.is_ui_bug:
-        return _has_verified_selectors(summary)
-    return bool(findings.guilty_files or findings.selectors)
 
 
 def _message_content_text(content: Any) -> str:
@@ -225,11 +211,7 @@ def run_investigate(
             if cut_off:
                 note = f"Repo search hit recursion limit ({recursion_limit}); this uses what it had found."
                 summary = summary.model_copy(update={"reason": f"{summary.reason.strip()} {note}".strip()})
-            elif (
-                summary.findings is not None
-                and summary.findings.is_ui_bug
-                and not _has_verified_selectors(summary)
-            ):
+            elif InvestigateResult(summary=summary).needs_ui_selectors:
                 summary = _retry_for_ui_selectors(
                     agent, llm, messages, summary, recursion_limit
                 )
@@ -243,21 +225,14 @@ def run_investigate(
         _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    has_findings = _has_actionable_findings(summary)
-    if (
-        not has_findings
-        and summary.findings is not None
-        and summary.findings.is_ui_bug
-        and not _has_verified_selectors(summary)
-    ):
+    if InvestigateResult(summary=summary).needs_ui_selectors:
         reason = f"{summary.reason.strip()} {_MISSING_UI_SELECTORS_NOTE}".strip()
         summary = summary.model_copy(update={"reason": reason})
 
-    status = RunStatus.COMPLETE if has_findings else RunStatus.ESCALATED
-    result = InvestigateResult(status=status, proceed_to_reproduce=has_findings, summary=summary)
+    result = InvestigateResult(summary=summary)
     state["scratchpad"]["investigation"] = summary.model_dump(mode="json")
     if summary.feature_map_draft and summary.feature_map_draft.strip():
         state["scratchpad"]["feature_map_draft"] = summary.feature_map_draft
-    state["status"] = status
+    state["status"] = result.status
     _log(logger, run_id, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))
     return result

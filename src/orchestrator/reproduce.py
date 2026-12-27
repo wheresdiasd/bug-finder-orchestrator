@@ -8,6 +8,7 @@ from typing import Any, Callable
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.gates import GateClosedError, InvestigateResult
 from src.orchestrator.models import (
     get_model,
     get_reflect_model,
@@ -48,6 +49,8 @@ def run_reproduce(
         raise ValueError("Reproduce stage requires state['intent'] and state['scratchpad']['investigation'].")
 
     investigation = InvestigationSummary.model_validate(raw_inv)
+    if not InvestigateResult(summary=investigation).proceed_to_reproduce:
+        raise GateClosedError("Gate 2A stopped this run, so there is nothing to reproduce.")
     run_id = state["run_id"]
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     prompt_meta = stamp_prompt_metadata(prompt)

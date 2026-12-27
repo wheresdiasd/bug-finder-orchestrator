@@ -25,6 +25,7 @@ from src.sandbox.launch import (
 )
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
+from src.sandbox.script_validator import ValidatedScript
 
 MAX_LOG_ITEMS = 15
 MAX_ERROR_CHARS = 20_000
@@ -110,7 +111,7 @@ def _read_error_text(artifacts_dir: Path, fallback: str | None) -> str | None:
 def run_in_docker(
     target_url: str,
     attempt_dir: str | Path,
-    repro_code: str,
+    repro_code: ValidatedScript,
     *,
     image: str | None = None,
     idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -120,6 +121,8 @@ def run_in_docker(
     run_cmd: Callable[..., Any] | None = None,
 ) -> ReproProof:
     """Write repro.py into attempt_dir, execute inside Docker, and return ReproProof."""
+    if not isinstance(repro_code, ValidatedScript):
+        raise TypeError("The sandbox only runs a ValidatedScript.")
     base = Path(attempt_dir).resolve()
     artifacts = base / "artifacts"
     script_path = base / "repro.py"

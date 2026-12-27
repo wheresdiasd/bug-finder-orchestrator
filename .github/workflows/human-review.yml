@@ -1,0 +1,46 @@
+name: Human review scan
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: human-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the PR description covers every sensitive file
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SCRIPT: .claude/skills/pr-human-review/scripts/review_points.py
+        run: |
+          # Use the base branch's rules, so a pull request cannot loosen the scan that checks it.
+          # The pull request that first adds the script has no base copy, so it uses its own.
+          # Stop if the base commit is missing, or the fallback would trust the pull request's copy.
+          git cat-file -e "$BASE_SHA^{commit}"
+          scanner="$RUNNER_TEMP/review_points.py"
+          if git cat-file -e "$BASE_SHA:$SCRIPT" 2>/dev/null; then
+            git show "$BASE_SHA:$SCRIPT" > "$scanner"
+          else
+            cp "$SCRIPT" "$scanner"
+          fi
+          status=0
+          python3 -I "$scanner" check --event "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/report.md" || status=$?
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Sensitive files are missing from the PR description, or the scan failed. See the job summary."
+          fi
+          exit "$status"

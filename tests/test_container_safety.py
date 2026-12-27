@@ -19,6 +19,7 @@ from src.orchestrator.stage2_schemas import ReproOutcome
 from src.sandbox import docker_runner, runner_client, runner_service, safe_results
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import _run_with_heartbeat
+from src.sandbox.script_validator import ValidatedScript
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +27,7 @@ def _no_real_docker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_service, "reset_website", lambda network: None)
 
 
-SCRIPT = "def repro(page, target_url): pass\n"
+SCRIPT = ValidatedScript("def repro(page, target_url): pass\n")
 SETTINGS = {
     "BF_TARGET_URL": "http://127.0.0.1:5173/",
     "BF_SANDBOX_IMAGE": "sandbox:test",
