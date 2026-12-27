@@ -7,12 +7,12 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
   Provider              Prefix             Install command         Default dep?
   --------------------  -----------------  ----------------------  ------------
   OpenAI (default)      openai:            -                       yes
-  Google Gemini         google_genai:      uv sync --extra google  yes
+  Google Gemini         google_genai:      -                       yes
   Anthropic             anthropic:         -                       yes
   OpenRouter            openrouter:        -                       yes
   Kimi (Moonshot AI)    kimi:              -                       yes
   Ollama (local)        ollama:            -                       yes
-  Azure OpenAI          azure_openai:      uv sync --extra azure   yes
+  Azure OpenAI          azure_openai:      -                       yes
   Groq                  groq:              uv sync --extra groq    no
   AWS Bedrock           bedrock_converse:  uv sync --extra bedrock no
 """
@@ -39,12 +39,11 @@ CODING_MODEL = "openai:gpt-6.1-terra"
 # CODING_MODEL = "google_genai:gemini-3.8-pro"
 # Lower-cost Gemini option:
 # TRIAGE_MODEL = "google_genai:gemini-3.5-flash"
+# TRIAGE_MODEL = "google_genai:gemini-3.5-flash-lite"
 
 # Anthropic (requires ANTHROPIC_API_KEY in .env)
-# VISION_MODEL = "anthropic:claude-haiku-4-5"
-# TRIAGE_MODEL = "anthropic:claude-haiku-4-5"
-# CODING_MODEL = "anthropic:claude-sonnet-5-5"
-# Newer Anthropic coding option:
+# VISION_MODEL = "anthropic:claude-haiku-5-5"
+# TRIAGE_MODEL = "anthropic:claude-haiku-5-5"
 # CODING_MODEL = "anthropic:claude-sonnet-5-6"
 
 # OpenRouter (OpenAI-compatible; requires OPENROUTER_API_KEY in .env)
@@ -53,20 +52,20 @@ CODING_MODEL = "openai:gpt-6.1-terra"
 # CODING_MODEL = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
 
 # Kimi / Moonshot AI (OpenAI-compatible; requires KIMI_API_KEY in .env)
-# TRIAGE_MODEL = "kimi:moonshot-v1-8k"
-# CODING_MODEL = "kimi:moonshot-v1-32k"
+# TRIAGE_MODEL = "kimi:kimi-k3.1-pro-highspeed"
+# CODING_MODEL = "kimi:kimi-k3.1-pro"
 
 # Ollama local (no API key; requires Ollama running + `ollama pull qwen2.5:7b`)
 # TRIAGE_MODEL = "ollama:qwen2.5:7b"
 
 # Groq (install `uv sync --extra groq`; requires GROQ_API_KEY in .env)
-# TRIAGE_MODEL = "groq:llama-3.3-70b-versatile"
+# TRIAGE_MODEL = "groq:openai/gpt-oss-120b"
 
 # Azure OpenAI (requires AZURE_OPENAI_API_KEY, AZURE_OPENAI_ENDPOINT, OPENAI_API_VERSION)
-# TRIAGE_MODEL = "azure_openai:gpt-4.1"
+# TRIAGE_MODEL = "azure_openai:gpt-6-luna"
 
 # AWS Bedrock (install `uv sync --extra bedrock`; requires AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
-# CODING_MODEL = "bedrock_converse:anthropic.claude-sonnet-4-6"
+# CODING_MODEL = "bedrock_converse:global.anthropic.claude-sonnet-5-6"
 
 _logger = logging.getLogger(__name__)
 
