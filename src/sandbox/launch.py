@@ -12,6 +12,7 @@ from typing import IO, Callable
 DEFAULT_SANDBOX_IMAGE = "bug-finder-playwright-sandbox:latest"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 30
 DEFAULT_MAX_TIMEOUT_SECONDS = 300
+SELF_STOP_SECONDS = DEFAULT_MAX_TIMEOUT_SECONDS + 30
 POLL_INTERVAL_SECONDS = 0.5
 MAX_RESULT_FILE_BYTES = 200 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024
@@ -19,6 +20,12 @@ MAX_OUTPUT_BYTES = 16 * 1024
 
 def _default_docker_user() -> str:
     return f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "pwuser"
+
+
+def docker_environment() -> dict[str, str]:
+    """Only what the docker command needs, so it never inherits this process's keys."""
+    needed = ("PATH", "HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK")
+    return {name: value for name, value in os.environ.items() if name in needed or name.startswith("DOCKER_")}
 
 
 def build_docker_command(
@@ -64,7 +71,9 @@ def build_docker_command(
         cmd.extend(["-e", "BF_TURNSTILE_STAND_IN=1"])
     # Without a chosen network, Docker would give the script internet access.
     cmd.extend(["--network", docker_network or "none"])
-    cmd.extend([image, target_url, "/work/repro.py", "/work/artifacts"])
+    # If the program that started this test crashes, nothing else stops it, so it also stops itself.
+    cmd.extend(["--entrypoint", "timeout", image, "-s", "KILL", str(SELF_STOP_SECONDS)])
+    cmd.extend(["python3", "/app/container_entry.py", target_url, "/work/repro.py", "/work/artifacts"])
     return cmd
 
 
@@ -77,7 +86,7 @@ def _keep_tail(stream: IO[bytes], tail: bytearray) -> None:
 
 def _kill(proc: subprocess.Popen[bytes], container_name: str) -> None:
     proc.terminate()
-    subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+    subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False, env=docker_environment())
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -98,7 +107,7 @@ def _run_with_heartbeat(
 
     should_stop is checked on every poll and returns a reason to end the test early.
     """
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=docker_environment())
     tails = (bytearray(), bytearray())
     readers = [
         threading.Thread(target=_keep_tail, args=(stream, tail), daemon=True)

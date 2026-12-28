@@ -14,7 +14,7 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
 | Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
 | Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Transitioning from local `repro_exec.py` (`STEP_HANDLERS`) to generated `repro.py` in Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](docs/vps-sandbox-design.md) |
-| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal` is not installed, add it if burst is needed |
+| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS, optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal` is not installed, add it if burst is needed |
 | Tracing and evaluations | LangSmith | LangSmith cloud | Installed (`langsmith>=0.16.0`), `@traceable` wired across Stages 1–2 and Docker sandbox |
 | Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
@@ -24,7 +24,7 @@ This document lists the languages, libraries, hosting locations, and open decisi
 
 The orchestrator requires Python 3.11 or newer (`>=3.11` in `pyproject.toml`, `3.12` in `.python-version`) to run `deepagents`. You manage Python packages and the virtual environment with `uv` and `uv.lock`.
 
-Configuration values load from a local `.env` file through `python-dotenv>=1.0.1`. Node.js 18 or newer is required to run Playwright browser binaries.
+In containers, keys come from Google Secret Manager through `google-auth`, and other settings are in `compose.yaml` and `config/models.env`. Outside containers, `BF_KEY_SOURCE=env` loads both from the shell or a local `.env` file through `python-dotenv`. See [Keys](../README.md#keys). Node.js 18 or newer is required to run Playwright browser binaries.
 
 ## Model hosting and routing
 
@@ -36,7 +36,7 @@ Every stage requests its client through a centralized `src/orchestrator/models.p
 - Fast model for intent extraction, investigation, reproduction, and triage classification.
 - Coding model for fix planning and patch generation.
 
-Default model identifiers in `src/orchestrator/models.py` are `openai:gpt-6-luna` for vision and triage and `openai:gpt-6.1-terra` for coding. Override any tier via `VISION_MODEL`, `TRIAGE_MODEL`, or `CODING_MODEL` (or legacy `OPENAI_*_MODEL`) in `.env` using `provider:model` syntax (bare names default to `openai:`).
+Default model identifiers in `src/orchestrator/models.py` are `openai:gpt-6-luna` for vision and triage and `openai:gpt-6.1-terra` for coding. Override any tier via `VISION_MODEL`, `TRIAGE_MODEL`, or `CODING_MODEL` (or legacy `OPENAI_*_MODEL`) in `config/models.env` for containers, or `.env` outside them, using `provider:model` syntax (bare names default to `openai:`).
 
 ## Agent orchestration and schemas
 
@@ -67,7 +67,7 @@ Playwright (`playwright>=1.49.0`) with Chromium runs LLM-generated `repro.py` sc
 
 Two complementary layers record agent behavior outside the disposable sandboxes:
 
-- **LangSmith.** Enabled via `langsmith>=0.16.0` and `@traceable` spans across `cli.py`, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. Captures nested LLM prompts, `deepagents` tool loops, structured outputs, and Docker sandbox runs when `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` are set in `.env`.
+- **LangSmith.** Enabled via `langsmith>=0.16.0` and `@traceable` spans across `cli.py`, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. Captures nested LLM prompts, `deepagents` tool loops, structured outputs, and Docker sandbox runs when `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` are set. In containers, `compose.yaml` turns tracing on and the key comes from Google.
 - **Event log.** Implemented in `src/orchestrator/event_logger.py` as an external append-only JSONL file, with an option to move to a database later. It currently records `stage_started`, `stage_completed`, and `stage_failed` events outside disposable sandboxes; per-tool and token-cost logging are planned.
 
 ## Real-time streaming UI
@@ -82,7 +82,7 @@ None of the streaming components are installed in the repository yet.
 
 ## VPS hosting and external triggers
 
-The always-on control plane and remote development environment live on a Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`, 4 vCPU, 16 GB RAM, 200 GB NVMe).
+The always-on control plane and remote development environment live on a Hostinger KVM 4 VPS (4 vCPU, 16 GB RAM, 200 GB NVMe).
 
 ```mermaid
 flowchart LR
@@ -90,12 +90,12 @@ flowchart LR
   TUN -->|"127.0.0.1:8000"| API["FastAPI Receiver (HMAC + repo/actor/label allowlist)"]
   API -->|"enqueue job (202 Accepted)"| Q["Redis Queue"]
   Q --> W["Background Worker (Stages 1-4 + Deep Agents)"]
-  W -->|"docker run --rm (no .env, 2 GB cap)"| BOX["Disposable Sandbox Container (target repo + Playwright)"]
+  W -->|"docker run --rm (no keys, 2 GB cap)"| BOX["Disposable Sandbox Container (target repo + Playwright)"]
   W <-->|"narrow MCP tools"| MCP["MCP Server (VPS)"]
   MCP <--> DB["Postgres + pgvector + tsvector (VPS)"]
 ```
 
-- **Secret and network boundaries:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets and never use `--network=host`; see [vps-sandbox-design.md](docs/vps-sandbox-design.md) for full container lockdown specs (no concurrency cap is enforced yet).
+- **Secret and network boundaries:** The VPS host keeps no key file. The orchestrator container reads its keys from Google when it starts, and it alone gets the certificate for that. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets and never use `--network=host`; see [vps-sandbox-design.md](docs/vps-sandbox-design.md) for full container lockdown specs (no concurrency cap is enforced yet).
 - **Webhook security.** External triggers are planned only after Stages 3 and 4 work from the CLI. When enabled, the FastAPI receiver verifies webhook HMAC signatures with `hmac.compare_digest` and a replay window, enforces a repo, actor, and trigger-label allowlist, returns `202 Accepted`, and hands execution to background workers.
 - **Ingress.** Cloudflare Tunnel (`cloudflared`) exposes the receiver over HTTPS without opening inbound ports `80` or `443` on `ufw`.
 
@@ -125,7 +125,7 @@ An **MCP server** on the VPS sits in front of Postgres and exposes narrow, audit
 
 ## Environment variables
 
-The repository template in `.env.example` defines current credentials. Planned integrations add the remaining variables below.
+`.env.example` lists the settings for runs outside containers. Containers get their three keys from Google, as [Keys](../README.md#keys) explains. Planned integrations add the remaining variables below.
 
 | Variable | Service | Required for | Status in `.env.example` |
 | --- | --- | --- | --- |

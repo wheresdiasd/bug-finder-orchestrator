@@ -1,75 +1,95 @@
-# Bug finder orchestrator
+# Bug finder
 
-Bug finder orchestrator is a Python agent pipeline that reproduces, classifies, plans, and verifies software bug fixes inside disposable sandboxes.
+You give the bug finder a bug report in plain words and a copy of a website. It tries the reported feature in a real browser. If a step fails and that step is the reported bug, it names the files and lines that cause it.
 
-## Architecture
+It does not fix the bug yet.
 
-The pipeline processes incoming bug reports through five stages:
+![Five steps in a row: read the report, plan steps, try them in a browser, judge a failed step, and find the code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png)
 
-1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the matching OpenAI model for each step.
-2. **Intent extraction.** LangChain structured output with Pydantic extracts `is_bug_report`, the target page, expected behavior, actual behavior, `possible_failure`, and `missing_info`. Gate 1 stops non-bugs (`not_a_bug`) and routes vague bug reports through `exploratory_fallback` using `possible_failure`.
-3. **Trying the page.** The model reads the report and the site's `feature_map.md`, and returns steps such as "click `menu-open`, see `menu-panel`". It never writes code. Our code rejects any element name that isn't in the map, then does the steps in a real browser, once for every way into the feature. If every step works, the run ends with `not_reproduced` and no model can change that.
-4. **Judging and finding the code.** When a step fails, a model decides whether it is the reported bug, a different problem or a setup problem. A plan that was wrong is corrected once. Only a proven bug starts the code search. Every file it names needs a line quoted from that file, and our code checks the quote. Everything else goes to human review with a `stop_reason`. A repository without a `feature_map.md` can't be tested.
-5. **Fixing (not built yet).** A planner proposes a change, and a `deepagents` fixer applies it in a disposable copy and runs the failed browser steps again until they pass.
+The AI plans steps and judges results, but it never clicks anything. Plain code does the steps and decides whether a run continues.
 
-```mermaid
-flowchart LR
-	A["Bug report"] --> B["Extract intent"]
-	B -->|"not_a_bug"| H1["Halt"]
-	B -->|"Bug report"| C["Plan the steps from the feature map"]
-	C --> D["Try every way in, in a browser"]
-	D -->|"Every step works, or a setup problem"| H2["Human review"]
-	D -->|"A step fails"| E["Judge the failed step"]
-	E -->|"Steps were wrong, once"| C
-	E -->|"Not this bug"| H2
-	E -->|"Bug proven"| F["Find the code and quote it"]
-	F --> G["Plan and verify a fix (not built yet)"]
-```
+## Quick start
 
-## Prerequisites
+You need:
 
-- Python 3.11 or newer (`3.12` in `.python-version`)
-- [uv](https://docs.astral.sh/uv/)
-- Node.js 18 or newer for Playwright browsers
-- An OpenAI API key
-
-## Run in containers
-
-This is the safest way to run it. A bug report or test script can't reach your keys, the server or the internet through the browser test.
-
-1. Put your model keys in `.env` (copy `.env.example`). Model choices go in `config/models.env`.
-2. Build the images: `./bf build`
-3. Start a website branch: `./bf start test/waitlist-header-click`
-4. Analyse a report: `./bf run "The join button in the header does nothing"`
-5. Stop everything: `./bf stop`
-
-| Container | Has keys | Has internet | Controls Docker |
-|---|---|---|---|
-| `bug-finder` | Yes | Yes | No |
-| `runner` | No | No | Yes |
-| `website` | No | No | No |
-| Browser test (one per attempt) | No | No | No |
-
-Up to five browser tests run at the same time, each with its own copy of the website. Set `BF_COPIES` to a lower number on a computer with less than 16 GB of memory, then run `./bf stop` before the next `./bf start`. A browser test and its website copy share one private loopback connection, so the test opens `http://127.0.0.1:5173/` and nothing else. The runner restarts the copy before each test, so tests don't affect each other. Results are in `var/runs`, logs in `var/logs`. Cloudflare's bot check is replaced by a stand-in, because it needs the internet.
-
-Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
-
-## Setup
-
-1. Copy the environment template and set `OPENAI_API_KEY` in `.env`:
+- Docker, and a normal user with the ID 1000
+- A clone of the website's repository in `targets/oneup-landing`, with a [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps)
+- The certificate described in [Keys](#keys)
 
 ```bash
-cp .env.example .env
+./bf build
+./bf start <website-branch>
+./bf run "The join button in the header does nothing"
+./bf stop
 ```
 
-2. Install the Python dependencies with `uv`:
+`./bf run` costs money, because it calls paid AI models. One measured run cost about $0.06. The other three commands are free.
+
+[Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app) explains the settings, the logs and the common errors.
+
+## Memory
+
+`./bf start` starts five copies of the website, so five browser tests can run at the same time. Each copy uses about 0.9 GB of memory before any browser opens.
+
+On a computer with less than 16 GB, set a lower number, for example `BF_COPIES=2 ./bf start <website-branch>`. If two folders run at the same time on 16 GB, use `BF_COPIES=2` in each. Run `./bf stop` before you change the number.
+
+## Keys
+
+In containers, the bug finder reads its keys from Google Secret Manager each time it starts. The server holds a certificate, but no file with a key in it. Nobody can see a key by inspecting the container.
+
+The certificate proves to Google which app is asking. Google then gives short-lived access to only these keys:
+
+| Name in the code | Name in Google |
+|---|---|
+| `ANTHROPIC_API_KEY` | `bug-finder-prod-anthropic-api-key` |
+| `GEMINI_API_KEY` | `bug-finder-prod-gemini-api-key` |
+| `LANGSMITH_API_KEY` | `bug-finder-prod-langsmith-api-key` |
+
+If a key is missing, empty or refused, the run stops and says which one. It never tries another source. Containers can therefore use only Anthropic and Gemini models.
+
+### Set up the certificate
+
+`./bf run` looks in `~/.config/bug-finder-identity`. To use another folder, set `BF_IDENTITY_DIR` to its full path. User ID 1000 must be able to read these four files:
+
+| File | What it is | Secret |
+|---|---|---|
+| `private-key.pem` | Proves the certificate is ours | Yes |
+| `certificate.pem` | Says which app this is | No |
+| `certificate-config.json` | Says where the two files above are | No |
+| `credential-config.json` | Says which Google setup to sign in to | No |
+
+Only the `bug-finder` container gets this folder. It sees it read only, at `/run/identity`, so the paths inside both JSON files start with that. Never put the private key of the authority that signed the certificate in this folder.
+
+The certificate script on the server fills in the Google project number in `credential-config.json`. The project id is in `src/orchestrator/keys.py`.
+
+### Replace a key or the certificate
+
+- **A key:** add a new version in Google, then change its version number in `src/orchestrator/keys.py` and run `./bf build`.
+- **The certificate:** Google accepts one for at most 390 days. `./bf run` warns you during the last 30. Make a new one in a new folder and add its authority to Google next to the old one. Test it with `BF_IDENTITY_DIR=<new folder> ./bf run "..."`, then switch folders and remove the old authority from Google.
+
+### The `.env` file
+
+Containers do not get keys from `.env`. Docker Compose still reads other settings from it, such as `BF_COPIES` and `LANGSMITH_TRACING`.
+
+## Development
+
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). The tests use fake AI models, so they are free.
 
 ```bash
 uv sync
-```
-
-3. Install the Chromium browser binary for Playwright:
-
-```bash
 uv run playwright install chromium
+uv run pytest -q
 ```
+
+You can also [run the bug finder without containers](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#run-without-containers). It then takes the keys from your shell or `.env`.
+
+## Read more
+
+| Page | You learn |
+|---|---|
+| [How it works](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works) | What happens to one report, and how a run can end |
+| [Architecture and boundaries](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries) | The containers, and what each one can and cannot do |
+| [Feature maps](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps) | How to write the file that a website needs before it can be tested |
+| [Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app) | Every `./bf` command, the settings, the logs, and common errors |
+| [Scripts](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts) | Tests, prompt tools, and the other commands |
+| [Evaluation](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation) | How we measure whether the answers are right |

@@ -29,7 +29,6 @@ from src.sandbox.launch import (
     build_docker_command,
 )
 
-LABEL = "oneup.bug-finder=runner-sandbox"
 FIELDS = {"action", "run_id", "attempt", "script"}
 RUN_ID_RE = re.compile(r"[0-9a-f]{12}")
 MAX_ATTEMPT = 10
@@ -184,7 +183,7 @@ def _run_test(
         image=settings["BF_SANDBOX_IMAGE"],
         docker_network=f"container:{website}",
         container_name=name,
-        label=LABEL,
+        label=tests_label(settings["BF_WEBSITE"]),
         turnstile_stand_in=True,
     )
     exit_code, stdout, stderr, timeout_error = _run_with_heartbeat(
@@ -208,10 +207,23 @@ def _run_test(
     }
 
 
-def remove_leftovers() -> None:
-    """Delete browser tests left by a crash. Only containers carrying this runner's label match."""
+def tests_label(website: str) -> str:
+    """Mark a browser test as belonging to this copy of the bug finder.
+
+    The website name stays the same after a crash, so a restarted copy still recognizes its own old
+    tests. A new random name on each start would not.
+    """
+    return f"oneup.bug-finder={website}"
+
+
+def remove_leftovers(website: str) -> None:
+    """Delete this copy's browser tests left by a crash, and never another copy's.
+
+    Accepted gap: a crash just as a test is created can leave a container that never started. It uses
+    no processor or memory, and is deleted here when the same copy returns.
+    """
     found = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", f"label={LABEL}"], capture_output=True, text=True, check=True
+        ["docker", "ps", "-aq", "--filter", f"label={tests_label(website)}"], capture_output=True, text=True, check=True
     ).stdout.split()
     if found:
         subprocess.run(["docker", "rm", "-f", *found], capture_output=True, check=False)
@@ -278,16 +290,16 @@ class RunnerServer(socketserver.ThreadingUnixStreamServer):
 
 def main() -> int:
     """Serve requests on a private socket file."""
-    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE")}
-    free = free_copies(os.environ["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
+    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE", "BF_WEBSITE")}
+    free = free_copies(settings["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
     socket_path = Path(os.environ["BF_RUNNER_SOCKET"])
 
     def _stop(*_: Any) -> None:
-        remove_leftovers()
+        remove_leftovers(settings["BF_WEBSITE"])
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, _stop)
-    remove_leftovers()
+    remove_leftovers(settings["BF_WEBSITE"])
     socket_path.unlink(missing_ok=True)
     with RunnerServer(str(socket_path), settings, free) as server:
         socket_path.chmod(0o600)

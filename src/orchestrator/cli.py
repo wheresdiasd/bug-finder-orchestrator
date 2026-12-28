@@ -5,11 +5,11 @@ import json
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
 from langchain_core.callbacks import get_usage_metadata_callback
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.keys import load_keys
 from src.orchestrator.schemas import BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
@@ -85,6 +85,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Only the real command reads .env. Importing or testing main() must never load real keys.
-    load_dotenv()
+    # Only the real command loads keys. Importing or testing main() must never load real ones.
+    load_keys()
     raise SystemExit(main())
