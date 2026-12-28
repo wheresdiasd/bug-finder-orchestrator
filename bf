@@ -57,6 +57,7 @@ case "${1:-}" in
     echo "Log: $log" >&2
     exit "$status" ;;
   status) docker compose ps ;;
-  stop) docker compose --profile run down -v ;;
+  # A running analysis counts as an orphan. Without this option it would go on, and go on costing money.
+  stop) docker compose --profile run down -v --remove-orphans ;;
   *) sed -n '2,6p' "$0"; exit 1 ;;
 esac
