@@ -16,6 +16,8 @@ export BF_RUNS_DIR="$data/runs"
 export BF_IDENTITY_DIR="${BF_IDENTITY_DIR:-$HOME/.config/bug-finder-identity}"
 BF_UID="$(id -u)"; BF_GID="$(id -g)"; BF_DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 export BF_UID BF_GID BF_DOCKER_GID
+# Part of the Docker project name, so two folders never touch each other's containers.
+BF_FOLDER="$(sha256sum <<< "$PWD" | cut -c1-8)"; export BF_FOLDER
 BF_SITE="$(cat "$data/current-site" 2>/dev/null || echo none)"
 export BF_SITE BF_SITE_DIR="$data/sites/$BF_SITE"
 
@@ -54,6 +56,6 @@ case "${1:-}" in
     echo "Log: $log" >&2
     exit "$status" ;;
   status) docker compose ps ;;
-  stop) docker compose down ;;
+  stop) docker compose --profile run down -v ;;
   *) sed -n '2,6p' "$0"; exit 1 ;;
 esac

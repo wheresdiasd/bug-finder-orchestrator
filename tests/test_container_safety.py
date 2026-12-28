@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,6 +35,7 @@ SCRIPT = ValidatedScript("def repro(page, target_url): pass\n")
 SETTINGS = {
     "BF_TARGET_URL": "http://127.0.0.1:5173/",
     "BF_SANDBOX_IMAGE": "sandbox:test",
+    "BF_WEBSITE": "site",
 }
 
 
@@ -124,11 +126,43 @@ def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.M
     settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
     assert runner_service.handle_request(_request(), settings, _free())["exit_code"] == 0
     cmd = seen[0]
-    assert cmd[-4:-2] == ["sandbox:test", "http://127.0.0.1:5173/"]
+    assert "sandbox:test" in cmd
+    assert cmd[-3:] == ["http://127.0.0.1:5173/", "/work/repro.py", "/work/artifacts"]
     assert cmd[cmd.index("--network") + 1] == "container:site-1"
     assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
     with pytest.raises(runner_service.Refused, match="already exists"):
         runner_service.handle_request(_request(), settings, _free())
+
+
+def test_cleanup_leaves_the_tests_of_other_copies_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    tests = {"ours": "oneup.bug-finder=site", "theirs": "oneup.bug-finder=other-site"}
+
+    def _docker(cmd: list[str], **_: Any) -> Any:
+        if cmd[1] == "ps":
+            wanted = cmd[cmd.index("--filter") + 1].removeprefix("label=")
+            return SimpleNamespace(stdout="\n".join(name for name, label in tests.items() if label == wanted))
+        assert cmd[:3] == ["docker", "rm", "-f"]
+        for name in cmd[3:]:
+            del tests[name]
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(runner_service.subprocess, "run", _docker)
+    runner_service.remove_leftovers("site")
+    assert list(tests) == ["theirs"]
+
+
+def test_a_browser_test_is_marked_as_ours_and_stops_itself_after_the_runner_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fake(cmd: list[str], artifacts: Path, name: str, idle: float, runner_limit: float, *_: Any) -> Any:
+        assert cmd[cmd.index("--label") + 1] == "oneup.bug-finder=site"
+        assert cmd[cmd.index("--entrypoint") + 1] == "timeout"
+        assert int(cmd[cmd.index("KILL") + 1]) > runner_limit
+        return 0, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
+    assert runner_service.handle_request(_request(), settings, _free())["exit_code"] == 0
 
 
 def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,6 +306,29 @@ def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
     assert proof.failing_line is None
     assert len(proof.failing_statement or "") <= 2000
     proof.model_dump_json()
+
+
+def test_each_folder_gets_its_own_docker_project(tmp_path: Path) -> None:
+    """Two folders with the same project name would replace each other's containers."""
+    root = Path(__file__).parent.parent
+    assert "\nname: bug-finder-${BF_FOLDER}\n" in (root / "compose.yaml").read_text(encoding="utf-8")
+    fakes = tmp_path / "bin"
+    fakes.mkdir()
+    for name, answer in {"docker": "$BF_FOLDER", "id": "1000", "stat": "1000"}.items():
+        (fakes / name).write_text(f'#!/bin/sh\necho "{answer}"\n', encoding="utf-8")
+        (fakes / name).chmod(0o755)
+
+    def _folder_id(folder: Path) -> str:
+        env = {"PATH": f"{fakes}:{os.environ['PATH']}", "HOME": str(tmp_path)}
+        return subprocess.run([folder / "bf", "status"], env=env, capture_output=True, text=True, check=True).stdout
+
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        shutil.copy(root / "bf", tmp_path / name)
+    (tmp_path / "link").symlink_to(tmp_path / "one")
+    one, two, link = (_folder_id(tmp_path / name) for name in ("one", "two", "link"))
+    assert len(one.strip()) == 8 and one != two
+    assert link == one
 
 
 def test_compose_does_not_override_the_model_file() -> None:
