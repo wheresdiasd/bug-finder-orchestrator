@@ -309,12 +309,12 @@ def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
 
 
 def test_each_folder_gets_its_own_docker_project(tmp_path: Path) -> None:
-    """Two folders with the same project name would replace each other's containers."""
+    """Two folders that share a project name or image names would replace each other's containers or code."""
     root = Path(__file__).parent.parent
     assert "\nname: bug-finder-${BF_FOLDER}\n" in (root / "compose.yaml").read_text(encoding="utf-8")
     fakes = tmp_path / "bin"
     fakes.mkdir()
-    for name, answer in {"docker": "$BF_FOLDER", "id": "1000", "stat": "1000"}.items():
+    for name, answer in {"docker": "$BF_FOLDER $BF_VERSION", "id": "1000", "stat": "1000"}.items():
         (fakes / name).write_text(f'#!/bin/sh\necho "{answer}"\n', encoding="utf-8")
         (fakes / name).chmod(0o755)
 
@@ -327,7 +327,8 @@ def test_each_folder_gets_its_own_docker_project(tmp_path: Path) -> None:
         shutil.copy(root / "bf", tmp_path / name)
     (tmp_path / "link").symlink_to(tmp_path / "one")
     one, two, link = (_folder_id(tmp_path / name) for name in ("one", "two", "link"))
-    assert len(one.strip()) == 8 and one != two
+    folder, images = one.split()
+    assert len(folder) == 8 and images == folder and one != two
     assert link == one
 
 

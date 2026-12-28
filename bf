@@ -16,8 +16,9 @@ export BF_RUNS_DIR="$data/runs"
 export BF_IDENTITY_DIR="${BF_IDENTITY_DIR:-$HOME/.config/bug-finder-identity}"
 BF_UID="$(id -u)"; BF_GID="$(id -g)"; BF_DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 export BF_UID BF_GID BF_DOCKER_GID
-# Part of the Docker project name, so two folders never touch each other's containers.
+# Part of the Docker project name and the image names, so two folders never touch each other's containers or code.
 BF_FOLDER="$(sha256sum <<< "$PWD" | cut -c1-8)"; export BF_FOLDER
+export BF_VERSION="${BF_VERSION:-$BF_FOLDER}"
 BF_SITE="$(cat "$data/current-site" 2>/dev/null || echo none)"
 export BF_SITE BF_SITE_DIR="$data/sites/$BF_SITE"
 
