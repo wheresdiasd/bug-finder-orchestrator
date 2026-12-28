@@ -185,7 +185,7 @@ def _run_test(
         docker_network=f"container:{website}",
         container_name=name,
         label=LABEL,
-        turnstile_stand_in=True,
+        turnstile_stand_in=settings.get("BF_TURNSTILE_STAND_IN") == "1",
     )
     exit_code, stdout, stderr, timeout_error = _run_with_heartbeat(
         cmd,
@@ -279,6 +279,7 @@ class RunnerServer(socketserver.ThreadingUnixStreamServer):
 def main() -> int:
     """Serve requests on a private socket file."""
     settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE")}
+    settings["BF_TURNSTILE_STAND_IN"] = os.getenv("BF_TURNSTILE_STAND_IN", "")
     free = free_copies(os.environ["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
     socket_path = Path(os.environ["BF_RUNNER_SOCKET"])
 

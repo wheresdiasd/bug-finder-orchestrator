@@ -61,6 +61,7 @@ services:
       BF_SANDBOX_IMAGE: bug-finder-sandbox:${BF_VERSION:-dev}
       BF_WEBSITE: ${COMPOSE_PROJECT_NAME}-website
       BF_COPIES: ${BF_COPIES:-5}
+      BF_TURNSTILE_STAND_IN: ${BF_TURNSTILE_STAND_IN:-1}
     volumes:
       - runner-socket:/run/bug-finder
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}

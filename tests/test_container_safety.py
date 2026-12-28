@@ -94,6 +94,8 @@ def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.
         _request(network="host"),
         _request(target_url="http://example.com"),
         _request(attempt_dir="/etc"),
+        _request(turnstile_stand_in=True),
+        _request(turnstile_stand_in=False),
         _request(action="exec"),
         _request(action="save"),
         _request(run_id="../../etc"),
@@ -129,6 +131,30 @@ def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.M
     assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
     with pytest.raises(runner_service.Refused, match="already exists"):
         runner_service.handle_request(_request(), settings, _free())
+
+
+def test_runner_turnstile_stand_in_controlled_by_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    def _fake(cmd: list[str], *_: Any) -> tuple[int, str, str, None]:
+        seen.append(cmd)
+        return 0, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    base_settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
+
+    assert runner_service.handle_request(_request(attempt=1), base_settings, _free())["exit_code"] == 0
+    assert "BF_TURNSTILE_STAND_IN=1" not in seen[-1]
+
+    disabled = {**base_settings, "BF_TURNSTILE_STAND_IN": "0"}
+    assert runner_service.handle_request(_request(attempt=2), disabled, _free())["exit_code"] == 0
+    assert "BF_TURNSTILE_STAND_IN=1" not in seen[-1]
+
+    enabled = {**base_settings, "BF_TURNSTILE_STAND_IN": "1"}
+    assert runner_service.handle_request(_request(attempt=3), enabled, _free())["exit_code"] == 0
+    cmd = seen[-1]
+    env_idx = cmd.index("BF_TURNSTILE_STAND_IN=1")
+    assert cmd[env_idx - 1 : env_idx + 1] == ["-e", "BF_TURNSTILE_STAND_IN=1"]
 
 
 def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
