@@ -41,7 +41,7 @@ This is the safest way to run it. A bug report or test script can't reach your k
 2. Build the images: `./bf build`
 3. Start a website branch: `./bf start test/waitlist-header-click`
 4. Analyse a report: `./bf run "The join button in the header does nothing"`
-5. Stop everything: `./bf stop`
+5. Stop it: `./bf stop`
 
 | Container | Has keys | Has internet | Controls Docker |
 |---|---|---|---|
@@ -51,6 +51,8 @@ This is the safest way to run it. A bug report or test script can't reach your k
 | Browser test (one per attempt) | No | No | No |
 
 Up to five browser tests run at the same time, each with its own copy of the website. Set `BF_COPIES` to a lower number on a computer with less than 16 GB of memory, then run `./bf stop` before the next `./bf start`. A browser test and its website copy share one private loopback connection, so the test opens `http://127.0.0.1:5173/` and nothing else. The runner restarts the copy before each test, so tests don't affect each other. Results are in `var/runs`, logs in `var/logs`. Cloudflare's bot check is replaced by a stand-in, because it needs the internet.
+
+Two folders, such as two git worktrees, can run at the same time. Each has its own images and containers, and `./bf` only touches those of its own folder, so run `./bf build` once in each. Every website copy uses about 0.9 GB of memory, so two folders with five copies each need about 9 GB before any browser opens. On a computer with 16 GB, use `BF_COPIES=2` for each. Run `./bf stop` before you move or rename a folder. If something is still running from a moved folder, or from before folders had their own names (`bug-finder`), find its name with `docker compose ls` and run `COMPOSE_PROJECT_NAME=<name> ./bf stop`.
 
 Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
 

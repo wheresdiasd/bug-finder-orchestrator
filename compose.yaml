@@ -1,5 +1,5 @@
 # Use ./bf rather than calling this directly: it fills in the folders and user IDs.
-name: bug-finder
+name: bug-finder-${BF_FOLDER}
 
 x-locked: &locked
   read_only: true

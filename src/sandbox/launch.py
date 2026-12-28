@@ -12,6 +12,7 @@ from typing import IO, Callable
 DEFAULT_SANDBOX_IMAGE = "bug-finder-playwright-sandbox:latest"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 30
 DEFAULT_MAX_TIMEOUT_SECONDS = 300
+SELF_STOP_SECONDS = DEFAULT_MAX_TIMEOUT_SECONDS + 30
 POLL_INTERVAL_SECONDS = 0.5
 MAX_RESULT_FILE_BYTES = 200 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024
@@ -70,7 +71,9 @@ def build_docker_command(
         cmd.extend(["-e", "BF_TURNSTILE_STAND_IN=1"])
     # Without a chosen network, Docker would give the script internet access.
     cmd.extend(["--network", docker_network or "none"])
-    cmd.extend([image, target_url, "/work/repro.py", "/work/artifacts"])
+    # If the program that started this test crashes, nothing else stops it, so it also stops itself.
+    cmd.extend(["--entrypoint", "timeout", image, "-s", "KILL", str(SELF_STOP_SECONDS)])
+    cmd.extend(["python3", "/app/container_entry.py", target_url, "/work/repro.py", "/work/artifacts"])
     return cmd
 
 
