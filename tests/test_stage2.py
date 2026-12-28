@@ -165,6 +165,7 @@ def test_every_way_in_is_tried_and_code_is_read_only_after_a_failure(repo: Path)
     prompts = ["\n".join(str(m.content) for m in sent) for _, sent in run.model.capture["structured_calls"]]
     assert all(MAP in prompt for prompt in prompts[:2]) and all("Joining does not work" in prompt for prompt in prompts[:2])
     assert MAP in run.model.capture["first_search_prompt"]
+    assert "missing code, quote the line next to where it belongs" in prompts[2]
     # The search is told what fails and what works, so it can compare them.
     question = next(m for m in run.model.capture["structured_calls"][-1][1] if m.type == "human").content
     assert "FAILED at 'see join-dialog'" in question and "open-header: every step worked" in question
@@ -321,21 +322,41 @@ def test_nothing_runs_without_a_feature_map_or_feature(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("file", "quote"),
+    ("file", "quote", "problem"),
     [
-        ("src/App.js", "onClick={openDialog}"),
-        ("src/Missing.js", QUOTE),
-        ("../outside.js", QUOTE),
-        ("feature_map.md", "`join-dialog` opens"),
-        ("src/App.js", ");"),
+        ("src/App.js", "onClick={openDialog}", "is not in that file"),
+        ("src/Missing.js", QUOTE, "not a source file"),
+        ("../outside.js", QUOTE, "not a source file"),
+        ("feature_map.md", "`join-dialog` opens", "not a source file"),
+        ("src/App.js", ");", "too short"),
     ],
 )
-def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: str) -> None:
+def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: str, problem: str) -> None:
     (repo.parent / "outside.js").write_text(QUOTE, encoding="utf-8")
-    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause(file, quote)])
+    bad = [_cause(file, quote), _cause(file, quote)]
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=bad)
     result = run.go()
     assert (result.bug_proven, result.guilty_files, result.stop_reason) == (True, [], "code_not_found")
     assert result.proceed_to_stage3 is False
+    assert run.asked().count("CodeCause") == 2, "asked again once, never more"
+    sent = run.model.capture["structured_calls"][-1][1][-1].content
+    assert file in sent and quote in sent and problem in sent
+
+
+def test_a_rejected_quote_is_explained_and_can_be_corrected(repo: Path) -> None:
+    found = [_cause(quote=");"), _cause()]
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=found)
+    result = run.go()
+    assert (result.stop_reason, result.guilty_files) == (None, ["src/App.js"])
+    # The rejected answer stays in the log, so a wrong rejection can be found later.
+    assert '"quote": ");"' in run.log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer", [CodeCause(reason="Not found."), CodeCause(causes=_cause().causes + _cause(quote=");").causes)])
+def test_the_ai_is_not_asked_again_without_a_reason(repo: Path, answer: CodeCause) -> None:
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[answer])
+    run.go()
+    assert run.asked().count("CodeCause") == 1
 
 
 def test_a_search_that_runs_out_of_steps_still_answers(repo: Path) -> None:

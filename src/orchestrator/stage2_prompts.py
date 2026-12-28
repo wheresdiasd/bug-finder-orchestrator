@@ -13,7 +13,8 @@ from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
 from src.sandbox.results import PageEvidence
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
-    "Give the code behind the failed step as CodeCause. Copy each quote exactly from a file you opened."
+    "Give the code behind the failed step as CodeCause. Copy each quote exactly from a file you opened. "
+    "If the mistake is missing code, quote the line next to where it belongs."
 )
 
 _MAX_ERROR_CHARS = 2000
@@ -164,3 +165,13 @@ def build_classify_diagnosis_messages(
         f"What failed:\n{_what_failed(shown)}",
     ]
     return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
+
+
+def build_quote_problem_message(problems: list[str]) -> HumanMessage:
+    """Tell the code search why its quotes were rejected, so it can answer once more."""
+    listed = "\n".join(f"- {problem}" for problem in problems)
+    return HumanMessage(content=(
+        f"Your quotes could not be confirmed:\n{listed}\n\n"
+        "Give the CodeCause again. Quote a longer line from the same piece of code, copied exactly from a file you opened. "
+        "Leave `causes` empty if you can't quote the code."
+    ))

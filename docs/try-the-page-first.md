@@ -93,7 +93,12 @@ We also compared three ways to handle a slow page: stop, try once more, or wait 
 
 All 15 bugs were proven. No run reported a bug that wasn't there, out of 9 where that could happen, and none ended as "could not test". The nine situations from the earlier round went from 4 of 18 to 12 of 12, with a different mix of repeats. The test cost $1.15, calculated from recorded usage and list prices. That includes 56 saved AI cases, of which 53 passed.
 
-In both misses the AI picked the right file, but its quoted line was shorter than 10 characters, so our check dropped the file.
+In both misses the AI picked the right file, but its quoted line was shorter than 10 characters, so our check dropped the file. We changed two things on 28 December:
+
+- When no quote can be confirmed, the app tells the AI why and asks once more.
+- If the mistake is missing code, the AI quotes the line next to where it belongs.
+
+Reruns then found the right file for both reports: the missing link in 2 of 2 runs after the second change, and the error message in 1 of 1 after the first. These are the same reports that showed us the problem, so they don't prove that new reports will work.
 
 Only 4 of the 20 cases ran twice, and we have not tested a site that somebody else built.
 
@@ -105,5 +110,4 @@ Only 4 of the 20 cases ran twice, and we have not tested a site that somebody el
 
 ## Still to do
 
-1. When a quoted line is too short, tell the AI why and ask once for a longer one.
-2. Build the part that plans and tests a fix.
+1. Build the part that plans and tests a fix.
