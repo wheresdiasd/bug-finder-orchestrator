@@ -6,7 +6,7 @@ Bug finder orchestrator is a Python agent pipeline that reproduces, classifies, 
 
 The pipeline processes incoming bug reports through five stages:
 
-1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the matching OpenAI model for each step.
+1. **Model routing.** An entrypoint accepts text and optional screenshots. Each step then uses its own model, set in `config/models.env` for containers.
 2. **Intent extraction.** LangChain structured output with Pydantic extracts `is_bug_report`, the target page, expected behavior, actual behavior, `possible_failure`, and `missing_info`. Gate 1 stops non-bugs (`not_a_bug`) and routes vague bug reports through `exploratory_fallback` using `possible_failure`.
 3. **Trying the page.** The model reads the report and the site's `feature_map.md`, and returns steps such as "click `menu-open`, see `menu-panel`". It never writes code. Our code rejects any element name that isn't in the map, then does the steps in a real browser, once for every way into the feature. If every step works, the run ends with `not_reproduced` and no model can change that.
 4. **Judging and finding the code.** When a step fails, a model decides whether it is the reported bug, a different problem or a setup problem. A plan that was wrong is corrected once. Only a proven bug starts the code search. Every file it names needs a line quoted from that file, and our code checks the quote. Everything else goes to human review with a `stop_reason`. A repository without a `feature_map.md` can't be tested.

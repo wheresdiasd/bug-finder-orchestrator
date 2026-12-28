@@ -1,6 +1,6 @@
 # VPS Container Sandbox Technical Design
 
-This document defines how the Bug Finder Orchestrator connects OpenAI models to disposable Playwright Docker containers on the Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), isolating untrusted model-generated browser tests from host secrets and services.
+This document defines how the Bug Finder Orchestrator connects OpenAI models to disposable Playwright Docker containers on the Hostinger KVM 4 VPS, isolating untrusted model-generated browser tests from host secrets and services.
 
 ## 1. Overview and Trust Boundaries
 
@@ -18,7 +18,7 @@ flowchart LR
     LLM["OpenAI API (gpt-6-luna / gpt-6.1-terra)"]
   end
 
-  subgraph VPS["Hostinger KVM 4 VPS (srv2261724.hstgr.cloud)"]
+  subgraph VPS["Hostinger KVM 4 VPS"]
     subgraph HOST["Trusted Control Plane (VPS Host)"]
       ENV["Certificate for Google Secret Manager"]
       ORCH["Orchestrator (Python + Deep Agents)"]
@@ -112,4 +112,4 @@ Inside the container, `src/sandbox/container_entry.py` wraps `repro.py` executio
 
 ## 6. VPS-First Development and Execution Workflow
 
-Heavy workloads (Docker builds, Playwright containers, `pytest` runs, and target applications such as `targets/oneup-landing`) execute directly on `srv2261724.hstgr.cloud` over SSH (`ControlMaster` multiplexed session), keeping the local Mac free of heavy Chromium and Docker processes.
+Heavy workloads (Docker builds, Playwright containers, `pytest` runs, and target applications such as `targets/oneup-landing`) execute directly on the server over SSH (`ControlMaster` multiplexed session), keeping the local Mac free of heavy Chromium and Docker processes.

@@ -14,7 +14,7 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
 | Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
 | Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Transitioning from local `repro_exec.py` (`STEP_HANDLERS`) to generated `repro.py` in Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](docs/vps-sandbox-design.md) |
-| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal` is not installed, add it if burst is needed |
+| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS, optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal` is not installed, add it if burst is needed |
 | Tracing and evaluations | LangSmith | LangSmith cloud | Installed (`langsmith>=0.16.0`), `@traceable` wired across Stages 1–2 and Docker sandbox |
 | Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
@@ -82,7 +82,7 @@ None of the streaming components are installed in the repository yet.
 
 ## VPS hosting and external triggers
 
-The always-on control plane and remote development environment live on a Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`, 4 vCPU, 16 GB RAM, 200 GB NVMe).
+The always-on control plane and remote development environment live on a Hostinger KVM 4 VPS (4 vCPU, 16 GB RAM, 200 GB NVMe).
 
 ```mermaid
 flowchart LR
