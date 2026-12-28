@@ -50,26 +50,29 @@ services:
     network_mode: none
     restart: unless-stopped
     stop_grace_period: 20s
-    mem_limit: 128m
-    cpus: 0.25
-    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 256
     tmpfs: ["/tmp:size=16m,mode=1777"]
     environment:
       BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
       BF_RUNS_DIR: ${BF_RUNS_DIR}
       BF_TARGET_URL: http://127.0.0.1:5173/
       BF_SANDBOX_IMAGE: bug-finder-sandbox:${BF_VERSION:-dev}
-      BF_SANDBOX_NETWORK: container:bug-finder-website
+      BF_WEBSITE: ${COMPOSE_PROJECT_NAME}-website
+      BF_COPIES: ${BF_COPIES:-5}
     volumes:
       - runner-socket:/run/bug-finder
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}
       - /var/run/docker.sock:/var/run/docker.sock
 
-  # No network at all. Browser tests join this container's private loopback, so they reach
-  # the site at 127.0.0.1 and nothing else: no internet, no server, no other containers.
+  # No network at all. A browser test joins the private loopback of one copy, so it reaches
+  # that copy at 127.0.0.1 and nothing else: no internet, no server, no other containers.
+  # Each copy serves one test at a time. Five was the fastest number without wrong results on
+  # 4 processor cores and 16 GB; with eight, pages loaded too slowly.
   website:
     image: bug-finder-website:${BF_SITE:-none}
-    container_name: bug-finder-website
+    scale: ${BF_COPIES:-5}
     network_mode: none
     restart: unless-stopped
     init: true

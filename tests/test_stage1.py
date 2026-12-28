@@ -186,7 +186,7 @@ def test_get_model_tiers_defaults_and_env_overrides(
 
     vision_default = get_model(StageName.EXTRACT_INTENT, has_image=True)
     triage_default = get_model(StageName.EXTRACT_INTENT, has_image=False)
-    repro_default = get_model("repro_classify", has_image=False)
+    repro_default = get_model("classify", has_image=False)
     plan_default = get_model(StageName.PLAN_FIX, has_image=False)
     verify_default = get_model("fix_verify", has_image=False)
 
@@ -205,7 +205,7 @@ def test_get_model_tiers_defaults_and_env_overrides(
     monkeypatch.setenv("CODING_MODEL", "openai:gpt-6.2-sol")
 
     assert get_model(StageName.EXTRACT_INTENT, has_image=True).model_name == "gpt-6.1-terra"
-    assert get_model(StageName.REPRO_CLASSIFY).model_name == "gpt-6-luna"
+    assert get_model(StageName.CLASSIFY).model_name == "gpt-6-luna"
     assert get_model("plan_fix").model_name == "gpt-6.2-sol"
     assert get_model(StageName.FIX_VERIFY).model_name == "gpt-6.2-sol"
 
@@ -318,7 +318,8 @@ def test_missing_image_file_raises_and_cli_runs(
     stdout_payload = json.loads(capsys.readouterr().out)
     assert stdout_payload["status"] == "complete"
     assert stdout_payload["intent"]["page"] == "/login"
-    assert len(log_file.read_text(encoding="utf-8").splitlines()) == 2
+    events = [json.loads(line)["event"] for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert events == ["stage_started", "stage_completed", "usage"]
 
 
 def test_non_bug_report_halts_before_stage2(tmp_path: Path) -> None:

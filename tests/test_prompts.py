@@ -34,8 +34,7 @@ def test_all_registered_prompts_load_with_valid_schema_and_sections() -> None:
     assert set(manifest.keys()) == {
         "extract_bug_intent",
         "investigate_codebase",
-        "generate_repro_script",
-        "reflect_repro_failure",
+        "plan_page_steps",
         "classify_bug_diagnosis",
     }
     for prompt_id, active_version in manifest.items():

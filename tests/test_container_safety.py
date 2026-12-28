@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import socket
-import socketserver
+import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,15 +26,19 @@ from src.sandbox.script_validator import ValidatedScript
 
 @pytest.fixture(autouse=True)
 def _no_real_docker(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runner_service, "reset_website", lambda network: None)
+    monkeypatch.setattr(runner_service, "reset_website", lambda name: None)
 
 
+REAL_RESET = runner_service.reset_website
 SCRIPT = ValidatedScript("def repro(page, target_url): pass\n")
 SETTINGS = {
     "BF_TARGET_URL": "http://127.0.0.1:5173/",
     "BF_SANDBOX_IMAGE": "sandbox:test",
-    "BF_SANDBOX_NETWORK": "container:site",
 }
+
+
+def _free(count: int = 1) -> queue.SimpleQueue[str]:
+    return runner_service.free_copies("site", count)
 
 
 def _request(**changes: Any) -> bytes:
@@ -89,6 +95,7 @@ def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.
         _request(target_url="http://example.com"),
         _request(attempt_dir="/etc"),
         _request(action="exec"),
+        _request(action="save"),
         _request(run_id="../../etc"),
         _request(run_id="0123456789ab\n"),
         _request(attempt=0),
@@ -115,13 +122,13 @@ def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
-    assert runner_service.handle_request(_request(), settings)["exit_code"] == 0
+    assert runner_service.handle_request(_request(), settings, _free())["exit_code"] == 0
     cmd = seen[0]
     assert cmd[-4:-2] == ["sandbox:test", "http://127.0.0.1:5173/"]
-    assert cmd[cmd.index("--network") + 1] == "container:site"
+    assert cmd[cmd.index("--network") + 1] == "container:site-1"
     assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
     with pytest.raises(runner_service.Refused, match="already exists"):
-        runner_service.handle_request(_request(), settings)
+        runner_service.handle_request(_request(), settings, _free())
 
 
 def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,8 +142,7 @@ def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.
     sock = tmp_path / "r.sock"
     runs = tmp_path / "runs"
     runs.mkdir()
-    server = socketserver.UnixStreamServer(str(sock), runner_service._Handler)
-    server.settings = {**SETTINGS, "BF_RUNS_DIR": str(runs)}  # type: ignore[attr-defined]
+    server = runner_service.RunnerServer(str(sock), {**SETTINGS, "BF_RUNS_DIR": str(runs)}, _free())
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     monkeypatch.setenv(runner_client.SOCKET_ENV, str(sock))
     monkeypatch.setenv("BF_TARGET_URL", "http://127.0.0.1:5173/")
@@ -145,14 +151,55 @@ def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.
         proof = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT)
         assert (proof.outcome, proof.failing_line) == (ReproOutcome.ASSERTION_FAILED, 3)
         assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT).outcome == ReproOutcome.ENV_ERROR
-        docker_runner.save_rejected_script(run / "attempt_2", "bad", "why")
-        assert (run / "attempt_2" / "repro.py").read_text() == "bad"
         with pytest.raises(ValueError, match="only tests"):
             run_in_docker("http://example.com/", run / "attempt_3", SCRIPT)
     finally:
         server.shutdown()
         server.server_close()
     assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", SCRIPT).outcome == ReproOutcome.ENV_ERROR
+
+
+def test_tests_run_together_but_never_share_a_website_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    both_running = threading.Barrier(2, timeout=5)
+    busy: list[str] = []
+    seen: list[str] = []
+
+    def _fake(cmd: list[str], *_: Any) -> tuple[int, str, str, None]:
+        site = cmd[cmd.index("--network") + 1]
+        assert site not in busy
+        busy.append(site)
+        seen.append(site)
+        both_running.wait()
+        busy.remove(site)
+        return 0, "", "", None
+
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
+    settings, free = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free(2)
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(lambda n: runner_service.handle_request(_request(attempt=n), settings, free), range(1, 5)))
+    assert [reply["exit_code"] for reply in replies] == [0] * 4
+    assert set(seen) == {"container:site-1", "container:site-2"}
+
+
+def test_a_website_copy_is_given_back_after_a_problem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _broken(name: str) -> None:
+        raise runner_service.Refused("website did not start")
+
+    monkeypatch.setattr(runner_service, "reset_website", _broken)
+    free = _free()
+    with pytest.raises(runner_service.Refused, match="did not start"):
+        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, free)
+    assert free.get_nowait() == "site-1"
+
+
+@pytest.mark.parametrize("problem", [subprocess.CalledProcessError(1, "docker"), subprocess.TimeoutExpired("docker", 30)])
+def test_a_missing_or_stuck_website_copy_is_named(monkeypatch: pytest.MonkeyPatch, problem: Exception) -> None:
+    def _docker(*_: Any, timeout: float, **__: Any) -> None:
+        raise problem
+
+    monkeypatch.setattr(runner_service.subprocess, "run", _docker)
+    with pytest.raises(runner_service.Refused, match="website copy site-2 did not restart"):
+        REAL_RESET("site-2")
 
 
 def test_oversized_output_is_stopped_and_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,7 +212,7 @@ def test_oversized_output_is_stopped_and_deleted(tmp_path: Path, monkeypatch: py
         return 0, "", "", None
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
-    reply = runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)})
+    reply = runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free())
     assert "too much data" in reply["timeout_error"]
     assert not (tmp_path / "0123456789ab" / "attempt_1" / "artifacts").exists()
 
@@ -177,7 +224,7 @@ def test_many_small_files_and_low_disk_are_refused(tmp_path: Path, monkeypatch: 
     assert runner_service.folder_too_big(tmp_path)
     monkeypatch.setattr(runner_service, "MIN_FREE_BYTES", 1 << 60)
     with pytest.raises(runner_service.Refused, match="disk"):
-        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)})
+        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free())
 
 
 def test_slow_and_departed_callers_do_not_hold_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +248,7 @@ def test_slow_and_departed_callers_do_not_hold_the_runner(tmp_path: Path, monkey
     ours.close()
     theirs.close()
     with pytest.raises(runner_service.Refused, match="caller left"):
-        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, lambda: True)
+        runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free(), lambda: True)
     assert not list(tmp_path.iterdir())
 
 
@@ -225,13 +272,6 @@ def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
     assert proof.failing_line is None
     assert len(proof.failing_statement or "") <= 2000
     proof.model_dump_json()
-
-
-def test_failure_to_save_a_rejected_script_does_not_end_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(runner_client.SOCKET_ENV, str(tmp_path / "missing.sock"))
-    docker_runner.save_rejected_script(tmp_path / "0123456789ab" / "attempt_1", "bad", "why")
 
 
 def test_compose_does_not_override_the_model_file() -> None:

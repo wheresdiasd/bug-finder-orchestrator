@@ -204,17 +204,3 @@ def run_in_docker(
         failing_line=failing_line,
         failing_statement=failing_statement,
     )
-
-
-def save_rejected_script(attempt_dir: Path, repro_code: str, error: str) -> None:
-    """Keep a script that failed validation for later review, without running it."""
-    if runner_socket() is not None:
-        try:
-            request("save", attempt_dir, repro_code)
-        except RunnerError as exc:
-            _logger.warning("Could not save the rejected script: %s", exc)
-        return
-    artifacts = attempt_dir / "artifacts"
-    artifacts.mkdir(parents=True, exist_ok=True)
-    (attempt_dir / "repro.py").write_text(repro_code, encoding="utf-8")
-    (artifacts / "error.txt").write_text(error, encoding="utf-8")

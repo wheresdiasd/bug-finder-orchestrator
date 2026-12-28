@@ -1,4 +1,4 @@
-"""Unit tests for container evidence capture, failing frame extraction, and precondition checks."""
+"""Unit tests for container evidence capture, failing frame extraction."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from src.sandbox.container_entry import (
     _record_network_response,
     run_container_repro,
 )
-from src.sandbox.script_validator import is_precondition_assertion
 
 
 class _FakeLocator:
@@ -83,133 +82,6 @@ def test_evidence_js_checks_visibility_and_sorts_visible_alerts_first() -> None:
     assert "visibleItems" in STATUS_AND_ALERTS_JS
     assert "hiddenItems" in STATUS_AND_ALERTS_JS
     assert "visibleItems.concat(hiddenItems).slice(0, maxItems)" in STATUS_AND_ALERTS_JS
-
-
-def test_is_precondition_assertion_cases() -> None:
-    """AST precondition helper distinguishes pre-action/enabled checks from post-action assertions."""
-    pre_click_enabled = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    btn = page.get_by_role('button', name='Save')\n"
-        "    expect(btn).to_be_enabled()\n"
-        "    btn.click()\n"
-    )
-    assert is_precondition_assertion(pre_click_enabled, 5) is True
-    assert is_precondition_assertion(pre_click_enabled, 6) is False
-
-    no_click_enabled = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.get_by_role('button', name='Save')).to_be_enabled()\n"
-    )
-    assert is_precondition_assertion(no_click_enabled, 4) is True
-
-    no_click_editable = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.get_by_label('Email')).to_be_editable()\n"
-    )
-    assert is_precondition_assertion(no_click_editable, 4) is True
-
-    no_click_attached = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.locator('#submit')).to_be_attached()\n"
-    )
-    assert is_precondition_assertion(no_click_attached, 4) is True
-
-    no_click_visible = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.get_by_role('heading')).to_be_visible()\n"
-    )
-    assert is_precondition_assertion(no_click_visible, 4) is False
-
-    aria_disabled_before_click = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    btn = page.get_by_role('button', name='Save')\n"
-        "    expect(btn).to_have_attribute('aria-disabled', 'true')\n"
-        "    expect(btn).not_to_have_attribute('aria-disabled', 'true')\n"
-        "    expect(btn).to_have_attribute(name='disabled', value='')\n"
-        "    btn.click()\n"
-    )
-    assert is_precondition_assertion(aria_disabled_before_click, 5) is True
-    assert is_precondition_assertion(aria_disabled_before_click, 6) is True
-    assert is_precondition_assertion(aria_disabled_before_click, 7) is True
-
-    no_click_aria_disabled = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.locator('#save')).not_to_have_attribute('aria-disabled', 'true')\n"
-    )
-    assert is_precondition_assertion(no_click_aria_disabled, 4) is True
-
-    pre_click_visible = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    expect(page.get_by_role('dialog')).to_be_visible()\n"
-        "    page.get_by_role('button', name='Open').click()\n"
-    )
-    assert is_precondition_assertion(pre_click_visible, 4) is True
-
-    post_click_text = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    page.get_by_role('button', name='Save').click()\n"
-        "    expect(page.locator('#result')).to_have_text('Saved')\n"
-    )
-    assert is_precondition_assertion(post_click_text, 5) is False
-
-    post_click_visible = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    page.get_by_role('button', name='Open').click()\n"
-        "    expect(page.get_by_role('dialog')).to_be_visible()\n"
-    )
-    assert is_precondition_assertion(post_click_visible, 5) is False
-
-    post_click_enabled = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    page.goto(target_url)\n"
-        "    page.get_by_label('Name').fill('Alice')\n"
-        "    expect(page.get_by_role('button', name='Save')).to_be_enabled()\n"
-    )
-    assert is_precondition_assertion(post_click_enabled, 5) is False
-
-    multiline_pre_click = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    expect(\n"
-        "        page.get_by_role('button', name='Save')\n"
-        "    ).to_be_enabled()\n"
-        "    page.get_by_role('button', name='Save').click()\n"
-    )
-    assert is_precondition_assertion(multiline_pre_click, 4) is True
-
-    assert is_precondition_assertion(pre_click_enabled, None) is False
-    assert is_precondition_assertion("def broken(:\n", 1) is False
-
-
-def test_is_precondition_assertion_module_fallback() -> None:
-    """When repro() is absent, module-level statements are inspected."""
-    code = (
-        "expect(page.locator('#save')).to_be_enabled()\n"
-        "page.locator('#save').click()\n"
-    )
-    assert is_precondition_assertion(code, 1) is True
-    assert is_precondition_assertion(code, 2) is False
 
 
 def test_extract_failing_frame_finds_script_line_and_statement(tmp_path: Path) -> None:

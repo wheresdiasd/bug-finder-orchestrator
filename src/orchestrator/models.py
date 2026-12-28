@@ -19,7 +19,6 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Any
 
@@ -67,8 +66,6 @@ CODING_MODEL = "openai:gpt-6.1-terra"
 # AWS Bedrock (install `uv sync --extra bedrock`; requires AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)
 # CODING_MODEL = "bedrock_converse:global.anthropic.claude-sonnet-5-6"
 
-_logger = logging.getLogger(__name__)
-
 OPENAI_COMPAT_PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
     "kimi": ("KIMI_API_KEY", "https://api.moonshot.cn/v1"),
@@ -81,14 +78,12 @@ OPTIONAL_PROVIDER_EXTRAS: dict[str, str] = {
     "google_genai": "google",
 }
 DEFAULT_MAX_RETRIES = 2
-_DISABLE_SENTINELS = frozenset({"none", "off", "false", "disabled", "0"})
 
 STAGE_TIERS: dict[StageName, str] = {
     StageName.EXTRACT_INTENT: "triage",
     StageName.INVESTIGATE: "triage",
     StageName.REPRODUCE: "triage",
     StageName.CLASSIFY: "triage",
-    StageName.REPRO_CLASSIFY: "triage",
     StageName.PLAN_FIX: "coding",
     StageName.FIX_VERIFY: "coding",
 }
@@ -182,47 +177,6 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
         max_retries=kwargs.pop("max_retries", DEFAULT_MAX_RETRIES),
         **kwargs,
     )
-
-
-def resolve_reflect_model_name() -> str | None:
-    """Return the canonical `provider:model` spec for reflection, or None to reuse repro model."""
-    raw = (os.getenv("REFLECT_MODEL") or "").strip()
-    if not raw or raw.lower() in _DISABLE_SENTINELS:
-        return None
-    return _normalize_spec(raw)
-
-
-def get_reflect_model(default_model: Any = None) -> Any:
-    """Instantiate the REFLECT_MODEL override when configured, otherwise return default_model."""
-    spec = resolve_reflect_model_name()
-    if spec is None:
-        return default_model
-    return get_model_by_spec(spec, timeout=60)
-
-
-def get_stronger_repro_model(primary_spec: str | None = None) -> tuple[Any, str] | None:
-    """Return (model, normalized_spec) for a distinct stronger repro fallback model, or None.
-
-    An explicit REPRO_FALLBACK_MODEL must work. The implicit default is skipped when unusable
-    (for example, no key for that provider), because most runs never need it.
-    """
-    env_override = (os.getenv("REPRO_FALLBACK_MODEL") or "").strip()
-    if env_override.lower() in _DISABLE_SENTINELS:
-        return None
-    raw_spec = env_override or resolve_model_name(StageName.PLAN_FIX)
-    if not raw_spec:
-        return None
-    normalized = _normalize_spec(raw_spec)
-    primary_raw = (primary_spec or "").strip() or resolve_model_name(StageName.REPRODUCE)
-    if normalized == _normalize_spec(primary_raw):
-        return None
-    try:
-        return get_model_by_spec(normalized, timeout=120), normalized
-    except Exception as exc:
-        if env_override:
-            raise
-        _logger.warning("Continuing without fallback model %s (%s).", normalized, type(exc).__name__)
-        return None
 
 
 def structured_output(llm: Any, schema: type[Any]) -> Any:

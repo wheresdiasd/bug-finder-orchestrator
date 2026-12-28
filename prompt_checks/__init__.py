@@ -1,9 +1,6 @@
-"""Deterministic contract and guardrail checks for versioned prompts.
+"""Fixed checks on saved AI cases: reading a report, planning page steps, judging a failure, and finding code.
 
-These checks verify hard pipeline outcomes (Gate 1 routing, Gate 2A escalation
-vs file/selector hits, AST safety of generated Playwright scripts, and Gate 2B
-triage tags) against synthetic cases. They are NOT real-trace behavioral evals
-or LLM-as-a-judge benchmarks.
+They compare a model's answer with an expected answer. They do not show how the whole tool does on a real site.
 """
 
 from prompt_checks.checks import (
@@ -11,7 +8,7 @@ from prompt_checks.checks import (
     check_case,
     check_classify_bug_diagnosis,
     check_extract_bug_intent,
-    check_generate_repro_script,
+    check_plan_page_steps,
     check_investigate_codebase,
     make_langsmith_checkers,
 )
@@ -33,7 +30,7 @@ __all__ = [
     "check_case",
     "check_classify_bug_diagnosis",
     "check_extract_bug_intent",
-    "check_generate_repro_script",
+    "check_plan_page_steps",
     "check_investigate_codebase",
     "load_dataset",
     "make_langsmith_checkers",

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -41,14 +42,15 @@ MAX_ATTEMPT_FILES = 2000
 MIN_FREE_BYTES = 10 * 1024**3
 MIN_FREE_INODES = 100_000
 WEBSITE_READY_SECONDS = 60
+DOCKER_SECONDS = 30
 
 
 class Refused(ValueError):
     """The request is not one this runner allows."""
 
 
-def parse_request(raw: bytes) -> tuple[str, str, int, str]:
-    """Return (action, run_id, attempt, script), or raise Refused."""
+def parse_request(raw: bytes) -> tuple[str, int, str]:
+    """Return (run_id, attempt, script), or raise Refused."""
     if len(raw) > MAX_REQUEST_BYTES:
         raise Refused("request too large")
     try:
@@ -58,7 +60,7 @@ def parse_request(raw: bytes) -> tuple[str, str, int, str]:
     if not isinstance(data, dict) or set(data) != FIELDS:
         raise Refused("only action, run_id, attempt and script are accepted")
     action, run_id, attempt, script = data["action"], data["run_id"], data["attempt"], data["script"]
-    if action not in ("run", "save"):
+    if action != "run":
         raise Refused("unknown action")
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
         raise Refused("bad run_id")
@@ -72,7 +74,7 @@ def parse_request(raw: bytes) -> tuple[str, str, int, str]:
         raise Refused("bad script") from None
     if size > MAX_SCRIPT_BYTES:
         raise Refused("script too large")
-    return action, run_id, attempt, script
+    return run_id, attempt, script
 
 
 def prepare_attempt(runs_dir: Path, run_id: str, attempt: int, script: str) -> Path:
@@ -118,37 +120,57 @@ def folder_too_big(folder: Path) -> bool:
     return False
 
 
-def reset_website(network: str) -> None:
-    """Restart the website so signups and rate limits from one test never affect the next."""
-    name = network.removeprefix("container:")
-    if name == network:
-        return
-    subprocess.run(["docker", "restart", "--time", "3", name], capture_output=True, check=True)
-    deadline = time.monotonic() + WEBSITE_READY_SECONDS
-    while time.monotonic() < deadline:
-        health = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Health.Status}}", name], capture_output=True, text=True, check=True
-        )
-        if health.stdout.strip() == "healthy":
-            return
-        time.sleep(0.5)
-    raise Refused("website did not start")
+def free_copies(website: str, count: int) -> queue.SimpleQueue[str]:
+    """Return the website copies that no test is using. Compose numbers them from 1."""
+    free: queue.SimpleQueue[str] = queue.SimpleQueue()
+    for number in range(1, count + 1):
+        free.put(f"{website}-{number}")
+    return free
+
+
+def reset_website(name: str) -> None:
+    """Restart one website copy so signups and rate limits from one test never affect the next."""
+
+    def _docker(*args: str) -> str:
+        done = subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=DOCKER_SECONDS)
+        return done.stdout.strip()
+
+    try:
+        _docker("restart", "--time", "3", name)
+        deadline = time.monotonic() + WEBSITE_READY_SECONDS
+        while time.monotonic() < deadline:
+            if _docker("inspect", "-f", "{{.State.Health.Status}}", name) == "healthy":
+                return
+            time.sleep(0.5)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"website copy {name} did not restart") from exc
+    raise Refused(f"website copy {name} did not become ready")
 
 
 def handle_request(
-    raw: bytes, settings: dict[str, str], caller_gone: Callable[[], bool] = lambda: False
+    raw: bytes, settings: dict[str, str], free: queue.SimpleQueue[str], caller_gone: Callable[[], bool] = lambda: False
 ) -> dict[str, Any]:
-    """Validate one request, run it with fixed settings, and return the raw container result."""
-    action, run_id, attempt, script = parse_request(raw)
+    """Validate one request, wait for a free website copy, and test it. No two tests share a copy."""
+    run_id, attempt, script = parse_request(raw)
+    website = free.get()
+    print(f"run {run_id} attempt {attempt}: uses {website}", flush=True)
+    try:
+        return _run_test(run_id, attempt, script, website, settings, caller_gone)
+    finally:
+        free.put(website)
+
+
+def _run_test(
+    run_id: str, attempt: int, script: str, website: str, settings: dict[str, str], caller_gone: Callable[[], bool]
+) -> dict[str, Any]:
+    """Run one test with fixed settings and return the raw container result."""
     runs_dir = Path(settings["BF_RUNS_DIR"])
     if caller_gone():
         raise Refused("caller left")
     if disk_is_low(runs_dir):
         raise Refused("server disk is nearly full")
     attempt_dir = prepare_attempt(runs_dir, run_id, attempt, script)
-    if action == "save":
-        return {"saved": True}
-    reset_website(settings["BF_SANDBOX_NETWORK"])
+    reset_website(website)
 
     def _should_stop() -> str | None:
         if folder_too_big(attempt_dir) or disk_is_low(runs_dir):
@@ -160,7 +182,7 @@ def handle_request(
         settings["BF_TARGET_URL"],
         attempt_dir,
         image=settings["BF_SANDBOX_IMAGE"],
-        docker_network=settings["BF_SANDBOX_NETWORK"],
+        docker_network=f"container:{website}",
         container_name=name,
         label=LABEL,
         turnstile_stand_in=True,
@@ -229,7 +251,8 @@ class _Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         conn: socket.socket = self.request
         try:
-            reply = handle_request(read_request(conn), self.server.settings, lambda: _caller_gone(conn))  # type: ignore[attr-defined]
+            server: RunnerServer = self.server  # type: ignore[assignment]
+            reply = handle_request(read_request(conn), server.settings, server.free, lambda: _caller_gone(conn))
         except Refused as exc:
             reply = {"refused": str(exc)}
         except Exception as exc:  # Keep serving, and tell the caller only the kind of failure.
@@ -243,9 +266,20 @@ class _Handler(socketserver.BaseRequestHandler):
             pass
 
 
+class RunnerServer(socketserver.ThreadingUnixStreamServer):
+    """Answer each request in its own thread. The free website copies limit how many tests run."""
+
+    daemon_threads = True  # A running test must not delay a stop; its container is removed there.
+
+    def __init__(self, socket_path: str, settings: dict[str, str], free: queue.SimpleQueue[str]) -> None:
+        self.settings, self.free = settings, free
+        super().__init__(socket_path, _Handler)
+
+
 def main() -> int:
-    """Serve requests one at a time on a private socket file."""
-    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE", "BF_SANDBOX_NETWORK")}
+    """Serve requests on a private socket file."""
+    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE")}
+    free = free_copies(os.environ["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
     socket_path = Path(os.environ["BF_RUNNER_SOCKET"])
 
     def _stop(*_: Any) -> None:
@@ -255,8 +289,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _stop)
     remove_leftovers()
     socket_path.unlink(missing_ok=True)
-    with socketserver.UnixStreamServer(str(socket_path), _Handler) as server:
-        server.settings = settings  # type: ignore[attr-defined]
+    with RunnerServer(str(socket_path), settings, free) as server:
         socket_path.chmod(0o600)
         print("runner ready", flush=True)
         server.serve_forever()

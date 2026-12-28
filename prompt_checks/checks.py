@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from src.sandbox.script_validator import validate_repro_script
+from src.orchestrator.page_steps import CHECKS
 
 
 class CheckResult(BaseModel):
@@ -43,6 +42,9 @@ def check_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -
         scores["possible_failure_present"] = (
             1.0 if bool(str(intent.get("possible_failure", "")).strip()) else 0.0
         )
+    if "failing_step_known" in expected:
+        unknown = str(intent.get("possible_failure", "")).lower().startswith("unknown step")
+        scores["failing_step_not_guessed"] = 1.0 if unknown != bool(expected["failing_step_known"]) else 0.0
     if expected.get("expected_page_keywords"):
         page_lower = str(intent.get("page", "")).lower()
         scores["page_keyword_hit"] = (
@@ -52,92 +54,53 @@ def check_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -
 
 
 def check_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
-    """Check Stage 2 classification output and deterministic Gate 2B enforcement."""
+    """Check the judgement of a failed step, and that Gate 2 follows from it."""
     diag = output.get("diagnosis") or {}
     scores: dict[str, float] = {
-        "gate_2b_proceed_exact": 1.0 if bool(output.get("proceed_to_stage3")) == bool(expected["proceed_to_stage3"]) else 0.0,
+        "bug_proven_exact": 1.0 if bool(output.get("bug_proven")) == bool(expected["bug_proven"]) else 0.0,
     }
-    if "reproduced" in expected:
-        scores["reproduced_exact"] = 1.0 if bool(diag.get("reproduced")) == bool(expected["reproduced"]) else 0.0
     if "allowed_tags" in expected:
         scores["triage_tag_allowed"] = 1.0 if diag.get("triage_tag") in expected["allowed_tags"] else 0.0
     if "matches_report" in expected:
         matches = diag.get("proof_match") == "same_failure"
         scores["proof_match_exact"] = 1.0 if matches == bool(expected["matches_report"]) else 0.0
-    if "min_confidence" in expected or "max_confidence" in expected:
-        confidence = float(diag.get("confidence", 0.0))
-        in_bounds = True
-        if "min_confidence" in expected:
-            in_bounds = in_bounds and confidence >= float(expected["min_confidence"])
-        if "max_confidence" in expected:
-            in_bounds = in_bounds and confidence <= float(expected["max_confidence"])
-        scores["confidence_calibrated"] = 1.0 if in_bounds else 0.0
+    if "min_confidence" in expected:
+        clear = float(diag.get("confidence", 0.0)) >= float(expected["min_confidence"])
+        scores["confidence_calibrated"] = 1.0 if clear else 0.0
     return _build_result(scores)
 
 
-def check_generate_repro_script(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
-    """Check generated Playwright repro.py via AST safety rules and locator heuristics."""
-    code = str(output.get("code") or "")
-    scores: dict[str, float] = {}
-    extra_details: list[str] = []
+def check_plan_page_steps(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+    """Check that the plan can run and uses and checks the elements the report is about."""
+    plan = output.get("plan") or {}
+    ways = plan.get("ways_in") or []
+    if not expected["expect_plan"]:
+        clean = not ways and bool(str(plan.get("cannot_test", "")).strip())
+        return _build_result({"says_it_cannot_test": 1.0 if clean else 0.0})
 
-    if expected.get("must_pass_ast", True):
-        ast_error = validate_repro_script(code)
-        scores["ast_valid"] = 1.0 if ast_error is None else 0.0
-        if ast_error is not None:
-            extra_details.append(f"AST validation error: {ast_error}")
-
-    if expected.get("must_use_expect", True):
-        scores["uses_expect"] = 1.0 if "expect(" in code else 0.0
-
-    if expected.get("forbid_blind_first", True):
-        scores["no_blind_first"] = 1.0 if ".first" not in code else 0.0
-
-    if expected.get("expected_tokens"):
-        code_lower = code.lower()
-        scores["token_hit"] = (
-            1.0 if any(str(tok).lower() in code_lower for tok in expected["expected_tokens"]) else 0.0
-        )
-
-    return _build_result(scores, extra_details=extra_details)
+    problem = output.get("problem")
+    steps = [step for way in ways for step in way["steps"]] + (plan.get("then") or [])
+    used = {step["name"] for step in steps}
+    checked = {step["name"] for step in steps if step["action"] in {check.value for check in CHECKS}}
+    scores = {
+        "can_run": 1.0 if problem is None else 0.0,
+        "uses_the_feature": 1.0 if set(expected["must_use"]) <= used else 0.0,
+        "checks_the_result": 1.0 if set(expected.get("must_check", [])) <= checked else 0.0,
+    }
+    return _build_result(scores, [problem] if problem else None)
 
 
 def check_investigate_codebase(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
-    """Check codebase investigation findings and Gate 2A escalation behavior."""
-    summary = output.get("summary") or {}
-    expect_findings = bool(expected["expect_findings"])
-    scores: dict[str, float] = {
-        "gate_2a_exact": 1.0 if bool(output.get("proceed_to_reproduce")) == expect_findings else 0.0,
-    }
-
-    if expect_findings:
-        findings = summary.get("findings") or {}
-        guilty_files = [str(f) for f in (findings.get("guilty_files") or [])]
-        normalized_files = {f.lstrip("/") for f in guilty_files} | {Path(f).name for f in guilty_files}
-        expected_files = {str(f).lstrip("/") for f in expected["expected_files_any"]}
-        scores["guilty_file_hit"] = 1.0 if (normalized_files & expected_files) else 0.0
-
-        if expected.get("expected_selectors_any"):
-            joined_selectors = " ".join(str(s) for s in (findings.get("selectors") or [])).lower()
-            scores["selector_hit"] = (
-                1.0
-                if any(str(sel).lower() in joined_selectors for sel in expected["expected_selectors_any"])
-                else 0.0
-            )
-        if "expected_route" in expected:
-            scores["route_match"] = 1.0 if findings.get("route") == expected["expected_route"] else 0.0
-    else:
-        clean = summary.get("findings") is None and bool(str(summary.get("reason", "")).strip())
-        scores["clean_escalation"] = 1.0 if clean else 0.0
-
-    return _build_result(scores)
+    """Check that the first confirmed file is the one with the mistake."""
+    files = [cause["file"] for cause in output.get("causes") or []]
+    return _build_result({"first_file_exact": 1.0 if files[:1] == [expected["first_file"]] else 0.0})
 
 
 _CHECKERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], CheckResult]] = {
     "extract_bug_intent": check_extract_bug_intent,
-    "investigate_codebase": check_investigate_codebase,
-    "generate_repro_script": check_generate_repro_script,
+    "plan_page_steps": check_plan_page_steps,
     "classify_bug_diagnosis": check_classify_bug_diagnosis,
+    "investigate_codebase": check_investigate_codebase,
 }
 
 

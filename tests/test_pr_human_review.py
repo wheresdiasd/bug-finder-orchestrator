@@ -23,6 +23,7 @@ def _areas(path: str, *lines: str, sign: str = "+") -> set[str]:
     ("compose.yaml", "  read_only: true", "-", "Sandbox isolation"),
     ("bf", "docker run -v /:/host x", "+", "Sandbox isolation"),
     (".dockerignore", "!.env", "+", "Sandbox isolation"),
+    ("src/orchestrator/page_steps.py", "x = 1", "+", "Gates and permissions"),
     ("src/orchestrator/gates.py", "CODE_BUG_TAGS = frozenset(TriageTag)", "+", "Gates and permissions"),
     ("src/orchestrator/repo_agent.py", "x = 1", "-", "Gates and permissions"),
     (".github/workflows/ci.yml", "x", "+", "Safety checks"),
@@ -41,7 +42,7 @@ def test_flags_sensitive_changes(path: str, line: str, sign: str, area: str) -> 
 
 @pytest.mark.parametrize(("path", "line"), [
     ("src/orchestrator/inputs.py", "total = price + tax"),
-    ("src/orchestrator/repro_exec.py", "validate(code)"),
+    ("src/orchestrator/state.py", "validate(code)"),
     ("docs/guide.md", "Never use pytest.mark.skip here"),
     ("tests/test_x.py", "    assert total == 80"),
     ("src/new.py", "API_KEY = os.getenv(name)"),

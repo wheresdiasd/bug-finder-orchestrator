@@ -41,7 +41,7 @@ RULES = [
     Rule("Sandbox isolation", "AI-written code runs here, so a mistake can expose the host.",
          path=r"^src/sandbox/|^docker/|(^|/)(Dockerfile[^/]*|\.dockerignore|(docker-)?compose[^/]*\.ya?ml)$|^bf$"),
     Rule("Gates and permissions", "This decides which runs continue and what the model can touch.",
-         path=r"(^|/)(gates|repo_agent)\.py$"),
+         path=r"(^|/)(gates|repo_agent|page_steps)\.py$"),
     Rule("Safety checks", "This can weaken the checks applied to later changes.",
          path=r"^\.github/|(^|/)CODEOWNERS$|^\.claude/|^\.agents/|^prompt_checks/"
               r"|(^|/)(conftest|test_protections|test_container_safety)\.py$"),

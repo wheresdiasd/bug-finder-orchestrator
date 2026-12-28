@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain_core.callbacks import get_usage_metadata_callback
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
@@ -66,13 +67,19 @@ def main(argv: list[str] | None = None) -> int:
     report = BugReportInput(text=args.text, image_path=args.image)
     state = create_initial_state(report)
     logger = EventLogger(args.log_file) if args.log_file else None
-    output = _run_pipeline(
-        state,
-        repo_path=args.repo_path,
-        target_url=args.target_url,
-        artifacts_dir=args.artifacts_dir,
-        logger=logger,
-    )
+    with get_usage_metadata_callback() as usage:
+        try:
+            output = _run_pipeline(
+                state,
+                repo_path=args.repo_path,
+                target_url=args.target_url,
+                artifacts_dir=args.artifacts_dir,
+                logger=logger,
+            )
+        finally:
+            # Also logged when the run fails, because those calls are charged too.
+            if logger is not None:
+                logger.log(state["run_id"], "run", "usage", {"models": usage.usage_metadata})
     print(output if isinstance(output, str) else json.dumps(output, indent=2))
     return 0
 
