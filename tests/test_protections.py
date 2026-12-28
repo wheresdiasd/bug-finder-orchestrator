@@ -91,6 +91,8 @@ def test_tracing_needs_no_env_file() -> None:
     settings = SERVICES["bug-finder"]["environment"]
     assert settings["LANGSMITH_TRACING"] == "${LANGSMITH_TRACING:-true}"
     assert settings["LANGSMITH_PROJECT"] == "${LANGSMITH_PROJECT:-bug-finder-orchestrator}"
+    # The LangSmith account is in the EU, and its key is refused at the default US address.
+    assert settings["LANGSMITH_ENDPOINT"] == "${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}"
 
 
 def _launch(tmp_path: Path) -> subprocess.CompletedProcess[str]:

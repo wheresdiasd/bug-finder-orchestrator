@@ -30,9 +30,10 @@ services:
       # No keys here: Docker would show them to anyone who can inspect the container.
       BF_KEY_SOURCE: google
       BF_GOOGLE_CREDENTIALS: /run/identity/credential-config.json
-      # Not secret, so the values live here. Set either one in the shell to change it for one run.
+      # Not secret, so the values live here. Set one in the shell to change it for one run.
       LANGSMITH_TRACING: ${LANGSMITH_TRACING:-true}
       LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-bug-finder-orchestrator}
+      LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}
     volumes:
       - runner-socket:/run/bug-finder:ro
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro
