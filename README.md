@@ -6,7 +6,7 @@ Bug finder orchestrator is a Python agent pipeline that reproduces, classifies, 
 
 The pipeline processes incoming bug reports through five stages:
 
-1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the matching OpenAI model for each step.
+1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the configured provider and model for each step (`config/models.env` uses `google_genai` and `anthropic` by default for `./bf` container runs; `OPENAI_API_KEY` is the host/non-`./bf` default in `src/orchestrator/models.py`).
 2. **Intent extraction.** LangChain structured output with Pydantic extracts `is_bug_report`, the target page, expected behavior, actual behavior, `possible_failure`, and `missing_info`. Gate 1 stops non-bugs (`not_a_bug`) and routes vague bug reports through `exploratory_fallback` using `possible_failure`.
 3. **Trying the page.** The model reads the report and the site's `feature_map.md`, and returns steps such as "click `menu-open`, see `menu-panel`". It never writes code. Our code rejects any element name that isn't in the map, then does the steps in a real browser, once for every way into the feature. If every step works, the run ends with `not_reproduced` and no model can change that.
 4. **Judging and finding the code.** When a step fails, a model decides whether it is the reported bug, a different problem or a setup problem. A plan that was wrong is corrected once. Only a proven bug starts the code search. Every file it names needs a line quoted from that file, and our code checks the quote. Everything else goes to human review with a `stop_reason`. A repository without a `feature_map.md` can't be tested.
@@ -31,7 +31,7 @@ flowchart LR
 - Python 3.11 or newer (`3.12` in `.python-version`)
 - [uv](https://docs.astral.sh/uv/)
 - Node.js 18 or newer for Playwright browsers
-- An OpenAI API key
+- API key(s) for your configured model providers (`config/models.env` uses `google_genai` and `anthropic` by default; `OPENAI_API_KEY` is the host/non-`./bf` default)
 
 ## Run in containers
 
@@ -56,7 +56,7 @@ Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
 
 ## Setup
 
-1. Copy the environment template and set `OPENAI_API_KEY` in `.env`:
+1. Copy the environment template and set your provider API key(s) in `.env` (`GOOGLE_API_KEY`/`GEMINI_API_KEY` and `ANTHROPIC_API_KEY` for `./bf` defaults from `config/models.env`; `OPENAI_API_KEY` for host/non-`./bf` defaults):
 
 ```bash
 cp .env.example .env
@@ -72,4 +72,12 @@ uv sync
 
 ```bash
 uv run playwright install chromium
+```
+
+## Tests
+
+Run the test suite with:
+
+```bash
+uv run --no-sync pytest -q
 ```

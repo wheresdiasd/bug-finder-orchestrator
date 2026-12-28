@@ -1,6 +1,6 @@
 # Bug Finder Orchestrator tech stack
 
-This document lists the languages, libraries, hosting locations, and open decisions for the Bug Finder Orchestrator. It reflects the current dependencies in `pyproject.toml`, the rules in `GEMINI.md`, and the system layout in `docs/architecture_v2.png`.
+This document lists the languages, libraries, hosting locations, and open decisions for the Bug Finder Orchestrator. It reflects the current dependencies in `pyproject.toml` and the system layout in `docs/architecture_v2.png`.
 
 ## Stack summary
 
@@ -8,14 +8,14 @@ This document lists the languages, libraries, hosting locations, and open decisi
 | --- | --- | --- | --- |
 | Language and runtime | Python 3.11 or newer, Node.js 18 or newer | Local machine and sandbox containers | Configured (`3.12` in `.python-version`, `>=3.11` in `pyproject.toml`) |
 | Dependency manager | `uv` | Local machine and CI | Configured in `pyproject.toml` and `uv.lock` |
-| Model provider and hosting | OpenAI API (default) via LangChain `init_chat_model` | OpenAI cloud (swappable per tier) | Installed via `langchain>=0.3.0`, `langchain-openai>=0.3.0` |
-| Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | Installed (`langchain>=0.3.0`, `deepagents>=0.7.49`) |
-| State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 via `deepagents` |
+| Model provider and hosting | Multi-provider via LangChain `init_chat_model` (`config/models.env` defaults to `google_genai` + `anthropic`; host/non-`./bf` defaults to `openai`) | External provider APIs (swappable per tier/stage) | Installed via `langchain>=1.0.0`, `langchain-openai>=1.4.1`, `langchain-anthropic>=1.5.1`, `langchain-google-genai>=4.3.2`, `langchain-ollama>=1.1.0` |
+| Agent framework | LangChain and LangChain Deep Agents (`deepagents`) | Runs inside the orchestrator process | Installed (`langchain>=1.0.0`, `deepagents>=0.7.49`) |
+| State machine orchestration | LangGraph (via `deepagents`) | Runs inside the orchestrator process | Active in Stage 2 (`langgraph>=1.0.0`) |
 | Structured output schemas | Pydantic v2 | Runs inside the orchestrator process | Installed via `pydantic>=2.9.0` |
 | Codebase retrieval | `feature_map.md` and `deepagents` `FilesystemMiddleware` | Runs inside the execution sandbox | Implemented in `src/orchestrator/repo_agent.py` (`FilesystemBackend(virtual_mode=True)` + `FilesystemPermission`). No vector database is used |
-| Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Transitioning from local `repro_exec.py` (`STEP_HANDLERS`) to generated `repro.py` in Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](docs/vps-sandbox-design.md) |
-| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree`, optional `ModalSandbox` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`), optional Modal burst | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](docs/vps-sandbox-design.md); `modal` is not installed, add it if burst is needed |
-| Tracing and evaluations | LangSmith | LangSmith cloud | Installed (`langsmith>=0.16.0`), `@traceable` wired across Stages 1–2 and Docker sandbox |
+| Browser verification | Playwright and Chromium | Inside per-run Docker containers on VPS | Compiled from validated `PagePlan` via `src/orchestrator/page_steps.py` into Docker (`playwright>=1.49.0`); see [vps-sandbox-design.md](vps-sandbox-design.md) |
+| Execution sandboxes | Per-run Docker (`--rm`), `FilesystemBackend` / `git worktree` | Hostinger KVM 4 VPS (`srv2261724.hstgr.cloud`) | Per-run Dockerized Playwright design defined in [vps-sandbox-design.md](vps-sandbox-design.md) |
+| Tracing and evaluations | LangSmith | LangSmith cloud | Installed (`langsmith>=0.16.0,<0.17`), `@traceable` wired across Stages 1–2 and Docker sandbox |
 | Audit event log | Append-only JSONL file, later database | Outside the execution sandbox | Implemented in `src/orchestrator/event_logger.py` (JSONL); database backend planned |
 | Real-time streaming layer | Redis Streams and SSE server | External service outside the sandbox | Planned. Not yet added to `pyproject.toml` |
 | Live timeline UI | Web frontend consuming `text/event-stream` | Browser client | Planned. Framework and host are open decisions |
@@ -28,7 +28,7 @@ Configuration values load from a local `.env` file through `python-dotenv>=1.0.1
 
 ## Model hosting and routing
 
-Models are hosted by external API providers (OpenAI by default). The orchestrator does not self-host model weights.
+Models are hosted by external API providers (`config/models.env` defaults to `google_genai` and `anthropic` for `./bf` container runs; `src/orchestrator/models.py` defaults to `openai` for host/non-`./bf` runs). The orchestrator does not self-host model weights.
 
 Every stage requests its client through a centralized `src/orchestrator/models.py` router backed by LangChain's provider-agnostic `init_chat_model(...)` with built-in request timeouts (`60s` for vision/triage, `120s` for coding) and retries (`max_retries=2`). The router picks a model based on the stage task:
 
@@ -36,11 +36,11 @@ Every stage requests its client through a centralized `src/orchestrator/models.p
 - Fast model for intent extraction, investigation, reproduction, and triage classification.
 - Coding model for fix planning and patch generation.
 
-Default model identifiers in `src/orchestrator/models.py` are `openai:gpt-6-luna` for vision and triage and `openai:gpt-6.1-terra` for coding. Override any tier via `VISION_MODEL`, `TRIAGE_MODEL`, or `CODING_MODEL` (or legacy `OPENAI_*_MODEL`) in `.env` using `provider:model` syntax (bare names default to `openai:`).
+Default model identifiers for host/non-`./bf` runs live in `src/orchestrator/models.py` (`openai:gpt-6-luna` for vision/triage and `openai:gpt-6.1-terra` for coding), while `./bf` container runs load `config/models.env` (`google_genai` + `anthropic` by default). Override any tier via `VISION_MODEL`, `TRIAGE_MODEL`, or `CODING_MODEL` (or stage overrides such as `EXTRACT_INTENT_MODEL`, `INVESTIGATE_MODEL`, `REPRODUCE_MODEL`, `CLASSIFY_MODEL`) using `provider:model` syntax (bare names default to `openai:`).
 
 ## Agent orchestration and schemas
 
-LangChain provides the model wrappers through `langchain>=0.3.0` and `langchain-core>=0.3.0`. Pydantic v2 (`pydantic>=2.9.0`) defines typed contracts such as `BugIntent`, `InvestigationSummary`, `ReproPlan`, `DiagnosticReport`, and `FixPlan`, enforced with `with_structured_output`.
+LangChain provides the model wrappers through `langchain>=1.0.0` and `langchain-core>=1.6.11`. Pydantic v2 (`pydantic>=2.9.0`) defines typed contracts such as `BugIntent`, `PagePlan`, `DiagnosticReport`, `CodeCause`, and gate result `Stage2Result` (`src/orchestrator/gates.py`), enforced with `with_structured_output`.
 
 Stages pass a shared state dictionary containing `intent`, `diagnosis`, `fix_plan`, and `scratchpad` instead of a growing chat transcript.
 
@@ -57,10 +57,10 @@ Declarative `FilesystemPermission` rules run first-match-wins:
 
 ## Browser verification and execution sandboxes
 
-Playwright (`playwright>=1.49.0`) with Chromium runs LLM-generated `repro.py` scripts inside disposable per-run Docker containers on the VPS, replacing custom `STEP_HANDLERS` and declarative `ReproPlan` steps. See [vps-sandbox-design.md](docs/vps-sandbox-design.md) for the full container specification, trust boundaries, and exit code contract.
+Playwright (`playwright>=1.49.0`) with Chromium runs `repro.py` scripts compiled from validated `PagePlan` objects by `src/orchestrator/page_steps.py` inside disposable per-run Docker containers on the VPS. Deterministic stage gating lives in `src/orchestrator/gates.py` (`Stage2Result`). See [vps-sandbox-design.md](vps-sandbox-design.md) for the full container specification, trust boundaries, and exit code contract.
 
-- **Hard no-host-execution rule:** Never execute LLM-generated Playwright scripts directly on the Mac or VPS host. All generated scripts must run inside `docker run --rm` with `--read-only`, `--tmpfs /tmp`, `--cap-drop=ALL`, `--user pwuser`, `--memory=2g`, `--cpus=1`, no mounted secrets, and never `--network=host`.
-- **Exit code and typed proof contract:** `src/sandbox/container_entry.py` maps execution results to strict exit codes (`0` = `passed`, `1` = `assertion_failed`, `2` = `script_error`, `3` = `env_error`). The host wrapper parses those exit codes plus per-attempt artifacts (`attempt_N/` with `console.json`, `network_errors.json`, `failure.png`, `trace.zip`) into a validated `ReproProof`.
+- **Hard no-host-execution rule:** Never execute LLM-generated Playwright scripts directly on the Mac or VPS host. All generated scripts must run inside `docker run --rm` with `--read-only`, `--tmpfs /tmp`, `--cap-drop=ALL`, `--user` set to host `uid:gid` (`pwuser` fallback in `src/sandbox/launch.py:20-21`), `--memory=2g`, `--cpus=1`, no mounted secrets, and never `--network=host`.
+- **Exit code and typed proof contract:** `src/sandbox/container_entry.py` maps execution results to strict exit codes (`0` = `passed`, `1` = `assertion_failed`, `2` = `script_error`, `3` = `env_error`, `4` = `boundary_blocked`) with `30s` idle (`DEFAULT_IDLE_TIMEOUT_SECONDS = 30`) and `300s` max (`DEFAULT_MAX_TIMEOUT_SECONDS = 300`) timeouts tracked via `.heartbeat`. The host wrapper parses those exit codes plus per-attempt artifacts (`attempt_N/` with `.heartbeat`, `console.json`, `network_errors.json`, `error.txt`, `failure.png`, `page_evidence.json`, `result.json`, `trace.zip`) into a validated `ReproProof`.
 - **Write isolation and optional cloud burst:** Stage 4 isolates code edits inside a detached `git worktree` (with `shutil.copytree` fallback for non-git fixtures) or disposable container before enabling `read_only=False` on `FilesystemBackend(virtual_mode=True)`. `langchain-modal` `ModalSandbox` remains an optional cloud burst target (`modal` is not installed today).
 
 ## Observability, evaluations, and telemetry
@@ -95,7 +95,7 @@ flowchart LR
   MCP <--> DB["Postgres + pgvector + tsvector (VPS)"]
 ```
 
-- **Secret and network boundaries:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers (and optional `ModalSandbox` runs for burst scale) never mount host secrets and never use `--network=host`; see [vps-sandbox-design.md](docs/vps-sandbox-design.md) for full container lockdown specs (no concurrency cap is enforced yet).
+- **Secret and network boundaries:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Disposable per-run Docker containers never mount host secrets and never use `--network=host`; `./bf` caps concurrent website copies at `BF_COPIES:-5` in `compose.yaml`. See [vps-sandbox-design.md](vps-sandbox-design.md) for full container lockdown specs.
 - **Webhook security.** External triggers are planned only after Stages 3 and 4 work from the CLI. When enabled, the FastAPI receiver verifies webhook HMAC signatures with `hmac.compare_digest` and a replay window, enforces a repo, actor, and trigger-label allowlist, returns `202 Accepted`, and hands execution to background workers.
 - **Ingress.** Cloudflare Tunnel (`cloudflared`) exposes the receiver over HTTPS without opening inbound ports `80` or `443` on `ufw`.
 
@@ -129,18 +129,15 @@ The repository template in `.env.example` defines current credentials. Planned i
 
 | Variable | Service | Required for | Status in `.env.example` |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | OpenAI API | All LLM and vision calls | Present |
-| `VISION_MODEL` / `TRIAGE_MODEL` / `CODING_MODEL` | Any LangChain provider | Optional per-tier `provider:model` overrides (legacy `OPENAI_*_MODEL` also supported) | Present, commented out |
+| `OPENAI_API_KEY` | OpenAI API | Host/non-`./bf` default provider | Present |
+| `GOOGLE_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` | Google Gemini / Anthropic | `./bf` container defaults (`config/models.env`) | Present, commented out |
+| `VISION_MODEL` / `TRIAGE_MODEL` / `CODING_MODEL` | Any LangChain provider | Optional per-tier `provider:model` overrides (container runs read `config/models.env`) | Present, commented out |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | LangSmith | Nested tracing across stages, `deepagents`, and Docker sandbox | Present in `.env.example` |
-| `MODAL_TOKEN_ID` | Modal | Optional burst Modal Sandboxes | Present, commented out |
-| `MODAL_TOKEN_SECRET` | Modal | Optional burst Modal Sandboxes | Present, commented out |
 | `REDIS_URL` | Redis Streams | Queueing jobs and streaming stage events | Planned, not yet added |
 | `DATABASE_URL` | Postgres + `pgvector` | Persistent memory store and audit log | Planned, not yet added |
 
 ## Open hosting and architecture decisions
 
-These choices are not finalized yet and remain open for you to decide:
-
-- **Model IDs per tier.** Specific OpenAI model names for vision, triage, and coding stages.
+- **Model IDs per tier (resolved):** Configured in `src/orchestrator/models.py` (host/non-`./bf` defaults) and `config/models.env` (`./bf` container runs: `google_genai` + `anthropic`).
 - **Frontend stack and host.** Framework and hosting platform for the Live Timeline UI.
 - **Burst sandbox threshold.** When to keep per-run sandboxes in Docker on KVM 4 versus bursting to `langchain-modal` `ModalSandbox`.
