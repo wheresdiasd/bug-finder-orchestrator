@@ -9,7 +9,7 @@ OpenAI never connects to the VPS or to any sandbox container. All model calls ar
 The orchestrator acts as the trusted bridge between two untrusted or stateless boundaries:
 
 - **OpenAI Cloud (stateless LLM):** Receives prompts, guilty files, and sanitized artifacts over HTTPS; returns structured JSON or Playwright `repro.py` text.
-- **VPS Host (trusted control plane):** Holds `.env` (`OPENAI_API_KEY`, `chmod 600`), runs Python + `deepagents`, stages per-run directories under `/tmp/runs/<run_id>/`, and launches containers.
+- **VPS Host (trusted control plane):** Holds the certificate that signs the bug finder in to Google, and no key file. Runs Python + `deepagents`, stages per-run directories under `/tmp/runs/<run_id>/`, and launches containers.
 - **Per-Run Docker Network (disposable execution plane):** Runs one throwaway Playwright container per attempt against either a staging URL or an isolated target app container on a per-run Docker bridge network.
 
 ```mermaid
@@ -20,7 +20,7 @@ flowchart LR
 
   subgraph VPS["Hostinger KVM 4 VPS (srv2261724.hstgr.cloud)"]
     subgraph HOST["Trusted Control Plane (VPS Host)"]
-      ENV[".env (OPENAI_API_KEY, chmod 600)"]
+      ENV["Certificate for Google Secret Manager"]
       ORCH["Orchestrator (Python + Deep Agents)"]
       RUNDIR["Per-Run Dir (/tmp/runs/run_id/attempt_N/)"]
     end
@@ -31,7 +31,7 @@ flowchart LR
     end
   end
 
-  ENV -. "read by host only" .-> ORCH
+  ENV -. "read by the orchestrator only" .-> ORCH
   ORCH <-->|"Outbound HTTPS (prompts, code, results)"| LLM
   ORCH -->|"1. write repro.py"| RUNDIR
   ORCH -->|"2. docker run --rm -v attempt_N"| BOX
@@ -43,7 +43,7 @@ flowchart LR
 ## 2. Secret and Network Isolation Rules
 
 1. **No host execution of generated scripts:** Never run LLM-generated `repro.py` directly on the Mac or VPS host. Containerized execution is mandatory.
-2. **Host-only secrets:** `.env` stays on the VPS host (`chmod 600`) for the orchestrator process only. Never mount `.env`, `.git`, SSH keys, or pass `OPENAI_API_KEY` into a Playwright container.
+2. **Keys only in the orchestrator:** It reads its keys from Google when it starts and keeps them in memory. Never mount the certificate folder, `.env`, `.git` or SSH keys into a Playwright container, and never pass a model key to one.
 3. **Never use `--network=host`:** Passing `--network=host` exposes VPS-local services (Redis, Postgres, FastAPI receivers, metadata endpoints) to untrusted code. Connect containers only to a staging URL or a dedicated per-run Docker bridge network shared with the target app container. When no network is chosen (`PLAYWRIGHT_DOCKER_NETWORK` outside `./bf`), the container gets none.
 4. **No VPS concurrency cap for now:** Worker concurrency stays uncapped while validating the single-run and end-to-end Stages 1 to 4 pipeline; revisit container limits when adding webhook queues.
 

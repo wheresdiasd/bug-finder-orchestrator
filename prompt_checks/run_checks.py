@@ -13,8 +13,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import (
     DATASETS_DIR,
@@ -31,6 +29,7 @@ from prompt_checks.reporting import (
     summarize_outcomes,
 )
 from prompt_checks.targets import run_check_target
+from src.orchestrator.keys import load_keys
 from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
@@ -288,6 +287,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Only the real command reads .env. Importing or testing main() must never load real keys.
-    load_dotenv()
+    # Only the real command loads keys. Importing or testing main() must never load real ones.
+    load_keys()
     raise SystemExit(main())

@@ -365,13 +365,13 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
     assert captured["kwargs"]["metadata"]["model"] == "google_genai:gemini-2.5-flash"
 
 
-def test_commands_do_not_load_env_when_called_from_tests(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only `python -m ...` may read .env. Tests calling main() must never see real keys."""
+def test_commands_do_not_load_keys_when_called_from_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only `python -m ...` may load keys. Tests calling main() must never see real ones."""
     from prompt_checks import run_checks
     from src.orchestrator import cli
 
     for module in (run_checks, cli):
-        monkeypatch.setattr(module, "load_dotenv", lambda *a, **k: pytest.fail("loaded .env"))
+        monkeypatch.setattr(module, "load_keys", lambda: pytest.fail("loaded keys"))
         with pytest.raises(SystemExit):
             module.main(["--help"])
 
