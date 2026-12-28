@@ -75,7 +75,6 @@ OPTIONAL_PROVIDER_EXTRAS: dict[str, str] = {
     "groq": "groq",
     "bedrock_converse": "bedrock",
     "bedrock": "bedrock",
-    "google_genai": "google",
 }
 DEFAULT_MAX_RETRIES = 2
 
