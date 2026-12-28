@@ -414,6 +414,17 @@ def _write_result_json(
     (artifacts_dir / "result.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _launch_browser(playwright: Any) -> Any:
+    """Launch headless Chromium, falling back to system Chrome if bundled binary is absent."""
+    args = ["--disable-gpu", "--disable-dev-shm-usage"]
+    try:
+        return playwright.chromium.launch(headless=True, args=args)
+    except PlaywrightError as exc:
+        if "executable" not in str(exc).lower():
+            raise
+        return playwright.chromium.launch(headless=True, channel="chrome", args=args)
+
+
 def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path) -> int:
     """Execute repro.py in headless Chromium, write artifacts safely, and return exit code."""
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -439,9 +450,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
     try:
         with sync_playwright() as playwright:
             try:
-                browser = playwright.chromium.launch(
-                    headless=True, args=["--disable-gpu", "--disable-dev-shm-usage"]
-                )
+                browser = _launch_browser(playwright)
                 context = browser.new_context()
                 if os.getenv("BF_TURNSTILE_STAND_IN") == "1":
                     context.route(

@@ -6,11 +6,18 @@ import json
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from demo_app.server import create_server
-from src.sandbox.container_entry import EXIT_ASSERTION_FAILED, run_container_repro
+from src.sandbox.container_entry import (
+    EXIT_ASSERTION_FAILED,
+    _launch_browser,
+    run_container_repro,
+)
 from src.sandbox.results import PageEvidence
 from src.sandbox.script_validator import ValidatedScript
 
@@ -89,3 +96,39 @@ def test_container_entry_captures_promo_bug_artifacts(demo_server_url: str, tmp_
         entry.get("status") == 500 and "/api/apply-promo" in entry.get("url", "")
         for entry in network_errors
     ), f"Expected 500 on /api/apply-promo, got: {network_errors}"
+
+
+def test_launch_browser_falls_back_to_system_chrome_when_bundled_missing() -> None:
+    """_launch_browser uses bundled Chromium first and falls back to channel='chrome' only when missing."""
+    calls: list[dict[str, Any]] = []
+
+    def _ok_launch(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return "bundled-browser"
+
+    assert _launch_browser(SimpleNamespace(chromium=SimpleNamespace(launch=_ok_launch))) == "bundled-browser"
+    assert calls == [{"headless": True, "args": ["--disable-gpu", "--disable-dev-shm-usage"]}]
+
+    calls.clear()
+
+    def _missing_bundled(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        if "channel" not in kwargs:
+            raise PlaywrightError("Executable doesn't exist at /ms-playwright/chrome")
+        return "system-chrome"
+
+    assert _launch_browser(SimpleNamespace(chromium=SimpleNamespace(launch=_missing_bundled))) == "system-chrome"
+    assert calls == [
+        {"headless": True, "args": ["--disable-gpu", "--disable-dev-shm-usage"]},
+        {"headless": True, "channel": "chrome", "args": ["--disable-gpu", "--disable-dev-shm-usage"]},
+    ]
+
+    calls.clear()
+
+    def _other_error(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        raise PlaywrightError("Sandbox launch crashed with SIGTRAP")
+
+    with pytest.raises(PlaywrightError, match="SIGTRAP"):
+        _launch_browser(SimpleNamespace(chromium=SimpleNamespace(launch=_other_error)))
+    assert len(calls) == 1
