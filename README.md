@@ -31,13 +31,13 @@ flowchart LR
 - Python 3.11 or newer (`3.12` in `.python-version`)
 - [uv](https://docs.astral.sh/uv/)
 - Node.js 18 or newer for Playwright browsers
-- An OpenAI API key
+- Outside containers: a key for each model provider you use (OpenAI by default)
 
 ## Run in containers
 
 This is the safest way to run it. A bug report or test script can't reach your keys, the server or the internet through the browser test.
 
-1. Put your model keys in `.env` (copy `.env.example`). Model choices go in `config/models.env`.
+1. Set up the certificate described in [Keys](#keys). Model choices go in `config/models.env`.
 2. Build the images: `./bf build`
 3. Start a website branch: `./bf start test/waitlist-header-click`
 4. Analyse a report: `./bf run "The join button in the header does nothing"`
@@ -54,9 +54,51 @@ Up to five browser tests run at the same time, each with its own copy of the web
 
 Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
 
-## Setup
+Runs are recorded in LangSmith, in the project `bug-finder-orchestrator`. The settings are in `compose.yaml`, because they aren't secret. To turn recording off for one run, put `LANGSMITH_TRACING=false` before `./bf run`.
 
-1. Copy the environment template and set `OPENAI_API_KEY` in `.env`:
+## Keys
+
+In containers, the bug finder reads its own keys from Google Secret Manager each time it starts. The server then holds no file with an app key in it, only a certificate, and nobody can see a key by inspecting the container.
+
+The bug finder shows Google a certificate to prove which app it is. Google answers with short-lived access to only these keys:
+
+| Name in the code | Name in Google |
+|---|---|
+| `ANTHROPIC_API_KEY` | `bug-finder-prod-anthropic-api-key` |
+| `GEMINI_API_KEY` | `bug-finder-prod-gemini-api-key` |
+| `LANGSMITH_API_KEY` | `bug-finder-prod-langsmith-api-key` |
+
+If a key is missing, empty or refused, the run stops and says which one. It never tries another source. Containers can therefore use only Anthropic and Gemini models.
+
+### Set up the certificate
+
+`./bf run` looks in `~/.config/bug-finder-identity`. To use another folder, set `BF_IDENTITY_DIR` to its full path. User ID 1000 must be able to read these four files:
+
+| File | What it is | Secret |
+|---|---|---|
+| `private-key.pem` | Proves the certificate is ours | Yes |
+| `certificate.pem` | Says which app this is | No |
+| `certificate-config.json` | Says where the two files above are | No |
+| `credential-config.json` | Says which Google setup to sign in to | No |
+
+Only the `bug-finder` container gets this folder. It sees it read only, at `/run/identity`, so the paths inside both JSON files start with that. Never put the private key of the authority that signed the certificate in this folder.
+
+The certificate script on the server fills in the Google project number in `credential-config.json`. The project id is in `src/orchestrator/keys.py`.
+
+### Replace a key or the certificate
+
+- **A key:** add a new version in Google, then change its version number in `src/orchestrator/keys.py` and run `./bf build`.
+- **The certificate:** Google accepts one for at most 390 days. `./bf run` warns you during the last 30. Make a new one in a new folder and add its authority to Google next to the old one. Test it with `BF_IDENTITY_DIR=<new folder> ./bf run "..."`, then switch folders and remove the old authority from Google.
+
+### Remove an old `.env`
+
+Containers no longer get keys from `.env`. Docker Compose still reads other settings from it, such as `BF_COPIES` and `LANGSMITH_TRACING`. Before you delete it, check that those match the defaults in `compose.yaml`.
+
+## Run without containers
+
+Use this for development. Here the keys come from your shell or a local `.env`, not from Google.
+
+1. Copy the environment template and set your keys in `.env`:
 
 ```bash
 cp .env.example .env
@@ -73,3 +115,11 @@ uv sync
 ```bash
 uv run playwright install chromium
 ```
+
+4. Say where the keys come from when you run a command. There is no default, because a run on the wrong keys is hard to notice:
+
+```bash
+BF_KEY_SOURCE=env uv run python -m src.orchestrator.cli --help
+```
+
+`python -m prompt_checks.run_checks` needs `BF_KEY_SOURCE=env` too.
