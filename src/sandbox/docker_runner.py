@@ -14,7 +14,6 @@ from langsmith import traceable
 
 from pydantic import ValidationError
 
-from src.orchestrator.stage2_schemas import PageEvidence, ReproOutcome, ReproProof
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_TIMEOUT_SECONDS,
@@ -23,6 +22,7 @@ from src.sandbox.launch import (
     _run_with_heartbeat,
     build_docker_command,
 )
+from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
 from src.sandbox.script_validator import ValidatedScript
@@ -204,17 +204,3 @@ def run_in_docker(
         failing_line=failing_line,
         failing_statement=failing_statement,
     )
-
-
-def save_rejected_script(attempt_dir: Path, repro_code: str, error: str) -> None:
-    """Keep a script that failed validation for later review, without running it."""
-    if runner_socket() is not None:
-        try:
-            request("save", attempt_dir, repro_code)
-        except RunnerError as exc:
-            _logger.warning("Could not save the rejected script: %s", exc)
-        return
-    artifacts = attempt_dir / "artifacts"
-    artifacts.mkdir(parents=True, exist_ok=True)
-    (attempt_dir / "repro.py").write_text(repro_code, encoding="utf-8")
-    (artifacts / "error.txt").write_text(error, encoding="utf-8")

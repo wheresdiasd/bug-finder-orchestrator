@@ -11,7 +11,6 @@ class StageName(str, Enum):
     INVESTIGATE = "investigate"
     REPRODUCE = "reproduce"
     CLASSIFY = "classify"
-    REPRO_CLASSIFY = "repro_classify"
     PLAN_FIX = "plan_fix"
     FIX_VERIFY = "fix_verify"
 
@@ -53,7 +52,7 @@ class BugIntent(BaseModel):
     expected_behavior: str = Field(description="Behavior the user expected.")
     actual_behavior: str = Field(description="Observed buggy behavior.")
     possible_failure: str = Field(
-        description="Most likely failure hypothesis to probe in Stage 2."
+        description="What could fail. Lists every possible step when the report does not say which one failed."
     )
     missing_info: list[str] = Field(
         default_factory=list,

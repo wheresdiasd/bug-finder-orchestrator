@@ -1,0 +1,97 @@
+"""Dependencies go one way: the orchestrator uses the sandbox, never the reverse."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+SANDBOX_FILES = sorted((ROOT / "src" / "sandbox").glob("*.py"))
+SANDBOX_MODULES = ["src.sandbox" if f.stem == "__init__" else f"src.sandbox.{f.stem}" for f in SANDBOX_FILES]
+FORBIDDEN = "src.orchestrator"
+MISSING_EXIT = 3
+# Import one module first in a clean interpreter, and name the package when one is absent.
+IMPORT_CODE = (
+    "import importlib, sys\n"
+    "try:\n"
+    "    importlib.import_module(sys.argv[1])\n"
+    "except ModuleNotFoundError as exc:\n"
+    "    print(exc.name)\n"
+    f"    sys.exit({MISSING_EXIT})\n"
+)
+
+
+def _imported_names(source: str) -> set[str]:
+    """Every module named by an import statement, at any depth, as an absolute dotted name."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            # A relative import inside src/sandbox resolves against the src package.
+            base = node.module or ""
+            if node.level:
+                base = ".".join(["src", "sandbox"][: 3 - node.level] + ([base] if base else []))
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+    return found
+
+
+def _is_forbidden(name: str) -> bool:
+    return name == FORBIDDEN or name.startswith(FORBIDDEN + ".")
+
+
+@pytest.mark.parametrize("path", SANDBOX_FILES, ids=lambda p: p.name)
+def test_sandbox_never_imports_the_orchestrator(path: Path) -> None:
+    bad = sorted(name for name in _imported_names(path.read_text(encoding="utf-8")) if _is_forbidden(name))
+    assert not bad, f"{path.name} imports {bad}; the sandbox must not depend on the orchestrator."
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import src.orchestrator",
+        "import src.orchestrator.gates as g",
+        "from src.orchestrator.stage2_schemas import ReproProof",
+        "from src import orchestrator",
+        "from .. import orchestrator",
+        "from ..orchestrator.gates import Stage2Result",
+        "def f():\n    from src.orchestrator import gates\n",
+    ],
+)
+def test_the_import_check_catches_every_form(source: str) -> None:
+    assert any(_is_forbidden(name) for name in _imported_names(source))
+
+
+@pytest.fixture(scope="module")
+def fresh_imports() -> dict[str, subprocess.Popen[str]]:
+    """Start one fresh interpreter per sandbox module, all at once, so the wait is one import long."""
+    return {
+        module: subprocess.Popen(
+            [sys.executable, "-c", IMPORT_CODE, module],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for module in SANDBOX_MODULES
+    }
+
+
+@pytest.mark.parametrize("module", SANDBOX_MODULES)
+def test_sandbox_module_imports_first_in_a_fresh_process(
+    module: str, fresh_imports: dict[str, subprocess.Popen[str]]
+) -> None:
+    process = fresh_imports[module]
+    stdout, stderr = process.communicate(timeout=60)
+    if process.returncode == MISSING_EXIT:
+        missing = stdout.strip().split(".")[0]
+        # Skip only when the package is truly absent here; a broken import of our own code must fail.
+        if missing != "src" and importlib.util.find_spec(missing) is None:
+            pytest.skip(f"{module} needs '{missing}', which is not installed on this host.")
+    assert process.returncode == 0, f"import {module} failed in a fresh process:\n{stdout}{stderr}"

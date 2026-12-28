@@ -7,14 +7,16 @@ from typing import Any
 
 from src.orchestrator.classify import run_classify
 from src.orchestrator.investigate import run_investigate
-from src.orchestrator.models import get_model
+from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.page_steps import plan_problem
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
-from src.orchestrator.repro_exec import _strip_code_fences
+from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
-from src.orchestrator.stage2_prompts import build_repro_script_messages
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof, ReproScript
+from src.orchestrator.stage2_prompts import build_page_plan_messages
+from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan, ProofMatch, TriageTag, WayResult
 from src.orchestrator.state import create_initial_state
+from src.sandbox.results import ReproOutcome, ReproProof
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -35,52 +37,48 @@ def run_check_target(
         result = run_stage1(state, model=model, prompt_version=prompt_version)
         return result.model_dump(mode="json")
 
-    if prompt_id == "classify_bug_diagnosis":
-        state = create_initial_state(
-            BugReportInput(text=inputs["intent"].get("actual_behavior", "check"))
-        )
-        state["intent"] = BugIntent.model_validate(inputs["intent"])
-        state["scratchpad"]["investigation"] = InvestigationSummary.model_validate(
-            inputs["investigation"]
-        ).model_dump(mode="json")
-        state["scratchpad"]["repro_proof"] = ReproProof.model_validate(
-            inputs["proof"]
-        ).model_dump(mode="json")
-        result = run_classify(state, model=model, prompt_version=prompt_version)
-        return result.model_dump(mode="json")
+    state = create_initial_state(BugReportInput(text=inputs.get("report") or inputs["intent"]["actual_behavior"]))
+    state["intent"] = BugIntent.model_validate(inputs["intent"])
 
-    if prompt_id == "generate_repro_script":
-        prompt = load_prompt("generate_repro_script", version=prompt_version)
+    if prompt_id == "plan_page_steps":
+        feature_map = load_feature_map((repo_root_base / inputs["repo_path"]).resolve())
+        prompt = load_prompt(prompt_id, version=prompt_version)
         stamp_prompt_metadata(prompt)
-        messages = build_repro_script_messages(
-            prompt.body,
-            BugIntent.model_validate(inputs["intent"]),
-            InvestigationSummary.model_validate(inputs["investigation"]),
-            prior_error=inputs.get("prior_error"),
+        plan = structured_output(model or get_model(StageName.REPRODUCE), PagePlan).invoke(
+            build_page_plan_messages(prompt.body, state["report"].text, state["intent"], feature_map)
         )
-        script = (model or get_model(StageName.REPRODUCE)).with_structured_output(
-            ReproScript
-        ).invoke(messages)
-        if script is None:
-            raise RuntimeError("Reproduce script generation returned no structured ReproScript.")
-        cleaned_code = _strip_code_fences(script.code)
-        return {"summary": script.summary, "code": cleaned_code}
+        problem = plan_problem(plan, feature_map) if plan.ways_in else None
+        return {"plan": plan.model_dump(mode="json"), "problem": problem}
+
+    if prompt_id == "classify_bug_diagnosis":
+        proof = ReproProof.model_validate(inputs["proof"])
+        lines = [line.strip() for line in inputs["script"].splitlines()]
+        body = [line for line in lines[lines.index(next(x for x in lines if x.startswith("def repro"))) + 1 :] if line]
+        failed = body.index(proof.failing_statement) if proof.failing_statement in body else len(body) - 1
+        way = WayResult(label="test", steps=body, failed_step=failed, script=inputs["script"], proof=proof)
+        return run_classify(
+            state, [way], inputs.get("feature_map", ""), model=model, prompt_version=prompt_version
+        ).model_dump(mode="json")
 
     if prompt_id == "investigate_codebase":
-        state = create_initial_state(
-            BugReportInput(text=inputs["intent"].get("actual_behavior", "check"))
-        )
-        state["intent"] = BugIntent.model_validate(inputs["intent"])
         repo_root = (repo_root_base / inputs["repo_path"]).resolve()
-        result = run_investigate(
-            state,
-            repo_root=repo_root,
-            model=model,
-            prompt_version=prompt_version,
+        proof = ReproProof(
+            outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, error=inputs["error"],
+            repro_script_path="repro.py", artifacts_dir="artifacts",
+            network_errors=inputs["network_errors"], page_evidence=inputs["page_evidence"],
         )
-        return result.model_dump(mode="json")
+        way = WayResult(label="page", steps=inputs["steps"], failed_step=len(inputs["steps"]) - 1, script="", proof=proof)
+        diagnosis = DiagnosticReport(
+            proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.OTHER, confidence=1.0,
+            evidence_summary=inputs["evidence_summary"],
+        )
+        cause = run_investigate(
+            state, repo_root, way, diagnosis, [way.describe()], load_feature_map(repo_root),
+            model=model, prompt_version=prompt_version,
+        )
+        return cause.model_dump(mode="json")
 
     raise ValueError(
         f"Unsupported prompt_id {prompt_id!r}; expected one of: "
-        "extract_bug_intent, investigate_codebase, generate_repro_script, classify_bug_diagnosis"
+        "extract_bug_intent, plan_page_steps, classify_bug_diagnosis, investigate_codebase"
     )

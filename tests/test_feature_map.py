@@ -191,20 +191,18 @@ def test_build_investigate_system_prompt_order_and_determinism() -> None:
         arch_doc="Arch content.",
         arch_path="docs/ARCHITECTURE.md",
         feature_map="Feature map content.",
-        feature_map_path="docs/feature_map.md",
     )
     second = build_investigate_system_prompt(
         "  Role instructions.  ",
         arch_doc="Arch content.",
         arch_path="docs/ARCHITECTURE.md",
         feature_map="Feature map content.",
-        feature_map_path="docs/feature_map.md",
     )
     assert first == second
 
     role_idx = first.index("Role instructions.")
     arch_idx = first.index("## Target Architecture & Guide (docs/ARCHITECTURE.md)\nArch content.")
-    fm_idx = first.index("## Feature Map & Application Boundaries (docs/feature_map.md)\nFeature map content.")
+    fm_idx = first.index("## Feature Map & Application Boundaries\nFeature map content.")
     assert role_idx < arch_idx < fm_idx
 
     no_fm = build_investigate_system_prompt("Role only.", arch_doc="Arch only.")

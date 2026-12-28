@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
 SUPPORTED_PROMPTS = (
     "extract_bug_intent",
-    "investigate_codebase",
-    "generate_repro_script",
+    "plan_page_steps",
     "classify_bug_diagnosis",
+    "investigate_codebase",
 )
 
 

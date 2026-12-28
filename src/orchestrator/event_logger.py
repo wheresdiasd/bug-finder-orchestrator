@@ -3,26 +3,11 @@
 from datetime import datetime, timezone
 from enum import Enum
 import json
-import os
 from pathlib import Path
-import re
 from typing import Any
 
+from src.orchestrator.redaction import hide_secrets
 from src.orchestrator.schemas import EventType, StageName
-
-
-_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
-_KEY_FORMATS = re.compile(
-    r"\b(?:sk-|lsv2_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b"
-)
-
-
-def hide_secrets(text: str) -> str:
-    """Replace this process's own keys, and anything shaped like a common key."""
-    for name, value in os.environ.items():
-        if len(value) >= 12 and _SECRET_NAME.search(name):
-            text = text.replace(value, "[hidden]")
-    return _KEY_FORMATS.sub("[hidden]", text)
 
 
 class EventLogger:
@@ -49,5 +34,5 @@ class EventLogger:
             "payload": payload or {},
         }
         with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(hide_secrets(json.dumps(record)) + "\n")
+            handle.write(json.dumps(hide_secrets(record)) + "\n")
         return record

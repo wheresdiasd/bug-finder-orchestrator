@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,9 +14,11 @@ import pytest
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, sync_langsmith_dataset
 from prompt_checks.run_checks import main as checks_main
+from prompt_checks.targets import run_check_target
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import InvestigationSummary, ReproProof
+from src.sandbox.results import ReproProof
+from src.sandbox.script_validator import ValidatedScript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,10 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
     """All 4 JSONL datasets load cleanly, have unique IDs, and validate against stage schemas."""
     expected_counts = {
-        "extract_bug_intent": 10,
-        "classify_bug_diagnosis": 8,
-        "generate_repro_script": 6,
-        "investigate_codebase": 5,
+        "extract_bug_intent": 13,
+        "plan_page_steps": 5,
+        "classify_bug_diagnosis": 35,
+        "investigate_codebase": 3,
     }
     for prompt_id in SUPPORTED_PROMPTS:
         cases = load_dataset(prompt_id)
@@ -38,14 +41,28 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
         assert len(limited) == 2
 
         for case in cases:
-            if prompt_id in ("classify_bug_diagnosis", "generate_repro_script", "investigate_codebase"):
+            if prompt_id != "extract_bug_intent":
                 BugIntent.model_validate(case.inputs["intent"])
-            if prompt_id in ("classify_bug_diagnosis", "generate_repro_script"):
-                InvestigationSummary.model_validate(case.inputs["investigation"])
             if prompt_id == "classify_bug_diagnosis":
                 ReproProof.model_validate(case.inputs["proof"])
-            if prompt_id == "investigate_codebase":
+            if prompt_id in ("plan_page_steps", "investigate_codebase"):
                 assert (REPO_ROOT / case.inputs["repo_path"]).is_dir()
+
+
+def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
+    """Each bad case is its good twin with one wrong check, so a different answer can only come from that."""
+    cases = {c.id: c.inputs for c in load_dataset("classify_bug_diagnosis") if "pair" in c.tags}
+    good_ids = [i for i in cases if i.endswith("_good")]
+    assert len(good_ids) == 10 and len(cases) == 20
+    for good_id in good_ids:
+        good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
+        assert good["intent"] == bad["intent"]
+        assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
+        differs = {k for k in good["proof"] if good["proof"][k] != bad["proof"][k]}
+        assert differs == {"error", "failing_statement"}
+        for inputs in (good, bad):
+            assert inputs["script"].splitlines()[inputs["proof"]["failing_line"] - 1].strip() == inputs["proof"]["failing_statement"]
+            assert ValidatedScript(inputs["script"])
 
 
 def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
@@ -87,99 +104,32 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert g_bad.scores["is_bug_report_exact"] == 0.0
     assert g_bad.scores["status_exact"] == 0.0
 
-    # 2. classify_bug_diagnosis
-    c_ok = check_case(
-        "classify_bug_diagnosis",
-        {
-            "status": "complete",
-            "proceed_to_stage3": True,
-            "diagnosis": {"reproduced": True, "triage_tag": "ui_functional", "confidence": 0.9},
-        },
-        {"reproduced": True, "allowed_tags": ["ui_functional"], "proceed_to_stage3": True, "min_confidence": 0.6},
-    )
-    assert c_ok.passed is True
+    # 2. plan_page_steps
+    plan = {
+        "ways_in": [{"label": "page", "route": "/", "steps": []}],
+        "then": [{"action": "click", "name": "#apply", "value": ""}, {"action": "text", "name": "#total", "value": "$80"}],
+        "cannot_test": "",
+    }
+    wanted = {"expect_plan": True, "must_use": ["#apply"], "must_check": ["#total"]}
+    assert check_case("plan_page_steps", {"plan": plan, "problem": None}, wanted).passed is True
+    assert check_case("plan_page_steps", {"plan": plan, "problem": "bad name"}, wanted).passed is False
+    assert check_case("plan_page_steps", {"plan": plan, "problem": None}, wanted | {"must_check": ["#apply"]}).passed is False
+    refused = {"ways_in": [], "then": [], "cannot_test": "No billing page in the map."}
+    assert check_case("plan_page_steps", {"plan": refused}, {"expect_plan": False}).passed is True
+    assert check_case("plan_page_steps", {"plan": plan}, {"expect_plan": False}).passed is False
 
-    c_bad = check_case(
-        "classify_bug_diagnosis",
-        {
-            "status": "complete",
-            "proceed_to_stage3": True,
-            "diagnosis": {"reproduced": True, "triage_tag": "unreproducible", "confidence": 0.4},
-        },
-        {"reproduced": False, "allowed_tags": ["unreproducible"], "proceed_to_stage3": False, "min_confidence": 0.6},
-    )
-    assert c_bad.passed is False
-    assert c_bad.scores["gate_2b_proceed_exact"] == 0.0
-    assert c_bad.scores["confidence_calibrated"] == 0.0
+    # 3. classify_bug_diagnosis
+    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+    wanted = {"bug_proven": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
+    assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
+    wrong = check_case("classify_bug_diagnosis", judged, {"bug_proven": False, "allowed_tags": ["config_env"], "matches_report": False})
+    assert wrong.scores == {"bug_proven_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
 
-    # 3. generate_repro_script
-    clean_code = (
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url: str) -> None:\n"
-        "    page.goto(target_url)\n"
-        "    page.locator('#promo-code').fill('SAVE20')\n"
-        "    page.locator('#apply-promo').click()\n"
-        "    expect(page.locator('#total')).to_have_text('$80.00')\n"
-    )
-    r_ok = check_case(
-        "generate_repro_script",
-        {"summary": "Check promo", "code": clean_code},
-        {"must_pass_ast": True, "must_use_expect": True, "forbid_blind_first": True, "expected_tokens": ["#total"]},
-    )
-    assert r_ok.passed is True
-
-    bad_code = (
-        "def repro(page, target_url: str) -> None:\n"
-        "    page.goto(target_url)\n"
-        "    page.wait_for_timeout(500)\n"
-        "    page.locator('button').first.click()\n"
-    )
-    r_bad = check_case(
-        "generate_repro_script",
-        {"summary": "Bad script", "code": bad_code},
-        {"must_pass_ast": True, "must_use_expect": True, "forbid_blind_first": True, "expected_tokens": ["#total"]},
-    )
-    assert r_bad.passed is False
-    assert r_bad.scores["ast_valid"] == 0.0
-    assert r_bad.scores["uses_expect"] == 0.0
-    assert r_bad.scores["no_blind_first"] == 0.0
-    assert r_bad.scores["token_hit"] == 0.0
-
-    # 4. investigate_codebase (positive hit + negative clean escalation)
-    i_pos = check_case(
-        "investigate_codebase",
-        {
-            "status": "complete",
-            "proceed_to_reproduce": True,
-            "summary": {
-                "findings": {
-                    "guilty_files": ["/demo_app/server.py"],
-                    "route": "/",
-                    "selectors": ["#promo-code", "#total"],
-                    "repro_hypothesis": "Apply SAVE20",
-                },
-                "reason": "Found promo handler.",
-            },
-        },
-        {
-            "expect_findings": True,
-            "expected_files_any": ["server.py"],
-            "expected_selectors_any": ["#total"],
-            "expected_route": "/",
-        },
-    )
-    assert i_pos.passed is True
-
-    i_neg = check_case(
-        "investigate_codebase",
-        {
-            "status": "escalated",
-            "proceed_to_reproduce": False,
-            "summary": {"findings": None, "reason": "No billing module in demo_app."},
-        },
-        {"expect_findings": False},
-    )
-    assert i_neg.passed is True
+    # 4. investigate_codebase: the first file counts, because that is where a fix starts
+    causes = {"causes": [{"file": "server.py"}, {"file": "app.js"}]}
+    assert check_case("investigate_codebase", causes, {"first_file": "server.py"}).passed is True
+    assert check_case("investigate_codebase", causes, {"first_file": "app.js"}).passed is False
+    assert check_case("investigate_codebase", {"causes": []}, {"first_file": "server.py"}).passed is False
 
     # LangSmith checker wrapper handles normal + error runs
     checker = make_langsmith_checkers("extract_bug_intent")[0]
@@ -200,18 +150,18 @@ def test_local_checks_cli_single_all_and_compare_modes(
         json.dumps(
             {
                 "extract_bug_intent": "v1",
-                "investigate_codebase": "v1",
-                "generate_repro_script": "v1",
+                "plan_page_steps": "v1",
                 "classify_bug_diagnosis": "v1",
+                "investigate_codebase": "v1",
             }
         ),
         encoding="utf-8",
     )
     for pid, stage, schema in [
         ("extract_bug_intent", "extract_intent", "BugIntent"),
-        ("investigate_codebase", "investigate", "InvestigationSummary"),
-        ("generate_repro_script", "reproduce", "ReproScript"),
+        ("plan_page_steps", "reproduce", "PagePlan"),
         ("classify_bug_diagnosis", "classify", "DiagnosticReport"),
+        ("investigate_codebase", "investigate", "CodeCause"),
     ]:
         pdir = prompts_dir / pid
         pdir.mkdir()
@@ -253,31 +203,11 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            proof = inputs["proof"]
-            repro = proof["outcome"] == "assertion_failed"
-            return {
-                "status": "complete" if repro else "escalated",
-                "proceed_to_stage3": repro,
-                "diagnosis": {"reproduced": repro, "triage_tag": "ui_functional" if repro else "unreproducible", "confidence": 0.9},
-            }
-        if prompt_id == "generate_repro_script":
-            return {
-                "summary": "Check UI",
-                "code": (
-                    "from playwright.sync_api import expect\n"
-                    "def repro(page, target_url: str) -> None:\n"
-                    "    page.goto(target_url)\n"
-                    "    expect(page.locator('#total')).to_be_visible()\n"
-                ),
-            }
-        return {
-            "status": "complete",
-            "proceed_to_reproduce": True,
-            "summary": {
-                "findings": {"guilty_files": ["server.py"], "route": "/", "selectors": ["#promo-code", "#total"], "repro_hypothesis": "x"},
-                "reason": "found",
-            },
-        }
+            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+        if prompt_id == "plan_page_steps":
+            steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
+            return {"plan": {"ways_in": [{"steps": []}], "then": steps}, "problem": None}
+        return {"causes": [{"file": "server.py"}]}
 
     monkeypatch.setattr("prompt_checks.run_checks.run_check_target", _fake_target)
     monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
@@ -444,3 +374,26 @@ def test_commands_do_not_load_env_when_called_from_tests(monkeypatch: pytest.Mon
         monkeypatch.setattr(module, "load_dotenv", lambda *a, **k: pytest.fail("loaded .env"))
         with pytest.raises(SystemExit):
             module.main(["--help"])
+
+
+def test_the_judge_gets_the_feature_map_of_a_saved_case() -> None:
+    asked: list[str] = []
+
+    class _Judge:
+        def with_structured_output(self, schema: Any, **_: Any) -> Any:
+            def _invoke(messages: list[Any]) -> Any:
+                asked.append(messages[1].content)
+                return schema(proof_match="different_failure", triage_tag="other", confidence=1.0, evidence_summary="x")
+
+            return SimpleNamespace(invoke=_invoke)
+
+    cases = [case for case in load_dataset("classify_bug_diagnosis") if case.id.startswith("map_menu")]
+    for case in cases:
+        run_check_target("classify_bug_diagnosis", case.inputs, model=_Judge())
+    assert len(asked) == 2 and all("only on screens narrower than 768 pixels" in text for text in asked)
+
+
+def test_every_file_in_the_demo_map_exists() -> None:
+    demo = REPO_ROOT / "demo_app"
+    named = re.findall(r"`([\w/]+\.(?:html|js|py))`", (demo / "feature_map.md").read_text(encoding="utf-8"))
+    assert len(named) == 3 and all((demo / name).is_file() for name in named)

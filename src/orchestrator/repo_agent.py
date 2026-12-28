@@ -123,7 +123,6 @@ def build_investigate_system_prompt(
     arch_doc: str = "",
     arch_path: str | None = None,
     feature_map: str = "",
-    feature_map_path: str | None = None,
 ) -> str:
     """Assemble a byte-stable static system prefix: role -> architecture doc -> feature map."""
     sections = [role_prompt.strip()]
@@ -135,12 +134,7 @@ def build_investigate_system_prompt(
         )
         sections.append(f"{arch_header}\n{arch_doc}")
     if feature_map:
-        fm_header = (
-            f"## Feature Map & Application Boundaries ({feature_map_path})"
-            if feature_map_path
-            else "## Feature Map & Application Boundaries"
-        )
-        sections.append(f"{fm_header}\n{feature_map}")
+        sections.append(f"## Feature Map & Application Boundaries\n{feature_map}")
     else:
         sections.append(
             "## Feature Map & Application Boundaries\n"

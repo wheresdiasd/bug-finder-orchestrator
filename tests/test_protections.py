@@ -16,20 +16,13 @@ from pydantic import ValidationError
 from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.gates import GateClosedError, Stage2Result
-from src.orchestrator.reproduce import run_reproduce
+from src.orchestrator.gates import Stage2Result
 from src.orchestrator.schemas import BugIntent, BugReportInput
-from src.orchestrator.stage2_schemas import (
-    DiagnosticReport,
-    InvestigationFindings,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-    TriageTag,
-)
+from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, TriageTag, WayResult
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import build_docker_command
+from src.sandbox.results import ReproOutcome, ReproProof
 from src.sandbox.script_validator import InvalidScriptError, ValidatedScript
 
 ROOT = Path(__file__).parent.parent
@@ -43,6 +36,20 @@ def _state() -> SharedState:
         page="/", expected_behavior="Pays", actual_behavior="Nothing", possible_failure="Broken handler"
     )
     return state
+
+
+def _way(outcome: ReproOutcome = ReproOutcome.ASSERTION_FAILED, path: str = "r.py", script: str = "") -> WayResult:
+    proof = ReproProof(outcome=outcome, exit_code=1, repro_script_path=path, artifacts_dir="a")
+    failed = None if outcome == ReproOutcome.PASSED else 0
+    return WayResult(label="page", steps=["click pay"], failed_step=failed, script=script, proof=proof)
+
+
+def _judge(**changes: Any) -> DiagnosticReport:
+    answer = {"proof_match": "same_failure", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
+    return DiagnosticReport(**answer | changes)
+
+
+CAUSE = CodeCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 
 
 @pytest.mark.parametrize("name", ["bug-finder", "runner", "website"])
@@ -94,30 +101,9 @@ def test_launcher_refuses_root(tmp_path: Path) -> None:
     assert "not root" in done.stderr
 
 
-@pytest.mark.parametrize(("confidence", "proceeds"), [(0.59, False), (0.6, True)])
-def test_low_confidence_diagnosis_goes_to_a_human(confidence: float, proceeds: bool) -> None:
-    state = _state()
-    state["scratchpad"]["investigation"] = InvestigationSummary(
-        findings=InvestigationFindings(selectors=["#pay"], repro_hypothesis="Click Pay")
-    ).model_dump(mode="json")
-    state["scratchpad"]["repro_proof"] = ReproProof(
-        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="repro.py", artifacts_dir="artifacts"
-    ).model_dump(mode="json")
-    diagnosis = DiagnosticReport(
-        reproduced=True, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=confidence, evidence_summary="Pay failed"
-    )
-    model = SimpleNamespace(
-        with_structured_output=lambda schema: SimpleNamespace(invoke=lambda messages: diagnosis)
-    )
-    assert run_classify(state, model=model).proceed_to_stage3 is proceeds
-
-
 def test_missing_model_answers_never_pass_a_gate() -> None:
     fields = DiagnosticReport.model_fields
-    assert fields["confidence"].is_required()
-    assert fields["reproduced"].is_required()
-    # Treating a bug as a UI bug is the stricter path: it needs verified selectors.
-    assert InvestigationFindings(repro_hypothesis="x").is_ui_bug is True
+    assert all(fields[name].is_required() for name in ("confidence", "proof_match", "triage_tag"))
 
 
 def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,37 +115,24 @@ def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(investigate, "create_repo_agent", _capture)
     with pytest.raises(RuntimeError, match="stop here"):
-        investigate.run_investigate(_state(), tmp_path, model=object())
+        investigate.run_investigate(_state(), tmp_path, _way(), _judge(), [], model=object())
     assert seen["read_only"] is True
 
 
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """The fixer will rerun this script as proof, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
-    diagnosis = DiagnosticReport(
-        reproduced=True, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="e"
-    )
-    proof = ReproProof(
-        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="real.py", artifacts_dir="a"
-    )
-    assert Stage2Result(diagnosis=diagnosis, proof=proof).repro_script_path == "real.py"
-    assert Stage2Result(diagnosis=diagnosis).proceed_to_stage3 is False, "no proof, no fix"
+    result = Stage2Result(ways=[_way(ReproOutcome.PASSED, "ok.py"), _way(path="real.py")], diagnosis=_judge(), cause=CAUSE)
+    assert result.repro_script_path == "real.py" and result.proceed_to_stage3 is True
+    assert Stage2Result(diagnosis=_judge(), cause=CAUSE).proceed_to_stage3 is False, "no proof, no fix"
 
 
-@pytest.mark.parametrize("decision", [{"proceed_to_stage3": True}, {"status": "complete"}])
+@pytest.mark.parametrize(
+    "decision", [{"proceed_to_stage3": True}, {"status": "complete"}, {"bug_proven": True}, {"guilty_files": ["a.js"]}]
+)
 def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:
-    diagnosis = DiagnosticReport(
-        reproduced=False, triage_tag=TriageTag.OTHER, confidence=0.0, evidence_summary="e"
-    )
     with pytest.raises(ValidationError):
-        Stage2Result(diagnosis=diagnosis, **decision)
-
-
-def test_reproduction_cannot_start_after_a_stop(tmp_path: Path) -> None:
-    state = _state()
-    state["scratchpad"]["investigation"] = InvestigationSummary(findings=None, reason="nothing").model_dump(mode="json")
-    with pytest.raises(GateClosedError):
-        run_reproduce(state, "http://demo/", tmp_path, model=object())
+        Stage2Result(ways=[_way()], diagnosis=_judge(), **decision)
 
 
 def test_sandbox_accepts_only_validated_scripts(tmp_path: Path) -> None:
@@ -185,3 +158,58 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     line = log.read_text(encoding="utf-8")
     assert "unusual/key" not in line and "sk-a1b2" not in line
     assert json.loads(line)["payload"]["error"] == "used [hidden] and [hidden]"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "judged", "cause", "reason"),
+    [
+        (None, _judge(), CAUSE, "nothing_was_run"),
+        (ReproOutcome.PASSED, _judge(), CAUSE, "not_reproduced"),
+        (ReproOutcome.BOUNDARY_BLOCKED, _judge(), CAUSE, "setup_problem"),
+        (ReproOutcome.SCRIPT_ERROR, _judge(), CAUSE, "could_not_test"),
+        (ReproOutcome.ENV_ERROR, _judge(), CAUSE, "could_not_test"),
+        (ReproOutcome.ASSERTION_FAILED, None, CAUSE, "not_judged"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="config_env"), CAUSE, "setup_problem"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="infra_dependency"), CAUSE, "setup_problem"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(proof_match="different_failure"), CAUSE, "proof_does_not_match_report"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(proof_match="unclear"), CAUSE, "proof_does_not_match_report"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="other"), CAUSE, "not_a_code_bug"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(), None, "code_not_found"),
+        (ReproOutcome.ASSERTION_FAILED, _judge(), CAUSE, None),
+    ],
+)
+def test_gate_2_gives_one_reason_to_stop(
+    outcome: ReproOutcome | None, judged: DiagnosticReport | None, cause: CodeCause | None, reason: str | None
+) -> None:
+    result = Stage2Result(ways=[_way(outcome)] if outcome else [], diagnosis=judged, cause=cause)
+    assert result.stop_reason == reason
+    assert result.proceed_to_stage3 is (reason is None)
+    assert result.bug_proven is (reason in (None, "code_not_found"))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def repro(page, target_url):\n    assert False\n",
+        "def repro(page, target_url):\n    raise AssertionError('bug')\n",
+        "def check(page):\n    expect(page.locator('#x')).to_be_enabled()\ndef repro(page, target_url):\n    check(page)\n",
+        "def repro(page, target_url):\n    def check():\n        pass\n    check()\n",
+        "class Helper:\n    pass\ndef repro(page, target_url):\n    pass\n",
+    ],
+)
+def test_scripts_cannot_fake_a_failure(body: str) -> None:
+    with pytest.raises(InvalidScriptError):
+        ValidatedScript(body)
+
+
+def test_classifier_sees_the_script_that_failed() -> None:
+    seen: list[Any] = []
+
+    def _answer(messages: list[Any]) -> DiagnosticReport:
+        seen.extend(messages)
+        return _judge()
+
+    ways = [_way(ReproOutcome.PASSED, script="WORKING SCRIPT"), _way(script="FAILED SCRIPT")]
+    model = SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=_answer))
+    run_classify(_state(), ways, model=model)
+    assert "FAILED SCRIPT" in seen[1].content and "WORKING SCRIPT" not in seen[1].content

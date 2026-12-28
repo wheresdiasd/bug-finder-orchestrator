@@ -9,20 +9,12 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from src.orchestrator.schemas import BugIntent, RunStatus
-from src.orchestrator.stage2_schemas import (
-    DiagnosticReport,
-    InvestigationSummary,
-    ReproOutcome,
-    ReproProof,
-    TriageTag,
-)
+from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, ProofMatch, TriageTag, WayResult
+from src.sandbox.results import ReproOutcome
 
-CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE, TriageTag.CONFIG_ENV})
-MIN_CONFIDENCE = 0.6
-
-
-class GateClosedError(ValueError):
-    """A stage was started although the gate before it said stop."""
+CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
+# A missing server, setting or outside service needs a person to fix the setup, not the code.
+SETUP_TAGS = frozenset({TriageTag.CONFIG_ENV, TriageTag.INFRA_DEPENDENCY})
 
 
 class _GateResult(BaseModel):
@@ -50,59 +42,90 @@ class Stage1Result(_GateResult):
         return RunStatus.EXPLORATORY_FALLBACK if has_missing else RunStatus.COMPLETE
 
 
-class InvestigateResult(_GateResult):
-    """Gate 2A: reproduction needs concrete findings, and a UI bug needs verified selectors."""
-
-    summary: InvestigationSummary
-
-    @property
-    def needs_ui_selectors(self) -> bool:
-        """Return True when a UI bug was found but none of its selectors were verified."""
-        findings = self.summary.findings
-        return findings is not None and findings.is_ui_bug and not any(s.strip() for s in findings.selectors)
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def proceed_to_reproduce(self) -> bool:
-        """Return True when there is something concrete to reproduce."""
-        findings = self.summary.findings
-        if findings is None or self.needs_ui_selectors:
-            return False
-        return bool(findings.guilty_files or findings.selectors)
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def status(self) -> RunStatus:
-        """Return complete, or escalated when a human must take over."""
-        return RunStatus.COMPLETE if self.proceed_to_reproduce else RunStatus.ESCALATED
-
-
 class Stage2Result(_GateResult):
-    """Gate 2B: a fix needs proof from the sandbox and a confident code-bug diagnosis.
+    """Gate 2: a fix needs a failed step that matches the report, a code-bug judgement, and a quoted line of code.
 
-    `diagnosis` is the model's opinion. `proof` is what our own sandbox recorded.
+    `ways` is what our own sandbox recorded. `diagnosis` is the model's opinion. `cause` is the model's
+    answer after every quote in it was checked against the files.
     """
 
-    diagnosis: DiagnosticReport
-    proof: ReproProof | None = Field(default=None, exclude=True, repr=False)
+    ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
+    diagnosis: DiagnosticReport | None = None
+    cause: CodeCause | None = None
+    not_tested_because: str = ""
+
+    @property
+    def shown(self) -> WayResult | None:
+        """Return the result that decides the run: a failed step first, then a setup problem."""
+        order = (ReproOutcome.ASSERTION_FAILED, ReproOutcome.BOUNDARY_BLOCKED)
+        found = [way for outcome in order for way in self.ways if way.proof.outcome == outcome]
+        found += [way for way in self.ways if way.proof.outcome != ReproOutcome.PASSED]
+        return next(iter(found + self.ways), None)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def tried(self) -> list[str]:
+        """Return every way in with its result, in plain words."""
+        return [way.describe() for way in self.ways]
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def repro_script_path(self) -> str | None:
         """Return the script that ran. It comes from the sandbox, never from the model."""
-        return self.proof.repro_script_path if self.proof is not None else None
+        return self.shown.proof.repro_script_path if self.shown else None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def guilty_files(self) -> list[str]:
+        """Return the files with a confirmed quote, most likely first."""
+        return list(dict.fromkeys(place.file for place in self.cause.causes)) if self.cause else []
+
+    def _reason_without_bug(self) -> str | None:
+        if self.shown is None:
+            return "nothing_was_run"
+        outcome = self.shown.proof.outcome
+        if outcome == ReproOutcome.PASSED:
+            return "not_reproduced"
+        if outcome == ReproOutcome.BOUNDARY_BLOCKED:
+            return "setup_problem"
+        if outcome != ReproOutcome.ASSERTION_FAILED:
+            return "could_not_test"
+        if self.diagnosis is None:
+            return "not_judged"
+        if self.diagnosis.triage_tag in SETUP_TAGS:
+            return "setup_problem"
+        if self.diagnosis.proof_match != ProofMatch.SAME_FAILURE:
+            return "proof_does_not_match_report"
+        if self.diagnosis.triage_tag not in CODE_BUG_TAGS:
+            return "not_a_code_bug"
+        return None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def bug_proven(self) -> bool:
+        """Return True when a user can't get past a step, and that is what was reported."""
+        return self._reason_without_bug() is None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def stop_reason(self) -> str | None:
+        """Return the first reason to stop, or None when the run may continue."""
+        return self._reason_without_bug() or (None if self.guilty_files else "code_not_found")
+
+    @property
+    def wrong_steps_because(self) -> str | None:
+        """Return why the steps, not the page, may be wrong, or None when they are fine."""
+        if self.shown and self.shown.proof.outcome == ReproOutcome.SCRIPT_ERROR:
+            return "Two elements share the name a step used."
+        if self.diagnosis and self._reason_without_bug() == "proof_does_not_match_report":
+            return self.diagnosis.evidence_summary
+        return None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def proceed_to_stage3(self) -> bool:
-        """Return True when the bug was proven and is worth fixing in code."""
-        return (
-            self.proof is not None
-            and self.proof.outcome == ReproOutcome.ASSERTION_FAILED
-            and self.diagnosis.reproduced
-            and self.diagnosis.triage_tag in CODE_BUG_TAGS
-            and self.diagnosis.confidence >= MIN_CONFIDENCE
-        )
+        """Return True when the bug was proven and its code was found."""
+        return self.stop_reason is None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

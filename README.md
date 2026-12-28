@@ -8,18 +8,22 @@ The pipeline processes incoming bug reports through five stages:
 
 1. **Model routing.** An entrypoint accepts text and optional screenshots, then selects the matching OpenAI model for each step.
 2. **Intent extraction.** LangChain structured output with Pydantic extracts `is_bug_report`, the target page, expected behavior, actual behavior, `possible_failure`, and `missing_info`. Gate 1 stops non-bugs (`not_a_bug`) and routes vague bug reports through `exploratory_fallback` using `possible_failure`.
-3. **Reproduction and classification.** The agent reads `feature_map.md` when present, searches the repository through `deepagents` `FilesystemMiddleware` with read-only permissions, and runs a declarative Playwright `ReproPlan`. Runtime console errors, network responses, and assertions classify the defect as `ui_functional`, `data_state`, `config_env`, `infra_dependency`, `unreproducible`, or `other`.
-4. **Fix planning.** Reproduced code defects (`ui_functional`, `data_state`, `config_env`) with confidence at least `0.6` pass Gate 2 to a read-only planner. Infrastructure outages, unreproducible reports, and low-confidence diagnoses escalate to human review.
-5. **Isolated patching and verification.** A `deepagents` fixer applies the plan inside a disposable local sandbox (`FilesystemBackend`) or `langchain-modal` `ModalSandbox` and replays the saved `repro_plan.json` until the assertion passes.
+3. **Trying the page.** The model reads the report and the site's `feature_map.md`, and returns steps such as "click `menu-open`, see `menu-panel`". It never writes code. Our code rejects any element name that isn't in the map, then does the steps in a real browser, once for every way into the feature. If every step works, the run ends with `not_reproduced` and no model can change that.
+4. **Judging and finding the code.** When a step fails, a model decides whether it is the reported bug, a different problem or a setup problem. A plan that was wrong is corrected once. Only a proven bug starts the code search. Every file it names needs a line quoted from that file, and our code checks the quote. Everything else goes to human review with a `stop_reason`. A repository without a `feature_map.md` can't be tested.
+5. **Fixing (not built yet).** A planner proposes a change, and a `deepagents` fixer applies it in a disposable copy and runs the failed browser steps again until they pass.
 
 ```mermaid
 flowchart LR
 	A["Bug report"] --> B["Extract intent"]
 	B -->|"not_a_bug"| H1["Halt"]
-	B -->|"complete or exploratory_fallback"| C["Reproduce and classify"]
-	C -->|"Infra, unreproducible, or low confidence"| H2["Human review"]
-	C -->|"Reproduced code defect"| D["Plan fix"]
-	D --> E["Patch and verify in sandbox"]
+	B -->|"Bug report"| C["Plan the steps from the feature map"]
+	C --> D["Try every way in, in a browser"]
+	D -->|"Every step works, or a setup problem"| H2["Human review"]
+	D -->|"A step fails"| E["Judge the failed step"]
+	E -->|"Steps were wrong, once"| C
+	E -->|"Not this bug"| H2
+	E -->|"Bug proven"| F["Find the code and quote it"]
+	F --> G["Plan and verify a fix (not built yet)"]
 ```
 
 ## Prerequisites
@@ -46,7 +50,7 @@ This is the safest way to run it. A bug report or test script can't reach your k
 | `website` | No | No | No |
 | Browser test (one per attempt) | No | No | No |
 
-The website and browser test share one private loopback connection, so the test opens `http://127.0.0.1:5173/` and nothing else. The runner restarts the website before each test, so tests don't affect each other. Results are in `var/runs`, logs in `var/logs`. Cloudflare's bot check is replaced by a stand-in, because it needs the internet.
+Up to five browser tests run at the same time, each with its own copy of the website. Set `BF_COPIES` to a lower number on a computer with less than 16 GB of memory, then run `./bf stop` before the next `./bf start`. A browser test and its website copy share one private loopback connection, so the test opens `http://127.0.0.1:5173/` and nothing else. The runner restarts the copy before each test, so tests don't affect each other. Results are in `var/runs`, logs in `var/logs`. Cloudflare's bot check is replaced by a stand-in, because it needs the internet.
 
 Set `BF_SITE_REPO` if the website copy isn't in `targets/oneup-landing`.
 

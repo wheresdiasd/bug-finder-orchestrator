@@ -1,4 +1,4 @@
-"""Message builders for Stage 2 investigate, reproduce, reflect, and classify."""
+"""Message builders for Stage 2: plan the page steps, judge a failed step, and find its code."""
 
 from __future__ import annotations
 
@@ -7,23 +7,17 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from src.orchestrator.gates import Stage2Result
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import (
-    AttemptReflection,
-    InvestigationSummary,
-    PageEvidence,
-    ReproProof,
-    RetryAttemptRecord,
-)
+from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
+from src.sandbox.results import PageEvidence
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
-    "Summarize your verified codebase findings as InvestigationSummary."
+    "Give the code behind the failed step as CodeCause. Copy each quote exactly from a file you opened."
 )
 
-_MAX_ERROR_CHARS = 800
-_MAX_CODE_CHARS = 1500
-_MAX_ARIA_HISTORY_CHARS = 1000
-_MAX_ARIA_REFLECT_CHARS = 2500
+_MAX_ERROR_CHARS = 2000
+_MAX_ARIA_CHARS = 6000
 _MAX_SNIPPET_CHARS = 300
 
 
@@ -33,24 +27,18 @@ def _truncate(text: str, limit: int) -> str:
     return f"{text[:limit]}\n...[truncated {len(text) - limit} chars]"
 
 
-def _as_dict(value: Any) -> dict[str, Any]:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json")
-    return dict(value)
-
-
 def _is_visible(entry: dict[str, Any]) -> bool:
     return entry.get("visible", True) is True
 
 
 def _format_page_evidence(
-    evidence: PageEvidence | dict[str, Any] | None,
+    evidence: PageEvidence | None,
     *,
-    aria_limit: int = _MAX_ARIA_HISTORY_CHARS,
+    aria_limit: int = _MAX_ARIA_CHARS,
 ) -> str:
     if not evidence:
         return ""
-    data = _as_dict(evidence)
+    data = evidence.model_dump(mode="json")
     lines: list[str] = []
     if data.get("page_url"):
         lines.append(f"url: {data['page_url']}")
@@ -100,38 +88,20 @@ def _format_page_evidence(
     return "\n".join(lines)
 
 
-def _format_retry_history(
-    retry_history: list[RetryAttemptRecord | dict[str, Any]],
-    *,
-    max_code_chars: int = _MAX_CODE_CHARS,
-    aria_limit: int = _MAX_ARIA_HISTORY_CHARS,
-) -> str:
-    blocks: list[str] = []
-    for raw in retry_history:
-        rec = _as_dict(raw)
-        header = (
-            f"Attempt {rec.get('attempt', '?')} "
-            f"(outcome={rec.get('outcome')}, exit_code={rec.get('exit_code')}"
-        )
-        if rec.get("model_used"):
-            header += f", model={rec['model_used']}"
-        header += "):"
-        lines = [header]
-        if rec.get("script_summary"):
-            lines.append(f"summary: {rec['script_summary']}")
-        if rec.get("script_code"):
-            lines.append(f"script_code:\n{_truncate(str(rec['script_code']), max_code_chars)}")
-        if rec.get("error"):
-            lines.append(f"error: {_truncate(str(rec['error']), _MAX_ERROR_CHARS)}")
-        if rec.get("error_signature"):
-            lines.append(f"error_signature: {rec['error_signature']}")
-        ev_text = _format_page_evidence(rec.get("page_evidence"), aria_limit=aria_limit)
-        if ev_text:
-            lines.append(f"page_evidence:\n{ev_text}")
-        if rec.get("reflection"):
-            lines.append(f"reflection: {json.dumps(_as_dict(rec['reflection']), ensure_ascii=False)}")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+def _what_failed(shown: WayResult) -> str:
+    proof = shown.proof
+    parts = [shown.describe(), f"Error:\n{_truncate(proof.error or '(none)', _MAX_ERROR_CHARS)}"]
+    if proof.console_errors:
+        parts.append(f"Console errors:\n{json.dumps(proof.console_errors[:10], ensure_ascii=False)}")
+    if proof.network_errors:
+        parts.append(f"Failed network calls:\n{json.dumps(proof.network_errors[:10], ensure_ascii=False)}")
+    if page := _format_page_evidence(proof.page_evidence):
+        parts.append(f"The page after the step failed:\n{page}")
+    return "\n\n".join(parts)
+
+
+def _report(report_text: str, intent: BugIntent) -> str:
+    return f"Bug report:\n{report_text}\n\nBugIntent:\n{intent.model_dump_json(indent=2)}"
 
 
 # Without this, models guess a folder such as /workspace and spend the search budget on it.
@@ -141,105 +111,56 @@ REPO_PATH_NOTE = (
 )
 
 
-def build_investigate_user_message(
+def build_page_plan_messages(
+    system_prompt: str,
+    report_text: str,
     intent: BugIntent,
-    feature_map: str = "",
-    feature_map_path: str | None = None,
+    feature_map: str,
     *,
-    max_turns: int | None = None,
+    rejected: Stage2Result | None = None,
+    problem: str | None = None,
+) -> list[SystemMessage | HumanMessage]:
+    """Build messages to plan the page steps, or to correct a plan that was wrong."""
+    # The map comes first and never changes between calls, so providers can reuse it.
+    parts = [f"Feature map:\n{feature_map}", _report(report_text, intent)]
+    if rejected and rejected.shown:
+        tried = "\n".join(rejected.tried)
+        parts.append(
+            "Your last steps failed, but not in a way that shows the reported bug:\n"
+            f"{rejected.wrong_steps_because}\n\nWhat was tried:\n{tried}\n\n{_what_failed(rejected.shown)}\n\n"
+            "Give one corrected plan for the behavior the user expected. If that behavior works, the new "
+            "steps should pass. Do not look for another way to make a step fail."
+        )
+    if problem:
+        parts.append(f"Your last plan can't run: {problem}. Give a corrected plan.")
+    return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
+
+
+def build_investigate_user_message(
+    intent: BugIntent, shown: WayResult, diagnosis: DiagnosticReport, tried: list[str], *, max_turns: int
 ) -> HumanMessage:
-    """Build the initial HumanMessage for the read-only investigation agent."""
+    """Tell the read-only search agent which step failed and what the page showed."""
     parts = [
         f"BugIntent:\n{intent.model_dump_json(indent=2)}",
+        "Every way into the feature that was tried in a real browser:\n" + "\n".join(tried),
+        f"Find the code behind this failure:\n{_what_failed(shown)}",
+        f"What the reviewer saw:\n{diagnosis.evidence_summary}",
         REPO_PATH_NOTE,
+        f"Search budget: at most {max_turns} turns. Open several files in one turn.",
     ]
-    if feature_map.strip():
-        fm_header = f"feature_map.md ({feature_map_path}):" if feature_map_path else "feature_map.md:"
-        parts.append(f"{fm_header}\n{feature_map}")
-    if max_turns is not None:
-        parts.append(
-            f"Search budget: at most {max_turns} tool-call turns; stop as soon as you verify "
-            "the relevant files, selectors, form fields, and boundaries."
-        )
     return HumanMessage(content="\n\n".join(parts))
 
 
-def build_repro_script_messages(
-    system_prompt: str,
-    intent: BugIntent,
-    investigation: InvestigationSummary,
-    prior_error: str | None = None,
-    retry_history: list[RetryAttemptRecord | dict[str, Any]] | None = None,
-    reflection: AttemptReflection | dict[str, Any] | None = None,
-) -> list[SystemMessage | HumanMessage]:
-    """Build messages to generate or refine Playwright repro.py source."""
-    parts = [
-        f"BugIntent:\n{intent.model_dump_json(indent=2)}",
-        f"InvestigationSummary:\n{investigation.model_dump_json(indent=2)}",
-    ]
-    if retry_history:
-        parts.append(
-            "Retry history from previous failed attempts (do not repeat failed approaches):\n"
-            + _format_retry_history(retry_history)
-        )
-    if reflection:
-        refl_json = json.dumps(_as_dict(reflection), indent=2, ensure_ascii=False)
-        parts.append(f"Latest AttemptReflection:\n{refl_json}")
-    if prior_error:
-        parts.append(
-            "Previous repro.py attempt exited with script_error (not an assertion failure). "
-            f"Fix the script error or locator:\n{prior_error}"
-        )
-    return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
-
-
-def build_reflect_failure_messages(
-    system_prompt: str,
-    intent: BugIntent,
-    investigation: InvestigationSummary,
-    proof: ReproProof,
-    script_code: str,
-    retry_history: list[RetryAttemptRecord | dict[str, Any]] | None = None,
-) -> list[SystemMessage | HumanMessage]:
-    """Build messages to reflect on a failed reproduction attempt with page evidence."""
-    proof_meta = {
-        "attempt": proof.attempt,
-        "outcome": proof.outcome.value,
-        "exit_code": proof.exit_code,
-        "failing_line": proof.failing_line,
-        "failing_statement": proof.failing_statement,
-        "blocking_boundary": proof.blocking_boundary.value if proof.blocking_boundary else None,
-        "error": _truncate(proof.error, _MAX_ERROR_CHARS) if proof.error else None,
-        "console_errors": proof.console_errors[:10],
-        "network_errors": proof.network_errors[:10],
-    }
-    parts = [
-        f"BugIntent:\n{intent.model_dump_json(indent=2)}",
-        f"InvestigationSummary:\n{investigation.model_dump_json(indent=2)}",
-        f"Failed repro.py (attempt {proof.attempt}):\n{script_code}",
-        f"ReproProof summary:\n{json.dumps(proof_meta, indent=2, ensure_ascii=False)}",
-    ]
-    ev_text = _format_page_evidence(proof.page_evidence, aria_limit=_MAX_ARIA_REFLECT_CHARS)
-    if ev_text:
-        parts.append(f"Captured page_evidence:\n{ev_text}")
-    if retry_history:
-        parts.append(
-            "Earlier retry_history:\n"
-            + _format_retry_history(retry_history, max_code_chars=600, aria_limit=500)
-        )
-    return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
-
-
 def build_classify_diagnosis_messages(
-    system_prompt: str,
-    intent: BugIntent,
-    investigation: InvestigationSummary,
-    proof: ReproProof,
+    system_prompt: str, report_text: str, intent: BugIntent, feature_map: str, tried: list[str], shown: WayResult
 ) -> list[SystemMessage | HumanMessage]:
-    """Build messages for evidence-based triage classification."""
-    user_text = (
-        f"BugIntent:\n{intent.model_dump_json(indent=2)}\n\n"
-        f"InvestigationSummary:\n{investigation.model_dump_json(indent=2)}\n\n"
-        f"ReproProof:\n{proof.model_dump_json(indent=2)}"
-    )
-    return [SystemMessage(content=system_prompt), HumanMessage(content=user_text)]
+    """Build messages to judge whether the failed step is the reported bug."""
+    parts = [
+        f"Feature map:\n{feature_map or '(none)'}",
+        _report(report_text, intent),
+        "Every way that was tried:\n" + "\n".join(tried),
+        f"The browser test that failed:\n{shown.script}",
+        f"Failed line: {shown.proof.failing_statement}",
+        f"What failed:\n{_what_failed(shown)}",
+    ]
+    return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
