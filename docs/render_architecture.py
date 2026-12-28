@@ -6,15 +6,11 @@ Run: python3 docs/render_architecture.py
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_PNG = REPO_ROOT / "docs" / "architecture.png"
-ARTIFACT_PNG = Path(
-    "/Users/diegodias/.gemini/antigravity/brain/1725f104-e3fb-4c30-a9a5-2dead0ac1088/architecture.png"
-)
 
 # Render at 2x resolution then LANCZOS-downsample for razor-sharp anti-aliasing
 S = 2
@@ -339,9 +335,7 @@ def render():
     final = img.resize((W, H), Image.Resampling.LANCZOS)
     OUT_PNG.parent.mkdir(parents=True, exist_ok=True)
     final.save(OUT_PNG, "PNG", optimize=True)
-    shutil.copy2(OUT_PNG, ARTIFACT_PNG)
     print(f"Saved {OUT_PNG} ({OUT_PNG.stat().st_size} bytes)")
-    print(f"Copied to {ARTIFACT_PNG}")
 
 
 if __name__ == "__main__":

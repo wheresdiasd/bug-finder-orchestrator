@@ -2,7 +2,7 @@
 
 - **Ticket:** [ONE-9 — Observability: benchmark and implement lightweight process, log, and resource monitoring](https://linear.app/one-up-tech/issue/ONE-9/observability-benchmark-and-implement-lightweight-process-log-and)
 - **Scale-up context:** Early-stage, `$0` or near-`$0` budget, minimal ops burden on a single Linux VPS (`4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD`).
-- **Status:** Research benchmark only. Final stack selection remains open for Diego to decide.
+- **Status:** Research benchmark only. Final stack selection remains open for the project owner to decide.
 
 ---
 
@@ -19,7 +19,7 @@
 
 **What this document *does not* cover:**
 - Installing packages, modifying orchestrator code, launching Docker containers, or changing `.env`.
-- Selecting a final tool stack unilaterally (all architectural choices belong to Diego).
+- Selecting a final tool stack unilaterally (all architectural choices belong to the project owner).
 - LLM prompt evaluation, dataset curation, or behavioral evals (tracked separately from infra/process monitoring).
 - Multi-node Kubernetes observability or paid enterprise pricing beyond noting hard free-tier boundaries (deferred to `ONE-7`).
 
@@ -28,18 +28,18 @@
 ## 2. Current Gaps & VPS Hardware Constraints
 
 ### Host & Workload Profile
-- **VPS capacity (reported):** `4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD` *(note: [tech-stack.md](file:///home/dev/bug-finder-orchestrator/docs/tech-stack.md#L85) lists Hostinger KVM 4 nominal marketing specs as `4 vCPU, 16 GB RAM, 200 GB NVMe`, which corresponds to ~`15 GiB / 193 GB` usable decimal vs. binary sizing)*.
+- **VPS capacity (reported):** `4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD` *(note: [tech-stack.md](tech-stack.md#L85) lists Hostinger KVM 4 nominal marketing specs as `4 vCPU, 16 GB RAM, 200 GB NVMe`, which corresponds to ~`15 GiB / 193 GB` usable decimal vs. binary sizing)*.
 - **Sandbox workload:** Disposable `docker run --rm` Playwright + Chromium containers (~5–30s typical lifespan), each capped at `--memory=2g --cpus=1`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--cap-drop=ALL`, and non-root user.
 - **Artifact volume:** Each attempt writes `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, optional `failure.png`, `trace.zip` at ~40 MB).
 
 ### Concrete Gaps Found in Current Code
-1. **Minimal, optional event logging:** [event_logger.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/event_logger.py#L12-L37) appends JSONL lines (`ts`, `run_id`, `stage`, `event`, `payload`) only when `--log-file` is passed to [cli.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/cli.py#L24). There is no log rotation, no structured `stderr` sink, no cross-process file lock, and no process/container CPU, RAM, or disk telemetry.
-2. **OOM kills and signals are indistinguishable from generic errors:** [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L200-L205) maps any exit code not matching the container's `result.json` sentinel (or outside `{0, 1, 2, 3}`) directly to `ReproOutcome.ENV_ERROR`. Exit code `137` (`SIGKILL` / possible OOM) is never tagged as `oom_killed`, and `--rm` deletes the container before post-exit `docker inspect` can run.
-3. **No duration, peak memory, or container metadata on `ReproProof`:** [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L172) generates `container_name = f"bf-sandbox-{uuid.uuid4().hex[:8]}"`, but does not attach `run_id` labels, does not capture wall-clock duration, and does not capture container memory/OOM stats.
-4. **No link between JSONL events and LangSmith traces:** [cli.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/cli.py#L31) and [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L150) decorate functions with `@traceable`, while [state.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/state.py#L27) creates an independent 12-char hex `run_id`. LangSmith's `trace_id`, `run.id`, and trace URL (`get_url()`) are not recorded in `EventLogger` or `ReproProof`.
-5. **Unbounded artifact growth & uncapped concurrency:** [repro_exec.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/repro_exec.py#L66) allows up to `max_retries + 2` range = **3 attempts** per run (`attempt_1`..`attempt_3`) with no pruning policy. At ~40 MB per `trace.zip`, 1,000 attempts consume ~40 GB (up to ~120 MB per retried run). Concurrency is currently uncapped ([vps-sandbox-design.md](file:///home/dev/bug-finder-orchestrator/docs/vps-sandbox-design.md#L48)); with `--memory=2g` per container, **~7 simultaneous Playwright containers** can exhaust host RAM (`14 GiB / 15 GiB`) before accounting for OS, target app, Docker, or orchestrator RAM.
-6. **Doc-to-code timeout drift:** [vps-sandbox-design.md](file:///home/dev/bug-finder-orchestrator/docs/vps-sandbox-design.md#L61) specifies a 60s hard timeout, whereas [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L18-L19) sets `DEFAULT_IDLE_TIMEOUT_SECONDS = 30` and `DEFAULT_MAX_TIMEOUT_SECONDS = 300`.
-7. **Inside-container tracing overhead & error safety:** [container_entry.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/container_entry.py#L93) starts Playwright tracing with `screenshots=True, snapshots=True, sources=True` on every attempt (driving the ~40 MB `trace.zip` size). If the container is killed by `SIGKILL` (OOM or timeout), `finally:` never runs, so neither `trace.zip` nor `result.json` is written.
+1. **Minimal, optional event logging:** [event_logger.py](../src/orchestrator/event_logger.py#L12-L37) appends JSONL lines (`ts`, `run_id`, `stage`, `event`, `payload`) only when `--log-file` is passed to [cli.py](../src/orchestrator/cli.py#L24). There is no log rotation, no structured `stderr` sink, no cross-process file lock, and no process/container CPU, RAM, or disk telemetry.
+2. **OOM kills and signals are indistinguishable from generic errors:** [docker_runner.py](../src/sandbox/docker_runner.py#L200-L205) maps any exit code not matching the container's `result.json` sentinel (or outside `{0, 1, 2, 3}`) directly to `ReproOutcome.ENV_ERROR`. Exit code `137` (`SIGKILL` / possible OOM) is never tagged as `oom_killed`, and `--rm` deletes the container before post-exit `docker inspect` can run.
+3. **No duration, peak memory, or container metadata on `ReproProof`:** [docker_runner.py](../src/sandbox/docker_runner.py#L172) generates `container_name = f"bf-sandbox-{uuid.uuid4().hex[:8]}"`, but does not attach `run_id` labels, does not capture wall-clock duration, and does not capture container memory/OOM stats.
+4. **No link between JSONL events and LangSmith traces:** [cli.py](../src/orchestrator/cli.py#L31) and [docker_runner.py](../src/sandbox/docker_runner.py#L150) decorate functions with `@traceable`, while [state.py](../src/orchestrator/state.py#L27) creates an independent 12-char hex `run_id`. LangSmith's `trace_id`, `run.id`, and trace URL (`get_url()`) are not recorded in `EventLogger` or `ReproProof`.
+5. **Unbounded artifact growth & uncapped concurrency:** `repro_exec.py` allows up to `max_retries + 2` range = **3 attempts** per run (`attempt_1`..`attempt_3`) with no pruning policy. At ~40 MB per `trace.zip`, 1,000 attempts consume ~40 GB (up to ~120 MB per retried run). Concurrency is currently uncapped ([vps-sandbox-design.md](vps-sandbox-design.md#L48)); with `--memory=2g` per container, **~7 simultaneous Playwright containers** can exhaust host RAM (`14 GiB / 15 GiB`) before accounting for OS, target app, Docker, or orchestrator RAM.
+6. **Doc-to-code timeout drift:** [vps-sandbox-design.md](vps-sandbox-design.md#L61) specifies a 60s hard timeout, whereas [docker_runner.py](../src/sandbox/docker_runner.py#L18-L19) sets `DEFAULT_IDLE_TIMEOUT_SECONDS = 30` and `DEFAULT_MAX_TIMEOUT_SECONDS = 300`.
+7. **Inside-container tracing overhead & error safety:** [container_entry.py](../src/sandbox/container_entry.py#L93) starts Playwright tracing with `screenshots=True, snapshots=True, sources=True` on every attempt (driving the ~40 MB `trace.zip` size). If the container is killed by `SIGKILL` (OOM or timeout), `finally:` never runs, so neither `trace.zip` nor `result.json` is written.
 
 ---
 
@@ -107,11 +107,11 @@ sequenceDiagram
 ```
 
 1. **Scrape interval blindness:** Prometheus defaults to `scrape_interval: 1m` (commonly tuned to `15s`); Beszel polls Docker at a fixed `60s` interval; even cAdvisor caches stats only briefly in memory (`--storage_duration`, default ~1–2 min) while polling at `--housekeeping_interval=1s`. A 5–30s Playwright container routinely starts, spikes to 1.9 GiB, and dies **completely between two scrapes**.
-2. **Container logs disappear with `--rm`:** With Docker's default `json-file` or `local` logging drivers, `--rm` deletes container metadata **and** local log files the instant the container exits. After exit, `docker logs` and `docker inspect` both fail (`No such container`). In our architecture, [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L122) already attaches `stdout=PIPE, stderr=PIPE` via `subprocess.Popen`, so capturing container stdout/stderr in the host launcher avoids losing them to `--rm`.
+2. **Container logs disappear with `--rm`:** With Docker's default `json-file` or `local` logging drivers, `--rm` deletes container metadata **and** local log files the instant the container exits. After exit, `docker logs` and `docker inspect` both fail (`No such container`). In our architecture, [docker_runner.py](../src/sandbox/docker_runner.py#L122) already attaches `stdout=PIPE, stderr=PIPE` via `subprocess.Popen`, so capturing container stdout/stderr in the host launcher avoids losing them to `--rm`.
 3. **Exit code `137` ≠ always OOM:** `137 = 128 + 9 (SIGKILL)`. It can mean:
    - True kernel cgroup OOM kill (`OOMKilled=true`), **or**
    - External `SIGKILL` (timeout escalation, `docker rm -f`, manual kill, host pressure).
-   Because [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py#L105) itself calls `docker rm -f`, distinguishing true OOM from timeout/external kill **cannot** rely on `137` alone.
+   Because [docker_runner.py](../src/sandbox/docker_runner.py#L105) itself calls `docker rm -f`, distinguishing true OOM from timeout/external kill **cannot** rely on `137` alone.
 4. **How to actually detect OOM & peak RAM on `--rm` containers:**
    - **Option A — `docker events` listener (real-time push):** Run `docker events --filter type=container --filter event=oom --filter event=die --format '{{json .}}'` on the host (or via a lightweight daemon/thread) and label containers with `--label bug_finder.run_id=<run_id>`. Docker emits `oom` before `die`/`destroy` even when `--rm` is set.
    - **Option B — Linux cgroup v2 files (while container is alive):** Read the container's cgroup directory on the host before exit (or check `memory.peak` and `memory.events` counters: `max`, `oom`, `oom_kill`, `oom_group_kill`). Per kernel docs, `memory.peak` records peak bytes since cgroup creation, and `memory.events` counts every OOM kill in that cgroup.
@@ -239,15 +239,15 @@ In `cli.py` and `docker_runner.py`, LangSmith creates a `RunTree` inside `@trace
 ## 6. Sources
 
 ### Repository Files Read
-- [event_logger.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/event_logger.py)
-- [cli.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/cli.py)
-- [state.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/state.py)
-- [repro_exec.py](file:///home/dev/bug-finder-orchestrator/src/orchestrator/repro_exec.py)
-- [docker_runner.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/docker_runner.py)
-- [container_entry.py](file:///home/dev/bug-finder-orchestrator/src/sandbox/container_entry.py)
-- [tech-stack.md](file:///home/dev/bug-finder-orchestrator/docs/tech-stack.md)
-- [vps-sandbox-design.md](file:///home/dev/bug-finder-orchestrator/docs/vps-sandbox-design.md)
-- [GEMINI.md](file:///home/dev/bug-finder-orchestrator/GEMINI.md)
+- [event_logger.py](../src/orchestrator/event_logger.py)
+- [cli.py](../src/orchestrator/cli.py)
+- [state.py](../src/orchestrator/state.py)
+- `repro_exec.py`
+- [docker_runner.py](../src/sandbox/docker_runner.py)
+- [container_entry.py](../src/sandbox/container_entry.py)
+- [tech-stack.md](tech-stack.md)
+- [vps-sandbox-design.md](vps-sandbox-design.md)
+- `GEMINI.md`
 
 ### Primary External Sources
 - **Python & Instrumentation:**
