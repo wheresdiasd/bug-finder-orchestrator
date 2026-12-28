@@ -73,9 +73,60 @@ def test_services_without_keys_have_no_network(name: str) -> None:
 
 def test_no_service_has_both_keys_and_docker() -> None:
     with_docker = {name for name, s in SERVICES.items() if DOCKER_SOCKET in str(s.get("volumes", []))}
-    with_keys = {name for name, s in SERVICES.items() if "_API_KEY" in str(s.get("environment", {}))}
+    with_identity = {name for name, s in SERVICES.items() if "BF_IDENTITY_DIR" in str(s)}
     assert with_docker == {"runner"}
-    assert with_keys == {"bug-finder"}
+    assert with_identity == {"bug-finder"}
+
+
+def test_compose_passes_no_keys() -> None:
+    """The bug finder reads its keys from Google. No container may get one from the shell or .env."""
+    names = {name for s in SERVICES.values() for name in s.get("environment", {})}
+    assert not [name for name in names if name.endswith(("KEY", "TOKEN", "SECRET", "PASSWORD"))]
+    assert [s["env_file"] for s in SERVICES.values() if "env_file" in s] == [["config/models.env"]]
+    assert "_API_KEY" not in (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert SERVICES["bug-finder"]["environment"]["BF_KEY_SOURCE"] == "google"
+
+
+def test_tracing_needs_no_env_file() -> None:
+    settings = SERVICES["bug-finder"]["environment"]
+    assert settings["LANGSMITH_TRACING"] == "${LANGSMITH_TRACING:-true}"
+    assert settings["LANGSMITH_PROJECT"] == "${LANGSMITH_PROJECT:-bug-finder-orchestrator}"
+    # The LangSmith account is in the EU, and its key is refused at the default US address.
+    assert settings["LANGSMITH_ENDPOINT"] == "${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}"
+
+
+def _launch(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Do `./bf run` with a fake docker command."""
+    for name, body in {"id": "echo 1000", "stat": "echo 0", "docker": "echo docker was called"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "current-site").write_text("demo\n", encoding="utf-8")
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "BF_DATA_DIR": str(data), "HOME": str(tmp_path)}
+    return subprocess.run(["bash", str(ROOT / "bf"), "run", "r"], env=env, capture_output=True, text=True, timeout=10)
+
+
+def test_launcher_stops_without_the_certificate(tmp_path: Path) -> None:
+    done = _launch(tmp_path)
+    assert done.returncode == 1
+    assert "credential-config.json" in done.stderr and "docker was called" not in done.stdout
+
+
+@pytest.mark.parametrize(("days", "warns"), [(29, True), (31, False)])
+def test_launcher_warns_before_the_certificate_expires(tmp_path: Path, days: int, warns: bool) -> None:
+    folder = tmp_path / ".config/bug-finder-identity"
+    folder.mkdir(parents=True)
+    for name in ("credential-config.json", "certificate-config.json"):
+        (folder / name).write_text("{}", encoding="utf-8")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=test", "-days", str(days),
+         "-keyout", str(folder / "private-key.pem"), "-out", str(folder / "certificate.pem")],
+        check=True, capture_output=True,
+    )
+    done = _launch(tmp_path)
+    assert done.returncode == 0 and "docker was called" in done.stdout
+    assert ("within 30 days" in done.stderr) is warns
 
 
 def test_bug_finder_can_only_read_its_folders() -> None:

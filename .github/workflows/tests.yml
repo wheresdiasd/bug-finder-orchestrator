@@ -29,6 +29,5 @@ jobs:
         run: |
           uv export --quiet --frozen --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
           uv run --no-sync pip-audit --disable-pip -r "$RUNNER_TEMP/requirements.txt"
-      # One test opens the demo shop in a real browser.
-      - run: uv run --no-sync playwright install --with-deps chromium
+      # One test opens the demo shop in the Chrome already installed on GitHub's machine.
       - run: uv run --no-sync pytest -q

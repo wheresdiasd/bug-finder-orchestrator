@@ -1,5 +1,5 @@
 # Use ./bf rather than calling this directly: it fills in the folders and user IDs.
-name: bug-finder
+name: bug-finder-${BF_FOLDER}
 
 x-locked: &locked
   read_only: true
@@ -8,7 +8,8 @@ x-locked: &locked
   logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
 
 services:
-  # Has the model keys and internet. Has no Docker access, and can only read run folders.
+  # Reads its own keys from Google when it starts. It alone gets the certificate for that.
+  # Has internet. Has no Docker access, and can only read run folders.
   bug-finder:
     <<: *locked
     profiles: [run]
@@ -26,19 +27,18 @@ services:
       BF_RUNS_DIR: ${BF_RUNS_DIR}
       BF_TARGET_URL: http://127.0.0.1:5173/
       # Models are set only in config/models.env. A model name listed here would override that file.
-      # Names only: passed through when set in the shell or .env, and left out otherwise.
-      OPENAI_API_KEY:
-      ANTHROPIC_API_KEY:
-      GOOGLE_API_KEY:
-      GEMINI_API_KEY:
-      OPENROUTER_API_KEY:
-      LANGSMITH_API_KEY:
-      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
-      LANGSMITH_PROJECT:
+      # No keys here: Docker would show them to anyone who can inspect the container.
+      BF_KEY_SOURCE: google
+      BF_GOOGLE_CREDENTIALS: /run/identity/credential-config.json
+      # Not secret, so the values live here. Set one in the shell to change it for one run.
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-true}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-bug-finder-orchestrator}
+      LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}
     volumes:
       - runner-socket:/run/bug-finder:ro
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro
       - ${BF_SITE_DIR}:/repo:ro
+      - ${BF_IDENTITY_DIR}:/run/identity:ro
 
   # Controls Docker, which means it controls the server. Has no keys and no network.
   runner:
