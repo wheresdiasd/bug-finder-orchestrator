@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
@@ -21,6 +21,7 @@ from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import (
     INVESTIGATE_SUMMARIZE_INSTRUCTION,
     build_investigate_user_message,
+    build_quote_problem_message,
 )
 from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
@@ -96,10 +97,7 @@ def _compact_messages_for_summary(
 
 
 def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
-    compacted = _compact_messages_for_summary(messages)
-    summary = structured_output(llm, CodeCause).invoke(
-        compacted + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
-    )
+    summary = structured_output(llm, CodeCause).invoke(_compact_messages_for_summary(messages))
     if summary is None:
         raise RuntimeError("Investigate stage returned no structured CodeCause.")
     return summary
@@ -125,15 +123,25 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _confirm(root: Path, place: CodeQuote) -> CodeQuote | None:
-    """Return the place when its quote really is in that file, so a guess can't name a file."""
+def _quote_problem(root: Path, place: CodeQuote) -> str | None:
+    """Return why the quote doesn't prove its file, or None when it does. A guess can't name a file."""
     path = (root / place.file.lstrip("/")).resolve()
     if not path.is_relative_to(root) or not path.is_file() or path.suffix == ".md":
-        return None
+        return "that is not a source file in this repository"
     quote = _one_line(place.quote)
-    if len(quote) < MIN_QUOTE_CHARS or quote not in _one_line(path.read_text(encoding="utf-8", errors="replace")):
-        return None
-    return place.model_copy(update={"file": path.relative_to(root).as_posix()})
+    if len(quote) < MIN_QUOTE_CHARS:
+        return f"it is too short, because many files contain it. Quote a line of at least {MIN_QUOTE_CHARS} characters"
+    if quote not in _one_line(path.read_text(encoding="utf-8", errors="replace")):
+        return "that text is not in that file"
+    return None
+
+
+def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
+    return [
+        place.model_copy(update={"file": (root / place.file.lstrip("/")).resolve().relative_to(root).as_posix()})
+        for place in answer.causes
+        if _quote_problem(root, place) is None
+    ]
 
 
 @traceable(name="stage2_investigate", run_type="chain")
@@ -172,17 +180,21 @@ def run_investigate(
         question = build_investigate_user_message(intent, shown, diagnosis, tried, max_turns=max_turns)
         messages, cut_off = _search(agent, [question], recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
-        answer = _summarize(llm, messages)
+        messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
+        answers = [_summarize(llm, messages)]
+        if answers[0].causes and not _confirmed(root, answers[0]):
+            problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
+            messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
+            answers.append(_summarize(llm, messages))
     except Exception as exc:
         state["status"] = RunStatus.FAILED
         _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    checked = [_confirm(root, place) for place in answer.causes]
-    cause = answer.model_copy(update={"causes": [place for place in checked if place]})
+    cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})
     _log(logger, run_id, EventType.STAGE_COMPLETED, {
         **cause.model_dump(mode="json"),
-        "dropped": [p.model_dump(mode="json") for p, ok in zip(answer.causes, checked, strict=True) if not ok],
+        "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
         "cut_off": cut_off,
     })
     return cause
