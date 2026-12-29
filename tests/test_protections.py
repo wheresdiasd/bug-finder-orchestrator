@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -264,3 +265,17 @@ def test_classifier_sees_the_script_that_failed() -> None:
     model = SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=_answer))
     run_classify(_state(), ways, model=model)
     assert "FAILED SCRIPT" in seen[1].content and "WORKING SCRIPT" not in seen[1].content
+
+
+def test_playwright_version_matches_lockfile() -> None:
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    versions = [pkg["version"] for pkg in lock["package"] if pkg["name"] == "playwright"]
+    assert len(versions) == 1
+    lines = (ROOT / "docker/playwright-sandbox/Dockerfile").read_text(encoding="utf-8").splitlines()
+    arg_default = f"ARG PLAYWRIGHT_VERSION={versions[0]}"
+    from_line = "FROM mcr.microsoft.com/playwright/python:v${PLAYWRIGHT_VERSION}-noble"
+    assert arg_default in lines
+    assert from_line in lines
+    assert lines.index(arg_default) < lines.index(from_line) < lines.index("ARG PLAYWRIGHT_VERSION")
+    install_lines = [line for line in lines if "playwright==" in line]
+    assert install_lines == ["RUN pip install --no-cache-dir playwright==${PLAYWRIGHT_VERSION}"]

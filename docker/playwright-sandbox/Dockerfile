@@ -1,6 +1,8 @@
-FROM mcr.microsoft.com/playwright/python:v1.58.0-noble
+ARG PLAYWRIGHT_VERSION=1.66.1
+FROM mcr.microsoft.com/playwright/python:v${PLAYWRIGHT_VERSION}-noble
 
-RUN pip install --no-cache-dir playwright==1.58.0
+ARG PLAYWRIGHT_VERSION
+RUN pip install --no-cache-dir playwright==${PLAYWRIGHT_VERSION}
 
 WORKDIR /app
 COPY src/sandbox/container_entry.py /app/container_entry.py
