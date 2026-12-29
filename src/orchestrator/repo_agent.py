@@ -10,6 +10,7 @@ from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import SummarizationMiddleware
+from langchain.agents.middleware import AgentMiddleware
 
 DENIED_PATHS = [
     "/.env", "/**/.env", "/.env.*", "/**/.env.*",
@@ -184,10 +185,11 @@ def create_repo_agent(
         trigger=("tokens", summary_trigger_tokens),
         keep=("messages", summary_keep_messages),
     )
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [fs_middleware, summary_middleware]
     return create_deep_agent(
         model=llm,
         backend=backend,
         permissions=perms,
         system_prompt=system_prompt,
-        middleware=[fs_middleware, summary_middleware],
+        middleware=middleware,
     )

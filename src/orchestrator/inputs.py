@@ -38,7 +38,7 @@ def encode_image_block(image_path: str) -> dict[str, Any]:
 def build_stage1_messages(system_prompt: str, report: BugReportInput) -> list[SystemMessage | HumanMessage]:
     """Validate inputs and build system + multimodal user messages for Stage 1."""
     validate_report_input(report)
-    content: str | list[dict[str, Any]] = report.text
+    content: str | list[str | dict[Any, Any]] = report.text
     if report.image_path:
         content = [{"type": "text", "text": report.text}, encode_image_block(report.image_path)]
     return [SystemMessage(content=system_prompt), HumanMessage(content=content)]
