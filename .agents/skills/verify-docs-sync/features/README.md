@@ -1,13 +1,13 @@
 # Docs sync verification map
 
-This directory is the maintained source for verifying the ONE-14 documentation sync changes in this repository.
+This directory is the maintained source for verifying this repository's documentation.
 
 ## Baseline preconditions
 
-- Worktree is checked out on the target branch with `origin/main` resolvable.
-- Python 3 and `git` are on `PATH`.
+- Worktree is checked out on the target branch.
+- Python 3 is on `PATH`.
 - `.agents/skills/verify-docs-sync/scripts/check_docs.py` is executable.
-- `EVIDENCE_DIR` points to `/home/dev/.local/share/bug-finder-verification-evidence/ONE-14`.
+- `EVIDENCE_DIR` points to a folder outside the repository.
 
 ## Driving conventions
 
@@ -21,4 +21,4 @@ Each feature file starts with an H1 title and one summary paragraph, followed by
 
 ## Features
 
-- [Docs integrity](./docs-integrity.md) verifies relative markdown links and anchors, stale terms, em dashes, and `README.md` parity with `origin/main`.
+- [Docs integrity](./docs-integrity.md) verifies relative markdown links and anchors, stale terms, and em dashes.

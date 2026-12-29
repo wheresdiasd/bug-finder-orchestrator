@@ -20,7 +20,7 @@ Playwright version sync keeps the Python package in `uv.lock` aligned with the M
 Preconditions:
 
 - `uv.lock`, `docker/playwright-sandbox/Dockerfile`, `.venv/bin/pytest`, and a running Docker daemon are present.
-- `EVIDENCE_DIR=/home/dev/.local/share/bug-finder-verification-evidence/ONE-12` exists.
+- `EVIDENCE_DIR=$HOME/.local/share/bug-finder-verification-evidence/ONE-12` exists.
 - The working tree has no unrequested edits to `uv.lock` or `docker/playwright-sandbox/Dockerfile`.
 
 - **Verify alignment test.** Run `uv run --no-sync pytest tests/test_protections.py -k playwright -v | tee "$EVIDENCE_DIR/pytest_output.txt"`. Exit code `0` and `test_playwright_version_matches_lockfile PASSED` appear.

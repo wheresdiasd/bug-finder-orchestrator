@@ -11,7 +11,7 @@ Verify the repository's static type-checking CI gate and matching `.github/workf
 
 This is a short-lived CLI verification workflow with no long-running server.
 
-- Working directory: repo root (e.g. `/home/dev/.local/share/bug-finder-audit-worktrees/one-13-mypy-ci`).
+- Working directory: repo root (e.g. `$HOME/.local/share/bug-finder-audit-worktrees/one-13-mypy-ci`).
 - Sync locked dependencies if `.venv` is missing or stale:
   ```bash
   uv sync --locked
@@ -72,7 +72,7 @@ See [features/typecheck-gate.md](features/typecheck-gate.md) for the mapped feat
 
 ## Evidence
 
-Write proof artifacts to `/home/dev/.local/share/bug-finder-verification-evidence/ONE-13/`:
+Write proof artifacts to `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/`:
 
 - `mypy_output.txt` (stdout, stderr, exit code for `uv run --no-sync mypy`; expects `Success: no issues found in 37 source files`)
 - `ruff_output.txt` (stdout, stderr, exit code for `uv run --no-sync ruff check src tests prompt_checks`)
@@ -90,7 +90,7 @@ Proof standards:
 
 ## Cleanup
 
-Delete temporary `/tmp/` scratch files created by the run (the exported `requirements.txt` and the negative probe `.py` file). Do not remove `/home/dev/.local/share/bug-finder-verification-evidence/ONE-13/` or the git worktree.
+Delete temporary `/tmp/` scratch files created by the run (the exported `requirements.txt` and the negative probe `.py` file). Do not remove `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/` or the git worktree.
 
 ```bash
 rm -f "${REQ_FILE:-}" "${PROBE_FILE:-}"
@@ -99,7 +99,7 @@ rm -f "${REQ_FILE:-}" "${PROBE_FILE:-}"
 After cleanup, verify evidence survives:
 
 ```bash
-ls -la /home/dev/.local/share/bug-finder-verification-evidence/ONE-13/
+ls -la $HOME/.local/share/bug-finder-verification-evidence/ONE-13/
 ```
 
 ## Helpers

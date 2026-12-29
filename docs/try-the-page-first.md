@@ -1,8 +1,8 @@
 # Try the page first
 
-> **Status:** This design proposal has been merged to `main` and is kept here for historical reference.
+> **Old document.** This change is merged. The page keeps the reasons and the measurements from December 2026. For how the app works today, see [How it works](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works).
 
-This is a record of the change to how the bug finder works, why we made it, and what we know so far. Written on 27 December 2026. The code is not committed yet.
+This is a record of the change to how the bug finder works, why we made it, and what we know so far. Written on 27 December 2026.
 
 ## The problem
 

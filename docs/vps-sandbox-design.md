@@ -31,7 +31,7 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | Mount | `<attempt_dir>:/work:rw` only | Exposes only `repro.py` and writable `artifacts/` |
 | Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
 
-In `compose.yaml`, `runner` limits concurrency to the pool of `website` copies (`BF_COPIES`, default `5`) and restarts a copy before each test so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` on non-passing runs).
+In `compose.yaml`, `runner` limits concurrency to the pool of `website` copies (`BF_COPIES`, default `5`) and restarts a copy before each test so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A test that never starts a browser leaves fewer files.
 
 ## 4. Exit Code and Proof Contract
 
@@ -39,11 +39,17 @@ In `compose.yaml`, `runner` limits concurrency to the pool of `website` copies (
 
 | Exit Code | `ReproOutcome` | Meaning |
 | --- | --- | --- |
-| `0` | `passed` | Every step and check passed (bug not reproduced) |
-| `1` | `assertion_failed` | Script ran and failed on an assertion (bug reproduced) |
-| `2` | `script_error` | Syntax, import, selector, or runtime error in `repro.py` |
+| `0` | `passed` | Every step and check passed |
+| `1` | `assertion_failed` | A check on the page failed |
+| `2` | `script_error` | Any other error in `repro.py`, such as a click that timed out or two elements with one name |
 | `3` | `env_error` | Launch failure, timeout, runner refusal, or missing/mismatched `result.json` |
-| `4` | `boundary_blocked` | External or environment boundary prevented reaching the behavior |
+| `4` | `boundary_blocked` | Reserved. `container_entry.py` never returns it today |
+
+The exit code is not the final outcome. After the test, `src/orchestrator/reproduce.py` and `failure_sorting.py` correct it:
+
+- A failure before the first planned step, such as a page that never opens, becomes `env_error`.
+- A planned step that ended with exit code `2` becomes `assertion_failed`, because a click that cannot happen is a failed step too. Two elements with one name stay `script_error`, because the plan is wrong.
+- A failure that the page blames on a missing setting or an outside service becomes `boundary_blocked`.
 
 ## 5. Pipeline Integration
 
