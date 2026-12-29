@@ -11,7 +11,7 @@ from langsmith.utils import ContextThreadPoolExecutor
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.models import get_model, invoke_structured
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -39,13 +39,13 @@ def make_plan(
         raise ValueError("Reproduce stage requires state['intent'] from Stage 1.")
     problem: str | None = None
     for _ in range(2):
-        plan = structured_output(llm, PagePlan).invoke(
+        plan = invoke_structured(
+            llm,
+            PagePlan,
             build_page_plan_messages(
                 system_prompt, state["report"].text, intent, feature_map, rejected=rejected, problem=problem
-            )
+            ),
         )
-        if plan is None:
-            raise RuntimeError("Reproduce stage returned no structured PagePlan.")
         if plan.cannot_test.strip() and not plan.ways_in:
             return plan
         problem = plan_problem(plan, feature_map)

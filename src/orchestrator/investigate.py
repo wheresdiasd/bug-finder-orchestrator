@@ -10,7 +10,7 @@ from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.models import get_model, invoke_structured
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
@@ -97,10 +97,7 @@ def _compact_messages_for_summary(
 
 
 def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
-    summary = structured_output(llm, CodeCause).invoke(_compact_messages_for_summary(messages))
-    if summary is None:
-        raise RuntimeError("Investigate stage returned no structured CodeCause.")
-    return summary
+    return invoke_structured(llm, CodeCause, _compact_messages_for_summary(messages))
 
 
 def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:

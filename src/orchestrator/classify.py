@@ -8,7 +8,7 @@ from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.models import get_model, invoke_structured
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
@@ -44,13 +44,13 @@ def run_classify(
 
     if shown.proof.outcome == ReproOutcome.ASSERTION_FAILED:
         try:
-            diagnosis = structured_output(model or get_model(StageName.CLASSIFY), DiagnosticReport).invoke(
+            diagnosis = invoke_structured(
+                model or get_model(StageName.CLASSIFY),
+                DiagnosticReport,
                 build_classify_diagnosis_messages(
                     prompt.body, state["report"].text, intent, feature_map, result.tried, shown
-                )
+                ),
             )
-            if diagnosis is None:
-                raise RuntimeError("Classify stage returned no structured DiagnosticReport.")
         except Exception as exc:
             state["status"] = RunStatus.FAILED
             _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})

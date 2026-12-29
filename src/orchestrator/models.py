@@ -19,10 +19,15 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any
+import sys
+from typing import Any, TypeVar
 
 from langchain.chat_models import init_chat_model
+from langchain_core.exceptions import ModelError, OutputParserException
+from langchain_core.messages import HumanMessage
+from pydantic import ValidationError
 
 from src.orchestrator.schemas import StageName
 
@@ -178,6 +183,42 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
     )
 
 
+_T = TypeVar("_T")
+_STRUCTURED_OUTPUT_ERRORS: tuple[type[Exception], ...] = (
+    OutputParserException,
+    ValidationError,
+    json.JSONDecodeError,
+)
+_BASE_STAGE_ERRORS: tuple[type[Exception], ...] = (
+    ModelError,
+    OutputParserException,
+    ValidationError,
+    json.JSONDecodeError,
+    TimeoutError,
+    ConnectionError,
+)
+_PROVIDER_STAGE_ERRORS: tuple[tuple[str, str], ...] = (
+    ("httpx", "HTTPError"),
+    ("openai", "OpenAIError"),
+    ("anthropic", "AnthropicError"),
+    ("google.genai.errors", "APIError"),
+    ("langchain_google_genai._common", "GoogleGenerativeAIError"),
+    ("ollama", "RequestError"),
+    ("ollama", "ResponseError"),
+)
+
+
+def recoverable_stage_errors() -> tuple[type[Exception], ...]:
+    """Return expected model, transport, and parsing errors without importing unused SDKs."""
+    errors: list[type[Exception]] = list(_BASE_STAGE_ERRORS)
+    for module_name, attr in _PROVIDER_STAGE_ERRORS:
+        module = sys.modules.get(module_name)
+        error_type = getattr(module, attr, None) if module is not None else None
+        if isinstance(error_type, type) and issubclass(error_type, Exception):
+            errors.append(error_type)
+    return tuple(errors)
+
+
 def structured_output(llm: Any, schema: type[Any]) -> Any:
     """Wrap llm with schema-constrained output, using native json_schema on Anthropic."""
     # TODO: Remove once langchain-anthropic defaults with_structured_output() to
@@ -191,3 +232,37 @@ def structured_output(llm: Any, schema: type[Any]) -> Any:
     if isinstance(llm, ChatAnthropic):
         return llm.with_structured_output(schema, method="json_schema")
     return llm.with_structured_output(schema)
+
+
+def invoke_structured(
+    llm: Any,
+    schema: type[_T],
+    messages: list[Any],
+    *,
+    retries: int = 1,
+) -> _T:
+    """Invoke a schema-constrained model, retrying once on empty or malformed structured output."""
+    runnable = structured_output(llm, schema)
+    attempt_messages = list(messages)
+    last_error: Exception | None = None
+    for attempt in range(retries + 1):
+        if attempt > 0:
+            attempt_messages = [
+                *messages,
+                HumanMessage(
+                    content=(
+                        f"Your previous response could not be parsed as {schema.__name__}. "
+                        f"Return a valid {schema.__name__}."
+                    )
+                ),
+            ]
+        try:
+            result = runnable.invoke(attempt_messages)
+        except _STRUCTURED_OUTPUT_ERRORS as exc:
+            last_error = exc
+            continue
+        if result is not None:
+            return result
+        last_error = OutputParserException(f"Model returned no structured {schema.__name__}.")
+    assert last_error is not None
+    raise last_error

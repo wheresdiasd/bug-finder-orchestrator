@@ -15,7 +15,7 @@ from src.orchestrator.schemas import (
 )
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, PagePlan, TriageTag, WayResult
+from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, PagePlan, StageFailure, TriageTag, WayResult
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.results import ReproOutcome, ReproProof
 
@@ -33,6 +33,7 @@ __all__ = [
     "SharedState",
     "Stage1Result",
     "Stage2Result",
+    "StageFailure",
     "StageName",
     "TriageTag",
     "WayResult",

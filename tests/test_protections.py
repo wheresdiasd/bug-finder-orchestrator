@@ -18,8 +18,15 @@ from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.schemas import BugIntent, BugReportInput
-from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, TriageTag, WayResult
+from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
+from src.orchestrator.stage2_schemas import (
+    CodeCause,
+    CodeQuote,
+    DiagnosticReport,
+    StageFailure,
+    TriageTag,
+    WayResult,
+)
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import build_docker_command
@@ -180,11 +187,42 @@ def test_only_the_sandbox_says_which_script_ran() -> None:
 
 
 @pytest.mark.parametrize(
-    "decision", [{"proceed_to_stage3": True}, {"status": "complete"}, {"bug_proven": True}, {"guilty_files": ["a.js"]}]
+    "decision",
+    [{"proceed_to_stage3": True}, {"status": "complete"}, {"bug_proven": True}, {"guilty_files": ["a.js"]}, {"stop_reason": None}],
 )
 def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         Stage2Result(ways=[_way()], diagnosis=_judge(), **decision)
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected_reason"),
+    [
+        (StageName.REPRODUCE, "reproduce_failed"),
+        (StageName.CLASSIFY, "classify_failed"),
+        (StageName.INVESTIGATE, "code_search_failed"),
+    ],
+)
+def test_stage_error_never_looks_like_full_success(
+    stage: StageName, expected_reason: str
+) -> None:
+    failure = StageFailure(stage=stage, error_type="ModelRateLimitError", error="429")
+    result = Stage2Result(ways=[_way()], diagnosis=_judge(), cause=CAUSE, stage_error=failure)
+    assert result.stop_reason == expected_reason
+    assert result.proceed_to_stage3 is False
+    assert result.status == RunStatus.FAILED
+    assert result.wrong_steps_because is None
+
+
+def test_stage_failure_redacts_secrets_before_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "made-up-boundary-secret-value"
+    monkeypatch.setenv("BOUNDARY_API_KEY", secret)
+    raw = ("x" * 990) + secret + " tail"
+    failure = StageFailure.from_exception(StageName.INVESTIGATE, TimeoutError(raw))
+    assert secret not in failure.error
+    assert "made-up-boundary" not in failure.error
+    assert "[hidden]" in failure.error
+    assert failure.error.endswith("...[truncated]")
 
 
 def test_sandbox_accepts_only_validated_scripts(tmp_path: Path) -> None:

@@ -14,8 +14,11 @@ from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.investigate import run_investigate
+from src.orchestrator.models import recoverable_stage_errors
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.reproduce import run_reproduce
+from src.orchestrator.schemas import StageName
+from src.orchestrator.stage2_schemas import StageFailure
 from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import ReproProof
@@ -42,32 +45,54 @@ def run_stage2(
     feature_map = load_feature_map(Path(repo_root))
 
     def _try_the_page(rejected: Stage2Result | None = None) -> Stage2Result:
-        ways = run_reproduce(
-            state, feature_map, target_url, artifacts_dir,
-            model=model, logger=logger, runner_fn=runner_fn,
-            prompt_version=versions.get("plan_page_steps"), rejected=rejected,
-        )
+        try:
+            ways = run_reproduce(
+                state, feature_map, target_url, artifacts_dir,
+                model=model, logger=logger, runner_fn=runner_fn,
+                prompt_version=versions.get("plan_page_steps"), rejected=rejected,
+            )
+        except recoverable_stage_errors() as exc:
+            if rejected is None:
+                raise
+            return Stage2Result(
+                ways=rejected.ways,
+                diagnosis=rejected.diagnosis,
+                stage_error=StageFailure.from_exception(StageName.REPRODUCE, exc),
+            )
         if isinstance(ways, str):
+            if rejected is not None:
+                return Stage2Result(ways=rejected.ways, diagnosis=rejected.diagnosis, not_tested_because=ways)
             return Stage2Result(not_tested_because=ways)
-        return run_classify(
-            state, ways, feature_map,
-            model=model, logger=logger, prompt_version=versions.get("classify_bug_diagnosis"),
-        )
+        try:
+            return run_classify(
+                state, ways, feature_map,
+                model=model, logger=logger, prompt_version=versions.get("classify_bug_diagnosis"),
+            )
+        except recoverable_stage_errors() as exc:
+            return Stage2Result(
+                ways=rejected.ways if rejected is not None else ways,
+                diagnosis=rejected.diagnosis if rejected is not None else None,
+                stage_error=StageFailure.from_exception(StageName.CLASSIFY, exc),
+            )
 
     result = _try_the_page() if feature_map else Stage2Result(not_tested_because=NO_FEATURE_MAP)
     if result.wrong_steps_because is not None:
         # Only once. With more tries, the model could keep going until some step fails.
-        second = _try_the_page(rejected=result)
-        # Without a second plan, the first result is still the best evidence.
-        result = second if second.ways else Stage2Result(
-            ways=result.ways, diagnosis=result.diagnosis, not_tested_because=second.not_tested_because
-        )
-    if result.bug_proven and result.shown and result.diagnosis:
-        cause = run_investigate(
-            state, repo_root, result.shown, result.diagnosis, result.tried, feature_map,
-            model=model, logger=logger, max_turns=max_search_turns,
-            prompt_version=versions.get("investigate_codebase"),
-        )
-        result = Stage2Result(ways=result.ways, diagnosis=result.diagnosis, cause=cause)
+        result = _try_the_page(rejected=result)
+    if result.bug_proven and result.shown and result.diagnosis and result.stage_error is None:
+        try:
+            cause = run_investigate(
+                state, repo_root, result.shown, result.diagnosis, result.tried, feature_map,
+                model=model, logger=logger, max_turns=max_search_turns,
+                prompt_version=versions.get("investigate_codebase"),
+            )
+        except recoverable_stage_errors() as exc:
+            result = Stage2Result(
+                ways=result.ways,
+                diagnosis=result.diagnosis,
+                stage_error=StageFailure.from_exception(StageName.INVESTIGATE, exc),
+            )
+        else:
+            result = Stage2Result(ways=result.ways, diagnosis=result.diagnosis, cause=cause)
     state["status"] = result.status
     return result

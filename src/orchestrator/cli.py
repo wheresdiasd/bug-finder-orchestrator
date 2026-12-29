@@ -10,7 +10,7 @@ from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.keys import load_keys
-from src.orchestrator.schemas import BugReportInput
+from src.orchestrator.schemas import BugReportInput, RunStatus
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.state import create_initial_state
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
             if logger is not None:
                 logger.log(state["run_id"], "run", "usage", {"models": usage.usage_metadata})
     print(output if isinstance(output, str) else json.dumps(output, indent=2))
-    return 0
+    return 1 if state["status"] == RunStatus.FAILED else 0
 
 
 if __name__ == "__main__":
