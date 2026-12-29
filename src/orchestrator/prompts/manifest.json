@@ -1,6 +1,6 @@
 {
   "extract_bug_intent": "v3",
   "plan_page_steps": "v1",
-  "classify_bug_diagnosis": "v4",
-  "investigate_codebase": "v5"
+  "classify_bug_diagnosis": "v5",
+  "investigate_codebase": "v6"
 }
