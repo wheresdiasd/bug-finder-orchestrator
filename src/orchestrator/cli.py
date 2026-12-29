@@ -41,7 +41,7 @@ def _run_pipeline(
 ) -> dict | str:
     stage1_result = run_stage1(state, logger=logger)
     if not repo_path or not stage1_result.proceed_to_stage2:
-        return stage1_result.model_dump(mode="json")
+        return json.dumps(stage1_result.model_dump(mode="json"), indent=2, ensure_ascii=False)
 
     run_artifacts = Path(artifacts_dir) / state["run_id"]
     stage2_result = run_stage2(

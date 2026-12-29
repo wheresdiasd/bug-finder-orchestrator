@@ -1312,3 +1312,36 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     out2 = capsys.readouterr().out
     assert exit_code2 == 1
     assert json.loads(out2)["stage2"]["bug_proven"] is True
+
+
+def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.orchestrator.gates import Stage1Result
+
+    intent = BugIntent(
+        page="/café",
+        expected_behavior="Öffnet Menü — sofort",
+        actual_behavior="Nichts passiert (日本語)",
+        possible_failure="Bouton cassé",
+        missing_info=["Étape 1"],
+    )
+    model = _FakeStage2Model(structured_outputs={BugIntent: [intent]})
+    monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model)
+
+    exit_code = cli.main(["--text", "Le bouton café est cassé"])
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert out == Stage1Result(intent=intent).model_dump_json(indent=2) + "\n"
+
+    surrogate_intent = BugIntent(
+        page="/café",
+        expected_behavior="ok",
+        actual_behavior="bad \ud800 text",
+        possible_failure="x",
+    )
+    model_surr = _FakeStage2Model(structured_outputs={BugIntent: [surrogate_intent]})
+    monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model_surr)
+    assert cli.main(["--text", "broken"]) == 0
+    assert "/café" in capsys.readouterr().out
