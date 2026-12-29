@@ -928,18 +928,20 @@ def test_secret_set_in_env_after_import_is_still_redacted(
     assert "[hidden]" in wire_text
 
 
-def test_untested_langsmith_version_or_missing_hook_disables_tracing_with_warning() -> None:
-    """If installed langsmith is outside the tested range or a patched name is missing, tracing turns off and warns."""
+def test_untested_langsmith_version_or_missing_hook_raises_clear_error_at_import() -> None:
+    """An untested langsmith version or any missing replaced attribute raises a clear RuntimeError at import."""
     repo_root = Path(__file__).resolve().parent.parent
     cases = [
-        ("langsmith.__version__ = '0.99.0'", "untested langsmith"),
-        ("delattr(ls_ops, '_dumps_json')", "missing"),
+        ("langsmith.__version__ = '0.99.0'", "0.99.0", None),
+        ("delattr(ls_serde, 'dumps_json')", None, "dumps_json"),
+        ("delattr(ls_ops, '_dumps_json')", None, "_dumps_json"),
+        ("delattr(ls_client.Client, 'request_with_retries')", None, "request_with_retries"),
     ]
-    for tamper, expected_fragment in cases:
+    for tamper, expected_version, expected_missing in cases:
         code = f"""
-import json, socket, warnings, requests, langsmith
-from langsmith import utils as ls_utils
-from langsmith._internal import _operations as ls_ops
+import json, socket, requests, langsmith
+from langsmith import client as ls_client, run_trees as ls_run_trees
+from langsmith._internal import _operations as ls_ops, _serde as ls_serde
 
 orig_connect = socket.socket.connect
 def _no_net(self, addr):
@@ -948,38 +950,17 @@ def _no_net(self, addr):
     return orig_connect(self, addr)
 socket.socket.connect = _no_net
 
+sent = []
+requests.Session.send = lambda self, req, **kw: (sent.append(req.url), None)[1]
+
 {tamper}
 
-sent = []
-def _fake_send(self, req, **kw):
-    body = req.body if isinstance(req.body, bytes) else (req.body.encode() if isinstance(req.body, str) else b"")
-    sent.append((req.method, req.url, body))
-    r = requests.Response(); r.request = req; r.url = req.url; r.status_code = 200; r._content = b"{{}}"
-    return r
-requests.Session.send = _fake_send
-
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    from src.orchestrator.stage1_intent import run_stage1
-    from src.orchestrator.schemas import BugReportInput
-    from src.orchestrator.state import create_initial_state
-    from langchain_core.runnables import RunnableLambda
-
-    class _SimpleModel:
-        def with_structured_output(self, schema, **kw):
-            return RunnableLambda(lambda _m: schema(
-                is_bug_report=True, page="/", expected_behavior="ok", actual_behavior="bad", possible_failure="bug"
-            ))
-
-    secret = "ghp_" + "UntestedVersionSecret1234567890abcd"
-    res = run_stage1(create_initial_state(BugReportInput(text=f"Report {{secret}}")), model=_SimpleModel())
-    assert res.proceed_to_stage2 is True
-
-print(json.dumps({{
-    "tracing_enabled": bool(ls_utils.tracing_is_enabled()),
-    "sent_posts": [u for m, u, _ in sent if m == "POST"],
-    "warnings": [str(w.message) for w in caught],
-}}))
+try:
+    import src.orchestrator  # noqa: F401
+except Exception as exc:
+    print(json.dumps({{"exc_type": type(exc).__name__, "message": str(exc), "sent": sent}}))
+else:
+    raise AssertionError("Expected import to fail with RuntimeError")
 """
         env = {
             "PATH": os.environ.get("PATH", ""),
@@ -994,9 +975,72 @@ print(json.dumps({{
         )
         assert done.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{done.stdout}\nSTDERR:\n{done.stderr}"
         info = json.loads(done.stdout.strip().splitlines()[-1])
-        assert info["tracing_enabled"] is False
-        assert info["sent_posts"] == []
-        assert any(expected_fragment in msg.lower() for msg in info["warnings"])
+        assert info["exc_type"] == "RuntimeError", f"Expected RuntimeError, got {info}"
+        assert info["sent"] == []
+        msg = info["message"]
+        assert ">=0.18.0,<=0.18.3" in msg
+        assert "uv sync" in msg
+        assert (expected_version or langsmith.__version__) in msg
+        if expected_missing:
+            assert expected_missing in msg
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        'made-up"quote"trace-secret',
+        "made-up\\backslash\\trace-secret",
+        "made-up\nnewline\ntrace-secret",
+        "made-up\ttab\ttrace-secret",
+    ],
+    ids=["quote", "backslash", "newline", "tab"],
+)
+def test_json_escaped_env_secrets_are_redacted_on_trace_wire(
+    langsmith_wire: FakeLangSmithTransport, monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    """Env secrets with quotes, backslashes, newlines, or tabs cannot leak in JSON-escaped form."""
+    monkeypatch.setenv("ESCAPED_TRACE_SECRET", secret)
+    embedded = json.dumps({"token": secret})
+    escaped = json.dumps(secret)[1:-1]
+
+    client = langsmith.Client(auto_batch_tracing=False)
+    client.create_run(
+        id=uuid4(),
+        name="escaped_secret_run",
+        run_type="chain",
+        inputs={"embedded_str": embedded, "embedded_bytes": embedded.encode("utf-8")},
+    )
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    assert secret not in wire_text
+    assert escaped not in wire_text
+    assert json.dumps(escaped)[1:-1] not in wire_text
+    assert "[hidden]" in wire_text
+
+
+def test_numeric_env_secrets_are_redacted_in_traces(
+    langsmith_wire: FakeLangSmithTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Numeric secrets stored as int or float values are redacted on the wire while ordinary numbers stay."""
+    monkeypatch.setenv("NUMERIC_INT_SECRET", "987654321098")
+    monkeypatch.setenv("NUMERIC_FLOAT_SECRET", "123456.789012")
+
+    client = langsmith.Client(auto_batch_tracing=False)
+    client.create_run(
+        id=uuid4(),
+        name="numeric_secret_run",
+        run_type="chain",
+        inputs={"secret_int": 987654321098, "secret_float": 123456.789012, "normal_int": 42, "flag": True},
+    )
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    assert "987654321098" not in wire_text
+    assert "123456.789012" not in wire_text
+    assert "[hidden]" in wire_text
+    assert '"normal_int":42' in wire_text
+    assert '"flag":true' in wire_text
 
 
 def test_dict_with_tuple_and_frozenset_keys_keeps_run_and_redacts_keys(

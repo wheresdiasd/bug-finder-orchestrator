@@ -27,16 +27,18 @@ def _write(tmp_path: Path, payload: dict[str, Any]) -> tuple[str, dict[str, Any]
         'made-up"quote"key',
         "made-up\\backslash\\key",
         "made-up\nnewline\nkey",
+        "made-up\ttab\tkey",
         "made-up-açcént-kéy",
     ],
-    ids=["quote", "backslash", "newline", "accent"],
+    ids=["quote", "backslash", "newline", "tab", "accent"],
 )
 def test_keys_with_characters_json_escapes_are_hidden(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
     monkeypatch.setenv("MADE_UP_API_KEY", key)
-    raw, payload = _write(tmp_path, {"error": f"used {key} here"})
-    assert payload == {"error": "used [hidden] here"}
+    embedded_json = json.dumps({"token": key})
+    raw, payload = _write(tmp_path, {"error": f"used {key} here", "embedded": embedded_json})
+    assert payload == {"error": "used [hidden] here", "embedded": '{"token": "[hidden]"}'}
     assert key not in raw and json.dumps(key)[1:-1] not in raw
     assert raw.count("\n") == 1
 

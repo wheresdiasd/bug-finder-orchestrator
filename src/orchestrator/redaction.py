@@ -18,15 +18,12 @@ KEY_FORMATS_BYTES = re.compile(_KEY_FORMATS.pattern.encode("ascii"))
 
 
 def own_secret_keys() -> tuple[str, ...]:
-    """This process's own keys, longest first so a key inside another key is not left half shown."""
+    """This process's own keys (raw and JSON-escaped), longest first."""
     if os.supports_bytes_environ:
-        keys = {
-            os.fsdecode(v)
-            for k, v in os.environb.items()
-            if k.endswith(_SECRET_SUFFIXES_B) and len(v) >= 12
-        }
+        raw = [os.fsdecode(v) for k, v in os.environb.items() if k.endswith(_SECRET_SUFFIXES_B) and len(v) >= 12]
     else:
-        keys = {v for n in os.environ if n.endswith(_SECRET_SUFFIXES) and len(v := os.environ[n]) >= 12}
+        raw = [v for n in os.environ if n.endswith(_SECRET_SUFFIXES) and len(v := os.environ[n]) >= 12]
+    keys = {f for v in raw for f in (v, json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
     return tuple(sorted(keys, key=len, reverse=True))
 
 

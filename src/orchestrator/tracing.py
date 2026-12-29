@@ -4,8 +4,12 @@ Limits not covered by this chokepoint:
 - Run and example binary attachments (the app sends none)
 - `Client.upload_csv` (`POST /datasets/upload` raw file uploads)
 - `AsyncClient` direct `json=` calls (its `_dumps_json` paths are covered)
+- `Client.sessions.create`
+- `RunTree.to_headers` tags (baggage metadata is redacted; tags are not)
 - OpenTelemetry (`tracing_mode="otel"`) and native Rust (`langsmith_pyo3`) export
 - Functions or aliases bound before `src.orchestrator` or `prompt_checks` is imported
+- Integers of 2**64 or more become floats in traces; values nested about 300 levels
+  deep lose their outputs
 
 Note on LangSmith eval mode: `sync_langsmith_dataset` uploads redacted examples, so
 `evaluate()` in LangSmith mode feeds the model the stored, redacted copy of a case.
@@ -15,11 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
 import os
 import re
 import threading
-import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -51,19 +53,15 @@ _TESTED_LANGSMITH_RANGE = ((0, 18, 0), (0, 18, 3))
 _IMAGE_MEDIA_KEYS = ("mime_type", "media_type", "content_type")
 _IMAGE_DATA_KEYS = ("base64", "data")
 
-_logger = logging.getLogger(__name__)
 _INSTALL_LOCK = threading.Lock()
 _INSTALLED = False
-_REDACTION_VERIFIED = False
+_ORIG_DUMPS_JSON: Any = None
 
 
 def _unwrap_original(fn: Any) -> Any:
     while hasattr(fn, "_bf_orig"):
         fn = fn._bf_orig
     return fn
-
-
-_ORIG_DUMPS_JSON = _unwrap_original(ls_serde.dumps_json)
 
 
 def _version_in_tested_range(version: str) -> bool:
@@ -165,8 +163,6 @@ def _make_request_with_retries(orig: Any) -> Any:
         return {k: (redact_trace(v) if k in ("json", "params") and v is not None else v) for k, v in mapping.items()}
 
     def _wrapped(self: Any, method: Any, pathname: str, *, request_kwargs: Any = None, **kwargs: Any) -> Any:
-        if not _REDACTION_VERIFIED and str(method).upper() in ("POST", "PUT", "PATCH"):
-            raise RuntimeError("LangSmith upload blocked because trace redaction is unverified.")
         if request_kwargs is not None:
             request_kwargs = _redact_kw(request_kwargs)
         return orig(self, method, pathname, request_kwargs=request_kwargs, **_redact_kw(kwargs))
@@ -176,7 +172,7 @@ def _make_request_with_retries(orig: Any) -> Any:
 
 def install_langsmith_redaction() -> None:
     """Install the LangSmith upload chokepoint if the installed SDK matches the tested contract."""
-    global _INSTALLED, _REDACTION_VERIFIED, _ORIG_DUMPS_JSON
+    global _INSTALLED, _ORIG_DUMPS_JSON
     if _INSTALLED:
         return
     with _INSTALL_LOCK:
@@ -185,30 +181,27 @@ def install_langsmith_redaction() -> None:
         targets = (
             (ls_serde, "dumps_json"), (ls_serde, "_simple_default"),
             (ls_operations, "_dumps_json"), (ls_client, "_dumps_json"),
-            (ls_run_trees, "_dumps_json"), (ls_client.Client, "request_with_retries"),
+            (ls_run_trees, "_dumps_json"), (getattr(ls_client, "Client", None), "request_with_retries"),
         )
-        version = getattr(langsmith, "__version__", "")
-        missing = [f"{obj.__name__}.{attr}" for obj, attr in targets if not callable(getattr(obj, attr, None))]
+        version = str(getattr(langsmith, "__version__", "unknown"))
+        missing = [
+            f"{obj.__name__}.{attr}" if obj is not None else f"Client.{attr}"
+            for obj, attr in targets
+            if obj is None or not callable(getattr(obj, attr, None))
+        ]
         if not _version_in_tested_range(version) or missing:
-            _REDACTION_VERIFIED = False
-            if callable(getattr(ls_client.Client, "request_with_retries", None)):
-                ls_client.Client.request_with_retries = _make_request_with_retries(  # type: ignore[method-assign]
-                    _unwrap_original(ls_client.Client.request_with_retries)
-                )
-            langsmith.configure(enabled=False)
-            reason = f"missing {', '.join(missing)}" if missing else f"untested langsmith=={version!r}"
-            msg = f"LangSmith trace redaction disabled ({reason}); tracing turned off so raw secrets cannot leave."
-            _logger.error(msg)
-            warnings.warn(msg, RuntimeWarning, stacklevel=2)
-        else:
-            _ORIG_DUMPS_JSON = _unwrap_original(ls_serde.dumps_json)
-            dumps_wrapper = _make_dumps_json(_ORIG_DUMPS_JSON)
-            ls_serde.dumps_json = ls_operations._dumps_json = ls_client._dumps_json = ls_run_trees._dumps_json = dumps_wrapper
-            ls_serde._simple_default = _make_simple_default(_unwrap_original(ls_serde._simple_default))
-            ls_client.Client.request_with_retries = _make_request_with_retries(  # type: ignore[method-assign]
-                _unwrap_original(ls_client.Client.request_with_retries)
+            detail = f"; missing {', '.join(missing)}" if missing else ""
+            raise RuntimeError(
+                f"LangSmith trace redaction requires langsmith>=0.18.0,<=0.18.3 "
+                f"(installed: langsmith=={version}{detail}). Run `uv sync` to install a tested version."
             )
-            _REDACTION_VERIFIED = True
+        _ORIG_DUMPS_JSON = _unwrap_original(ls_serde.dumps_json)
+        dumps_wrapper = _make_dumps_json(_ORIG_DUMPS_JSON)
+        ls_serde.dumps_json = ls_operations._dumps_json = ls_client._dumps_json = ls_run_trees._dumps_json = dumps_wrapper
+        ls_serde._simple_default = _make_simple_default(_unwrap_original(ls_serde._simple_default))
+        ls_client.Client.request_with_retries = _make_request_with_retries(  # type: ignore[method-assign]
+            _unwrap_original(ls_client.Client.request_with_retries)
+        )
         _INSTALLED = True
 
 
