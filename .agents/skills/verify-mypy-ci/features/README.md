@@ -4,7 +4,7 @@ This directory is the maintained source for verifying the `bug-finder-orchestrat
 
 ## Baseline preconditions
 
-- Work in the target checkout (for ONE-13: `/home/dev/.local/share/bug-finder-audit-worktrees/one-13-mypy-ci` on branch `ci/one-13-add-mypy`).
+- Work in the target checkout (for ONE-13: `$HOME/.local/share/bug-finder-audit-worktrees/one-13-mypy-ci` on branch `ci/one-13-add-mypy`).
 - `.venv` is synced from `uv.lock` (`uv sync --locked`).
 - `pyproject.toml` and `.github/workflows/tests.yml` are present.
 - Doctor check passes (`mypy`, `ruff`, and `pip-audit` all report versions via `uv run --no-sync`).
@@ -20,7 +20,7 @@ This directory is the maintained source for verifying the `bug-finder-orchestrat
   4. `uv export --quiet --frozen --no-emit-project -o "$REQ_FILE"` then `uv run --no-sync pip-audit --disable-pip -r "$REQ_FILE"`
   5. `uv run --no-sync pytest -q`
 - Place scratch files only in `/tmp/` and delete them in cleanup.
-- Store proof artifacts in `/home/dev/.local/share/bug-finder-verification-evidence/ONE-13/` and keep them after cleanup.
+- Store proof artifacts in `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/` and keep them after cleanup.
 
 ## Feature entry contract
 

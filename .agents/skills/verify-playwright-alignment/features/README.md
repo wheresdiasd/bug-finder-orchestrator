@@ -6,7 +6,7 @@ This directory is the maintained source for verifying Playwright version alignme
 
 - Run commands from the repo root of the target checkout or worktree.
 - Have `uv.lock`, `docker/playwright-sandbox/Dockerfile`, `.venv/bin/pytest`, and a reachable Docker daemon.
-- Store evidence under `/home/dev/.local/share/bug-finder-verification-evidence/ONE-12/`.
+- Store evidence under `$HOME/.local/share/bug-finder-verification-evidence/ONE-12/`.
 - Never mutate tracked repo files during negative drift checks; copy to `/tmp/`.
 - Build only under the disposable tag `bug-finder-sandbox:verify-one12` so existing images stay untouched.
 

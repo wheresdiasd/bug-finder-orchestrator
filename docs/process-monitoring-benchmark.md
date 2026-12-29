@@ -9,8 +9,7 @@
 >
 > Prices and free limits were not checked again. For the current design, see [vps-sandbox-design.md](vps-sandbox-design.md).
 
-- **Ticket:** [ONE-9 — Observability: benchmark and implement lightweight process, log, and resource monitoring](https://linear.app/one-up-tech/issue/ONE-9/observability-benchmark-and-implement-lightweight-process-log-and)
-- **Scale-up context:** Early-stage, `$0` or near-`$0` budget, minimal ops burden on a single Linux VPS (`4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD`).
+- **Scale-up context:** Early-stage, `$0` or near-`$0` budget, minimal ops burden on a single small Linux server.
 - **Status:** Research benchmark only. Final stack selection remains open for the project owner to decide.
 
 ---
@@ -37,7 +36,6 @@
 ## 2. Current Gaps & VPS Hardware Constraints
 
 ### Host & Workload Profile
-- **VPS capacity (reported):** `4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD` *(note: [tech-stack.md](tech-stack.md#L85) lists Hostinger KVM 4 nominal marketing specs as `4 vCPU, 16 GB RAM, 200 GB NVMe`, which corresponds to ~`15 GiB / 193 GB` usable decimal vs. binary sizing)*.
 - **Sandbox workload:** Disposable `docker run --rm` Playwright + Chromium containers (~5–30s typical lifespan), each capped at `--memory=2g --cpus=1`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--cap-drop=ALL`, and non-root user.
 - **Artifact volume:** Each attempt writes `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, optional `failure.png`, `trace.zip` at ~40 MB).
 

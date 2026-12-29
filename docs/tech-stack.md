@@ -62,5 +62,5 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 ## Planned (not yet in repo)
 
 - **Stage 4 fix verification:** Isolated edits in a detached `git worktree` or disposable container, replaying the failing check to verify `FAIL -> PASS`.
-- **External triggers and live UI:** FastAPI webhook receiver (behind Cloudflare Tunnel with HMAC and allowlist checks), Redis Streams queue/events, SSE server, and Live Timeline UI.
-- **Persistent memory:** Postgres with `pgvector` and `tsvector` behind an MCP server for episodic logs, semantic facts, and human-approved playbooks.
+- **External triggers and live UI:** Start a run from an outside event, and follow it on a live page.
+- **Persistent memory:** Remember earlier runs and the lessons that a person approved.

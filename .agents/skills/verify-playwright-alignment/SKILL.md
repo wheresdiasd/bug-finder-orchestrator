@@ -48,10 +48,10 @@ Do not continue if any file is missing, `.venv/bin/pytest` is absent, Docker is 
 
 ## Drive
 
-Run every step from the repo root. Evidence goes to `EVIDENCE_DIR=/home/dev/.local/share/bug-finder-verification-evidence/ONE-12`.
+Run every step from the repo root. Evidence goes to `EVIDENCE_DIR=$HOME/.local/share/bug-finder-verification-evidence/ONE-12`.
 
 ```bash
-EVIDENCE_DIR=/home/dev/.local/share/bug-finder-verification-evidence/ONE-12
+EVIDENCE_DIR=$HOME/.local/share/bug-finder-verification-evidence/ONE-12
 IMAGE=bug-finder-sandbox:verify-one12
 mkdir -p "$EVIDENCE_DIR"
 ```
@@ -130,7 +130,7 @@ See [features/playwright-sync.md](./features/playwright-sync.md) for the full fe
 
 ## Evidence
 
-Store proof artifacts outside the repo at `/home/dev/.local/share/bug-finder-verification-evidence/ONE-12/`:
+Store proof artifacts outside the repo at `$HOME/.local/share/bug-finder-verification-evidence/ONE-12/`:
 
 - `pytest_output.txt`: full stdout of `uv run --no-sync pytest tests/test_protections.py -k playwright -v`.
 - `container_check.txt`: `pw:` and `chromium:` versions printed inside the hardened container.
@@ -141,16 +141,16 @@ Proof standards:
 
 - Exercise the real `docker/playwright-sandbox/Dockerfile` build and real headless Chromium launch, not just regex checks on text.
 - Record both the action result and the negative probe showing the guard actually rejects drift.
-- Never write proof artifacts inside `/tmp/` only; verify they remain under `/home/dev/.local/share/bug-finder-verification-evidence/ONE-12/` after cleanup.
+- Never write proof artifacts inside `/tmp/` only; verify they remain under `$HOME/.local/share/bug-finder-verification-evidence/ONE-12/` after cleanup.
 
 ## Cleanup
 
-Remove only the verification image tag and any disposable `/tmp/one12-drift-probe-*` scratch directories. Never remove `/home/dev/.local/share/bug-finder-verification-evidence/ONE-12/`.
+Remove only the verification image tag and any disposable `/tmp/one12-drift-probe-*` scratch directories. Never remove `$HOME/.local/share/bug-finder-verification-evidence/ONE-12/`.
 
 ```bash
 docker rmi bug-finder-sandbox:verify-one12
 rm -rf /tmp/one12-drift-probe-*
-ls -la /home/dev/.local/share/bug-finder-verification-evidence/ONE-12/
+ls -la $HOME/.local/share/bug-finder-verification-evidence/ONE-12/
 ```
 
 ## Helpers
