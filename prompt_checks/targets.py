@@ -38,14 +38,15 @@ def run_check_target(
         return result.model_dump(mode="json")
 
     state = create_initial_state(BugReportInput(text=inputs.get("report") or inputs["intent"]["actual_behavior"]))
-    state["intent"] = BugIntent.model_validate(inputs["intent"])
+    intent = BugIntent.model_validate(inputs["intent"])
+    state["intent"] = intent
 
     if prompt_id == "plan_page_steps":
         feature_map = load_feature_map((repo_root_base / inputs["repo_path"]).resolve())
         prompt = load_prompt(prompt_id, version=prompt_version)
         stamp_prompt_metadata(prompt)
         plan = structured_output(model or get_model(StageName.REPRODUCE), PagePlan).invoke(
-            build_page_plan_messages(prompt.body, state["report"].text, state["intent"], feature_map)
+            build_page_plan_messages(prompt.body, state["report"].text, intent, feature_map)
         )
         problem = plan_problem(plan, feature_map) if plan.ways_in else None
         return {"plan": plan.model_dump(mode="json"), "problem": problem}

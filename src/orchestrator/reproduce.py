@@ -114,7 +114,7 @@ def run_reproduce(
     """
     run_id = state["run_id"]
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
-    started = {"target_url": target_url, **stamp_prompt_metadata(prompt)}
+    started: dict[str, Any] = {"target_url": target_url, **stamp_prompt_metadata(prompt)}
     if rejected is not None:
         started["rejected_because"] = rejected.wrong_steps_because
     _log(logger, run_id, EventType.STAGE_STARTED, started)
