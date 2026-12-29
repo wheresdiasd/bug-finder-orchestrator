@@ -10,11 +10,9 @@ GitHub runs only the tests, together with the style check, the type check, and a
 
 ## Deterministic and non-deterministic
 
-Deterministic means that the same input gives the same result every time. Our code is deterministic. The answers of a real AI model are non-deterministic, so the same prompt can give a different answer on the next run.
+The AI steps are non-deterministic: reading the report, planning the steps, judging a failed step, and finding the code. The rest is deterministic code. It checks the plan, does the steps in the browser, and decides whether the run continues.
 
-In a run, a model reads the report, plans the steps, judges a failed step, and finds the code. Code checks the plan, does the steps in the browser, and decides whether the run continues.
-
-Read the two kinds of result differently:
+A failure means something different for each:
 
 | | Tests | Prompt checks and stress test |
 |---|---|---|

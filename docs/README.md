@@ -15,7 +15,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 
 ## Find your way in the code
 
-A run goes through these files in order. [Deterministic](testing.md#deterministic-and-non-deterministic) steps give the same result for the same input. Steps that ask the AI may not.
+A run goes through these files in order. The last column shows which steps are [deterministic](testing.md#deterministic-and-non-deterministic).
 
 | Step | File in `src/` | What it does | Deterministic |
 |---|---|---|---|
