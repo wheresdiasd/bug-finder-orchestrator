@@ -10,8 +10,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from langsmith import traceable
-
 from pydantic import ValidationError
 
 from src.sandbox.launch import (
@@ -107,7 +105,6 @@ def _read_error_text(artifacts_dir: Path, fallback: str | None) -> str | None:
     return fallback.strip() if fallback and fallback.strip() else None
 
 
-@traceable(name="docker_playwright_sandbox", run_type="tool")
 def run_in_docker(
     target_url: str,
     attempt_dir: str | Path,

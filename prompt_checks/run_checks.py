@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from langsmith import tracing_context
+
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import (
     DATASETS_DIR,
@@ -33,6 +35,7 @@ from src.orchestrator.keys import load_keys
 from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
+from src.orchestrator.tracing import create_tracing_client
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,36 +97,37 @@ def run_local_checks(
 ) -> CheckSummary:
     """Execute deterministic contract checks locally without syncing or uploading to LangSmith."""
     outcomes: list[CaseOutcome] = []
-    for case in cases:
-        started = time.perf_counter()
-        try:
-            output = run_check_target(
-                prompt_id,
-                case.inputs,
-                prompt_version=spec.version,
-                model=model_obj,
-            )
-            result = check_case(prompt_id, output, case.expected)
-            latency_s = round(time.perf_counter() - started, 4)
-            outcomes.append(
-                CaseOutcome(
-                    case_id=case.id,
-                    passed=result.passed,
-                    scores=result.scores,
-                    details=result.details,
-                    latency_s=latency_s,
+    with tracing_context(enabled=False, parent=False):
+        for case in cases:
+            started = time.perf_counter()
+            try:
+                output = run_check_target(
+                    prompt_id,
+                    case.inputs,
+                    prompt_version=spec.version,
+                    model=model_obj,
                 )
-            )
-        except Exception as exc:
-            latency_s = round(time.perf_counter() - started, 4)
-            outcomes.append(
-                CaseOutcome(
-                    case_id=case.id,
-                    passed=False,
-                    error=f"{type(exc).__name__}: {exc}",
-                    latency_s=latency_s,
+                result = check_case(prompt_id, output, case.expected)
+                latency_s = round(time.perf_counter() - started, 4)
+                outcomes.append(
+                    CaseOutcome(
+                        case_id=case.id,
+                        passed=result.passed,
+                        scores=result.scores,
+                        details=result.details,
+                        latency_s=latency_s,
+                    )
                 )
-            )
+            except Exception as exc:
+                latency_s = round(time.perf_counter() - started, 4)
+                outcomes.append(
+                    CaseOutcome(
+                        case_id=case.id,
+                        passed=False,
+                        error=f"{type(exc).__name__}: {exc}",
+                        latency_s=latency_s,
+                    )
+                )
     return summarize_outcomes(
         prompt_spec=spec,
         model=model_label,
@@ -192,10 +196,9 @@ def run_langsmith_checks(
             "Configure it in .env or pass --local to run without LangSmith."
         )
 
-    from langsmith import Client
     from langsmith.evaluation import evaluate
 
-    client = Client()
+    client = create_tracing_client()
     dataset_name = sync_langsmith_dataset(prompt_id, cases, client)
 
     def _target(inputs: dict[str, Any]) -> dict[str, Any]:

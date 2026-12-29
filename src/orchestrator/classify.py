@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from langsmith import traceable
-
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
@@ -14,6 +12,7 @@ from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
 from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
+from src.orchestrator.tracing import traced
 from src.sandbox.results import ReproOutcome
 
 PROMPT_ID = "classify_bug_diagnosis"
@@ -24,7 +23,7 @@ def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dic
         logger.log(run_id, StageName.CLASSIFY, event, payload)
 
 
-@traceable(name="stage2_classify", run_type="chain")
+@traced(name="stage2_classify", run_type="chain")
 def run_classify(
     state: SharedState,
     ways: list[WayResult],

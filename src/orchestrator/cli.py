@@ -6,14 +6,14 @@ import os
 from pathlib import Path
 
 from langchain_core.callbacks import get_usage_metadata_callback
-from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.keys import load_keys
 from src.orchestrator.schemas import BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.state import create_initial_state
+from src.orchestrator.state import SharedState, create_initial_state
+from src.orchestrator.tracing import traced
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,9 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-@traceable(name="bug_finder_run", run_type="chain")
+@traced(name="bug_finder_run", run_type="chain")
 def _run_pipeline(
-    state: dict,
+    state: SharedState,
     *,
     repo_path: str | None,
     target_url: str | None,

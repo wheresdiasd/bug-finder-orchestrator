@@ -8,8 +8,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from langsmith import traceable
-
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
@@ -17,13 +15,14 @@ from src.orchestrator.investigate import run_investigate
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.state import SharedState
+from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import ReproProof
 
 NO_FEATURE_MAP = "This repository has no feature_map.md, so there is no list of what a user can do on the page."
 
 
-@traceable(name="stage2_repro_classify", run_type="chain")
+@traced(name="stage2_repro_classify", run_type="chain")
 def run_stage2(
     state: SharedState,
     repo_root: str | Path,

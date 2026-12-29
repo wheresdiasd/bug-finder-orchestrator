@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from langsmith import traceable
 from langsmith.utils import ContextThreadPoolExecutor
 
 from src.orchestrator.event_logger import EventLogger
@@ -18,9 +17,11 @@ from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_page_plan_messages
 from src.orchestrator.stage2_schemas import PagePlan, WayIn, WayResult
 from src.orchestrator.state import SharedState
+from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import ReproOutcome, ReproProof
 from src.sandbox.runner_client import runner_socket
+from src.sandbox.script_validator import ValidatedScript
 
 PROMPT_ID = "plan_page_steps"
 
@@ -68,13 +69,25 @@ def _sort_result(proof: ReproProof, first_line: int, step_count: int, target_url
     return mark_setup_block(proof, target_url), index
 
 
+@traced(name="docker_playwright_sandbox", run_type="tool")
+def _run_sandbox(
+    target_url: str,
+    attempt_dir: Path,
+    repro_code: ValidatedScript,
+    runner_fn: Callable[..., ReproProof],
+) -> ReproProof:
+    return runner_fn(target_url, attempt_dir, repro_code)
+
+
 def try_way(
     plan: PagePlan, way: WayIn, attempt: int, target_url: str, artifacts_dir: Path, runner_fn: Callable[..., ReproProof]
 ) -> WayResult:
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
     steps = way.steps + plan.then
-    proof = runner_fn(target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(update={"attempt": attempt})
+    proof = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", script, runner_fn).model_copy(
+        update={"attempt": attempt}
+    )
     proof, failed = _sort_result(proof, first_line, len(steps), target_url)
     return WayResult(
         label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, proof=proof
@@ -96,7 +109,7 @@ def _try_all(
         return list(pool.map(_try, list(enumerate(plan.ways_in, first_attempt))))
 
 
-@traceable(name="stage2_reproduce", run_type="chain")
+@traced(name="stage2_reproduce", run_type="chain")
 def run_reproduce(
     state: SharedState,
     feature_map: str,
