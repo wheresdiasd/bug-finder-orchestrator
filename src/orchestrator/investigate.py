@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import traceback
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -10,7 +11,7 @@ from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import ExternalCallError, call_outside, get_model, invoke_structured
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
@@ -97,26 +98,26 @@ def _compact_messages_for_summary(
 
 
 def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
-    return invoke_structured(llm, CodeCause, _compact_messages_for_summary(messages))
+    summary = structured_output(llm, CodeCause).invoke(_compact_messages_for_summary(messages))
+    if summary is None:
+        raise RuntimeError("Investigate stage returned no structured CodeCause.")
+    return summary
 
 
 def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:
     """Run the search; return its messages and whether it was cut off by the step limit."""
     found = messages
-    stream = iter(
-        agent.stream({"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values")
-    )
     try:
-        while True:
-            step = call_outside(next, stream, passthrough=(GraphRecursionError,))
+        for step in agent.stream(
+            {"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values"
+        ):
             found = step["messages"]
-    except StopIteration:
-        return found, False
     except GraphRecursionError:
         # A tool call that never got its answer is rejected by model providers.
         while found and getattr(found[-1], "tool_calls", None):
             found = found[:-1]
         return found, True
+    return found, False
 
 
 def _one_line(text: str) -> str:
@@ -206,8 +207,11 @@ def run_investigate(
             answers.append(_summarize(llm, messages))
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        error_type = exc.error_type if isinstance(exc, ExternalCallError) else type(exc).__name__
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": error_type, "error": str(exc)})
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
+        })
         raise
 
     cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import traceback
 from typing import Any, Callable
 
 from langsmith import traceable
@@ -11,7 +12,7 @@ from langsmith.utils import ContextThreadPoolExecutor
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.models import ExternalCallError, call_outside, get_model, invoke_structured
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -39,13 +40,13 @@ def make_plan(
         raise ValueError("Reproduce stage requires state['intent'] from Stage 1.")
     problem: str | None = None
     for _ in range(2):
-        plan = invoke_structured(
-            llm,
-            PagePlan,
+        plan = structured_output(llm, PagePlan).invoke(
             build_page_plan_messages(
                 system_prompt, state["report"].text, intent, feature_map, rejected=rejected, problem=problem
-            ),
+            )
         )
+        if plan is None:
+            raise RuntimeError("Reproduce stage returned no structured PagePlan.")
         if plan.cannot_test.strip() and not plan.ways_in:
             return plan
         problem = plan_problem(plan, feature_map)
@@ -74,9 +75,7 @@ def try_way(
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
     steps = way.steps + plan.then
-    proof = call_outside(runner_fn, target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(
-        update={"attempt": attempt}
-    )
+    proof = runner_fn(target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(update={"attempt": attempt})
     proof, failed = _sort_result(proof, first_line, len(steps), target_url)
     return WayResult(
         label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, proof=proof
@@ -127,12 +126,26 @@ def run_reproduce(
         state["repro_history"] += [way.model_dump(mode="json") for way in ways]
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        error_type = exc.error_type if isinstance(exc, ExternalCallError) else type(exc).__name__
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": error_type, "error": str(exc)})
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
+        })
         raise
 
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
-        "plan": plan.model_dump(mode="json"),
-        "ways": [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways],
-    })
+    logged_ways = [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways]
+    shown = Stage2Result(ways=ways).shown
+    if rejected is not None and rejected.diagnosis is not None and shown is not None and shown.proof.outcome == ReproOutcome.ENV_ERROR:
+        state["status"] = RunStatus.FAILED
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": "EnvironmentError",
+            "error": shown.proof.error or "Browser run failed with env_error.",
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
+    else:
+        _log(logger, run_id, EventType.STAGE_COMPLETED, {
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
     return ways or plan.cannot_test

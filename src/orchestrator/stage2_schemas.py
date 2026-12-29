@@ -160,6 +160,5 @@ class StageFailure(BaseModel):
     @classmethod
     def from_exception(cls, stage: StageName, exc: Exception) -> StageFailure:
         """Build a redacted failure record from a caught stage exception."""
-        error_type = getattr(exc, "error_type", None) or type(exc).__name__
-        raw = str(exc).strip() or error_type
-        return cls(stage=stage, error_type=error_type, error=raw)
+        raw = str(exc).strip() or type(exc).__name__
+        return cls(stage=stage, error_type=type(exc).__name__, error=raw)

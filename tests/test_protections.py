@@ -194,7 +194,7 @@ def test_only_the_sandbox_says_which_script_ran() -> None:
         {"bug_proven": True},
         {"guilty_files": ["a.js"]},
         {"stop_reason": None},
-        {"second_round_tried": ["x"]},
+        {"rounds_tried": {"round_1": ["x"]}},
     ],
 )
 def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:

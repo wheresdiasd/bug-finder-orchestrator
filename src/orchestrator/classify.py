@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import traceback
 from typing import Any
 
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.models import ExternalCallError, get_model, invoke_structured
+from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
@@ -44,17 +45,20 @@ def run_classify(
 
     if shown.proof.outcome == ReproOutcome.ASSERTION_FAILED:
         try:
-            diagnosis = invoke_structured(
-                model or get_model(StageName.CLASSIFY),
-                DiagnosticReport,
+            diagnosis = structured_output(model or get_model(StageName.CLASSIFY), DiagnosticReport).invoke(
                 build_classify_diagnosis_messages(
                     prompt.body, state["report"].text, intent, feature_map, result.tried, shown
-                ),
+                )
             )
+            if diagnosis is None:
+                raise RuntimeError("Classify stage returned no structured DiagnosticReport.")
         except Exception as exc:
             state["status"] = RunStatus.FAILED
-            error_type = exc.error_type if isinstance(exc, ExternalCallError) else type(exc).__name__
-            _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": error_type, "error": str(exc)})
+            _log(logger, run_id, EventType.STAGE_FAILED, {
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "traceback": "".join(traceback.format_exception(exc)),
+            })
             raise
         result = Stage2Result(ways=ways, diagnosis=diagnosis)
 

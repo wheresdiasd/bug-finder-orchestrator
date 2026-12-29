@@ -20,12 +20,9 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from langchain.chat_models import init_chat_model
-from langchain_core.exceptions import OutputParserException
 
 from src.orchestrator.schemas import StageName
 
@@ -181,70 +178,6 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
     )
 
 
-_T = TypeVar("_T")
-_SRC_ROOT = Path(__file__).resolve().parents[1]
-
-
-class ExternalCallError(RuntimeError):
-    """An outside model, parser, or runner call failed."""
-
-    def __init__(self, cause: Exception) -> None:
-        super().__init__(str(cause) or type(cause).__name__)
-        self.cause = cause
-        self.error_type = type(cause).__name__
-
-
-def _traceback_has_internal_frame(tb: Any, *, skip_first: bool) -> bool:
-    frame_tb = tb.tb_next if (skip_first and tb is not None) else tb
-    while frame_tb is not None:
-        filename = frame_tb.tb_frame.f_code.co_filename
-        if filename and not filename.startswith("<"):
-            path = Path(filename).resolve()
-            if path.is_relative_to(_SRC_ROOT):
-                return True
-            if path.name == "tool_node.py" and "langgraph" in path.parts:
-                return True
-        frame_tb = frame_tb.tb_next
-    return False
-
-
-def _is_internal_bug(exc: Exception) -> bool:
-    """Return True when an exception came from repo `src/` code, LangGraph's tool node, or AssertionError."""
-    if isinstance(exc, AssertionError):
-        return True
-    if _traceback_has_internal_frame(exc.__traceback__, skip_first=True):
-        return True
-    seen: set[int] = {id(exc)}
-    cause = exc.__cause__
-    while isinstance(cause, BaseException) and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, AssertionError) or _traceback_has_internal_frame(cause.__traceback__, skip_first=False):
-            return True
-        cause = cause.__cause__
-    return False
-
-
-def call_outside(
-    fn: Callable[..., _T],
-    *args: Any,
-    passthrough: tuple[type[BaseException], ...] = (),
-    **kwargs: Any,
-) -> _T:
-    """Run one outside boundary call, turning external failures into ExternalCallError.
-
-    KeyboardInterrupt, SystemExit, StopIteration, AssertionError, and exceptions originating
-    in this repository's `src/` code or LangGraph's tool execution node pass through untouched.
-    """
-    try:
-        return fn(*args, **kwargs)
-    except (ExternalCallError, StopIteration):
-        raise
-    except Exception as exc:
-        if (passthrough and isinstance(exc, passthrough)) or _is_internal_bug(exc):
-            raise
-        raise ExternalCallError(exc) from exc
-
-
 def structured_output(llm: Any, schema: type[Any]) -> Any:
     """Wrap llm with schema-constrained output, using native json_schema on Anthropic."""
     # TODO: Remove once langchain-anthropic defaults with_structured_output() to
@@ -258,12 +191,3 @@ def structured_output(llm: Any, schema: type[Any]) -> Any:
     if isinstance(llm, ChatAnthropic):
         return llm.with_structured_output(schema, method="json_schema")
     return llm.with_structured_output(schema)
-
-
-def invoke_structured(llm: Any, schema: type[_T], messages: list[Any]) -> _T:
-    """Invoke a schema-constrained model, wrapping only outside-call failures in ExternalCallError."""
-    runnable = structured_output(llm, schema)
-    result = call_outside(runnable.invoke, messages)
-    if result is None:
-        raise ExternalCallError(OutputParserException(f"Model returned no structured {schema.__name__}."))
-    return result

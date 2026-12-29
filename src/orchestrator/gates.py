@@ -58,7 +58,7 @@ class Stage2Result(_GateResult):
     """
 
     ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
-    second_round_ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
+    other_round_ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
     diagnosis: DiagnosticReport | None = None
     diagnosis_round: int | None = None
     cause: CodeCause | None = None
@@ -70,10 +70,14 @@ class Stage2Result(_GateResult):
         data: dict[str, Any] = handler(self)
         if self.stage_error is None:
             data.pop("stage_error", None)
-        if not self.second_round_ways:
-            data.pop("second_round_tried", None)
-        if self.diagnosis_round is None:
-            data.pop("diagnosis_round", None)
+            data.pop("rounds_tried", None)
+            if not (self.not_tested_because and self.diagnosis is not None):
+                data.pop("diagnosis_round", None)
+        else:
+            if not self.other_round_ways:
+                data.pop("rounds_tried", None)
+            if self.diagnosis_round is None:
+                data.pop("diagnosis_round", None)
         return data
 
     @property
@@ -92,9 +96,14 @@ class Stage2Result(_GateResult):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def second_round_tried(self) -> list[str]:
-        """Return second-round browser results when round 2 ran before failing."""
-        return [way.describe() for way in self.second_round_ways]
+    def rounds_tried(self) -> dict[str, list[str]]:
+        """Return both rounds' browser results when two rounds ran before a partial failure."""
+        if not self.other_round_ways:
+            return {}
+        other = [way.describe() for way in self.other_round_ways]
+        if self.diagnosis_round == 2:
+            return {"round_1": other, "round_2": self.tried}
+        return {"round_1": self.tried, "round_2": other}
 
     @computed_field  # type: ignore[prop-decorator]
     @property
