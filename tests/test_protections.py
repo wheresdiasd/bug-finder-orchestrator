@@ -188,7 +188,14 @@ def test_only_the_sandbox_says_which_script_ran() -> None:
 
 @pytest.mark.parametrize(
     "decision",
-    [{"proceed_to_stage3": True}, {"status": "complete"}, {"bug_proven": True}, {"guilty_files": ["a.js"]}, {"stop_reason": None}],
+    [
+        {"proceed_to_stage3": True},
+        {"status": "complete"},
+        {"bug_proven": True},
+        {"guilty_files": ["a.js"]},
+        {"stop_reason": None},
+        {"second_round_tried": ["x"]},
+    ],
 )
 def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):

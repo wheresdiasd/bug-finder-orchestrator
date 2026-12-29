@@ -96,7 +96,8 @@ class WayResult(BaseModel):
         """Return the way with the result of each step."""
         if self.proof.outcome == ReproOutcome.PASSED:
             return f"{self.label}: every step worked ({'; '.join(self.steps)})"
-        why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")[:200]
+        raw_why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")
+        why = str(hide_secrets(raw_why))[:200]
         if self.failed_step is None:
             return f"{self.label}: could not be tried ({why})"
         worked = "; ".join(self.steps[: self.failed_step]) or "none"
@@ -159,5 +160,6 @@ class StageFailure(BaseModel):
     @classmethod
     def from_exception(cls, stage: StageName, exc: Exception) -> StageFailure:
         """Build a redacted failure record from a caught stage exception."""
-        raw = str(exc).strip() or type(exc).__name__
-        return cls(stage=stage, error_type=type(exc).__name__, error=raw)
+        error_type = getattr(exc, "error_type", None) or type(exc).__name__
+        raw = str(exc).strip() or error_type
+        return cls(stage=stage, error_type=error_type, error=raw)

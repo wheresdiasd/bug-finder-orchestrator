@@ -6,7 +6,9 @@ so a result can never say "stop" and "continue" at the same time.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
 from src.orchestrator.schemas import BugIntent, RunStatus, StageName
 from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, ProofMatch, StageFailure, TriageTag, WayResult
@@ -56,10 +58,23 @@ class Stage2Result(_GateResult):
     """
 
     ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
+    second_round_ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
     diagnosis: DiagnosticReport | None = None
+    diagnosis_round: int | None = None
     cause: CodeCause | None = None
     not_tested_because: str = ""
     stage_error: StageFailure | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.stage_error is None:
+            data.pop("stage_error", None)
+        if not self.second_round_ways:
+            data.pop("second_round_tried", None)
+        if self.diagnosis_round is None:
+            data.pop("diagnosis_round", None)
+        return data
 
     @property
     def shown(self) -> WayResult | None:
@@ -74,6 +89,12 @@ class Stage2Result(_GateResult):
     def tried(self) -> list[str]:
         """Return every way in with its result, in plain words."""
         return [way.describe() for way in self.ways]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def second_round_tried(self) -> list[str]:
+        """Return second-round browser results when round 2 ran before failing."""
+        return [way.describe() for way in self.second_round_ways]
 
     @computed_field  # type: ignore[prop-decorator]
     @property

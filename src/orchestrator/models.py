@@ -19,15 +19,13 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
-import json
 import os
-import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 from langchain.chat_models import init_chat_model
-from langchain_core.exceptions import ModelError, OutputParserException
-from langchain_core.messages import HumanMessage
-from pydantic import ValidationError
+from langchain_core.exceptions import OutputParserException
 
 from src.orchestrator.schemas import StageName
 
@@ -184,39 +182,67 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
 
 
 _T = TypeVar("_T")
-_STRUCTURED_OUTPUT_ERRORS: tuple[type[Exception], ...] = (
-    OutputParserException,
-    ValidationError,
-    json.JSONDecodeError,
-)
-_BASE_STAGE_ERRORS: tuple[type[Exception], ...] = (
-    ModelError,
-    OutputParserException,
-    ValidationError,
-    json.JSONDecodeError,
-    TimeoutError,
-    ConnectionError,
-)
-_PROVIDER_STAGE_ERRORS: tuple[tuple[str, str], ...] = (
-    ("httpx", "HTTPError"),
-    ("openai", "OpenAIError"),
-    ("anthropic", "AnthropicError"),
-    ("google.genai.errors", "APIError"),
-    ("langchain_google_genai._common", "GoogleGenerativeAIError"),
-    ("ollama", "RequestError"),
-    ("ollama", "ResponseError"),
-)
+_SRC_ROOT = Path(__file__).resolve().parents[1]
 
 
-def recoverable_stage_errors() -> tuple[type[Exception], ...]:
-    """Return expected model, transport, and parsing errors without importing unused SDKs."""
-    errors: list[type[Exception]] = list(_BASE_STAGE_ERRORS)
-    for module_name, attr in _PROVIDER_STAGE_ERRORS:
-        module = sys.modules.get(module_name)
-        error_type = getattr(module, attr, None) if module is not None else None
-        if isinstance(error_type, type) and issubclass(error_type, Exception):
-            errors.append(error_type)
-    return tuple(errors)
+class ExternalCallError(RuntimeError):
+    """An outside model, parser, or runner call failed."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause) or type(cause).__name__)
+        self.cause = cause
+        self.error_type = type(cause).__name__
+
+
+def _traceback_has_internal_frame(tb: Any, *, skip_first: bool) -> bool:
+    frame_tb = tb.tb_next if (skip_first and tb is not None) else tb
+    while frame_tb is not None:
+        filename = frame_tb.tb_frame.f_code.co_filename
+        if filename and not filename.startswith("<"):
+            path = Path(filename).resolve()
+            if path.is_relative_to(_SRC_ROOT):
+                return True
+            if path.name == "tool_node.py" and "langgraph" in path.parts:
+                return True
+        frame_tb = frame_tb.tb_next
+    return False
+
+
+def _is_internal_bug(exc: Exception) -> bool:
+    """Return True when an exception came from repo `src/` code, LangGraph's tool node, or AssertionError."""
+    if isinstance(exc, AssertionError):
+        return True
+    if _traceback_has_internal_frame(exc.__traceback__, skip_first=True):
+        return True
+    seen: set[int] = {id(exc)}
+    cause = exc.__cause__
+    while isinstance(cause, BaseException) and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, AssertionError) or _traceback_has_internal_frame(cause.__traceback__, skip_first=False):
+            return True
+        cause = cause.__cause__
+    return False
+
+
+def call_outside(
+    fn: Callable[..., _T],
+    *args: Any,
+    passthrough: tuple[type[BaseException], ...] = (),
+    **kwargs: Any,
+) -> _T:
+    """Run one outside boundary call, turning external failures into ExternalCallError.
+
+    KeyboardInterrupt, SystemExit, StopIteration, AssertionError, and exceptions originating
+    in this repository's `src/` code or LangGraph's tool execution node pass through untouched.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except (ExternalCallError, StopIteration):
+        raise
+    except Exception as exc:
+        if (passthrough and isinstance(exc, passthrough)) or _is_internal_bug(exc):
+            raise
+        raise ExternalCallError(exc) from exc
 
 
 def structured_output(llm: Any, schema: type[Any]) -> Any:
@@ -234,35 +260,10 @@ def structured_output(llm: Any, schema: type[Any]) -> Any:
     return llm.with_structured_output(schema)
 
 
-def invoke_structured(
-    llm: Any,
-    schema: type[_T],
-    messages: list[Any],
-    *,
-    retries: int = 1,
-) -> _T:
-    """Invoke a schema-constrained model, retrying once on empty or malformed structured output."""
+def invoke_structured(llm: Any, schema: type[_T], messages: list[Any]) -> _T:
+    """Invoke a schema-constrained model, wrapping only outside-call failures in ExternalCallError."""
     runnable = structured_output(llm, schema)
-    attempt_messages = list(messages)
-    last_error: Exception | None = None
-    for attempt in range(retries + 1):
-        if attempt > 0:
-            attempt_messages = [
-                *messages,
-                HumanMessage(
-                    content=(
-                        f"Your previous response could not be parsed as {schema.__name__}. "
-                        f"Return a valid {schema.__name__}."
-                    )
-                ),
-            ]
-        try:
-            result = runnable.invoke(attempt_messages)
-        except _STRUCTURED_OUTPUT_ERRORS as exc:
-            last_error = exc
-            continue
-        if result is not None:
-            return result
-        last_error = OutputParserException(f"Model returned no structured {schema.__name__}.")
-    assert last_error is not None
-    raise last_error
+    result = call_outside(runnable.invoke, messages)
+    if result is None:
+        raise ExternalCallError(OutputParserException(f"Model returned no structured {schema.__name__}."))
+    return result

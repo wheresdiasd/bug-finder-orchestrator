@@ -10,7 +10,7 @@ from langgraph.errors import GraphRecursionError
 from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, invoke_structured
+from src.orchestrator.models import ExternalCallError, call_outside, get_model, invoke_structured
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
@@ -103,42 +103,63 @@ def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
 def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:
     """Run the search; return its messages and whether it was cut off by the step limit."""
     found = messages
+    stream = iter(
+        agent.stream({"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values")
+    )
     try:
-        for step in agent.stream(
-            {"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values"
-        ):
+        while True:
+            step = call_outside(next, stream, passthrough=(GraphRecursionError,))
             found = step["messages"]
+    except StopIteration:
+        return found, False
     except GraphRecursionError:
         # A tool call that never got its answer is rejected by model providers.
         while found and getattr(found[-1], "tool_calls", None):
             found = found[:-1]
         return found, True
-    return found, False
 
 
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _resolve_source_file(root: Path, file_path: str) -> Path | None:
+    """Return resolved source path strictly inside root, or None for invalid or non-source paths."""
+    try:
+        path = (root / file_path.lstrip("/")).resolve()
+        if not path.is_relative_to(root) or not path.is_file() or path.suffix == ".md":
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return path
+
+
 def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     """Return why the quote doesn't prove its file, or None when it does. A guess can't name a file."""
-    path = (root / place.file.lstrip("/")).resolve()
-    if not path.is_relative_to(root) or not path.is_file() or path.suffix == ".md":
+    path = _resolve_source_file(root, place.file)
+    if path is None:
         return "that is not a source file in this repository"
     quote = _one_line(place.quote)
     if len(quote) < MIN_QUOTE_CHARS:
         return f"it is too short, because many files contain it. Quote a line of at least {MIN_QUOTE_CHARS} characters"
-    if quote not in _one_line(path.read_text(encoding="utf-8", errors="replace")):
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "that is not a source file in this repository"
+    if quote not in _one_line(content):
         return "that text is not in that file"
     return None
 
 
 def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
-    return [
-        place.model_copy(update={"file": (root / place.file.lstrip("/")).resolve().relative_to(root).as_posix()})
-        for place in answer.causes
-        if _quote_problem(root, place) is None
-    ]
+    confirmed: list[CodeQuote] = []
+    for place in answer.causes:
+        if _quote_problem(root, place) is not None:
+            continue
+        resolved = _resolve_source_file(root, place.file)
+        if resolved is not None:
+            confirmed.append(place.model_copy(update={"file": resolved.relative_to(root).as_posix()}))
+    return confirmed
 
 
 @traceable(name="stage2_investigate", run_type="chain")
@@ -185,7 +206,8 @@ def run_investigate(
             answers.append(_summarize(llm, messages))
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
+        error_type = exc.error_type if isinstance(exc, ExternalCallError) else type(exc).__name__
+        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": error_type, "error": str(exc)})
         raise
 
     cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})

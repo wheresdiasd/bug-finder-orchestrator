@@ -11,7 +11,7 @@ from langsmith.utils import ContextThreadPoolExecutor
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.models import get_model, invoke_structured
+from src.orchestrator.models import ExternalCallError, call_outside, get_model, invoke_structured
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -74,7 +74,9 @@ def try_way(
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
     steps = way.steps + plan.then
-    proof = runner_fn(target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(update={"attempt": attempt})
+    proof = call_outside(runner_fn, target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(
+        update={"attempt": attempt}
+    )
     proof, failed = _sort_result(proof, first_line, len(steps), target_url)
     return WayResult(
         label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, proof=proof
@@ -125,7 +127,8 @@ def run_reproduce(
         state["repro_history"] += [way.model_dump(mode="json") for way in ways]
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
+        error_type = exc.error_type if isinstance(exc, ExternalCallError) else type(exc).__name__
+        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": error_type, "error": str(exc)})
         raise
 
     _log(logger, run_id, EventType.STAGE_COMPLETED, {
