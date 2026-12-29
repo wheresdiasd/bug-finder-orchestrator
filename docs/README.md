@@ -40,16 +40,9 @@ The other folders:
 | `demo_app/` | A small shop with a planted bug, used by the tests |
 | `.agents/skills/`, `.claude/skills/` | Checks and instructions for AI coding agents |
 
-## Old documents
+## Why the app tries the page first
 
-These describe earlier designs or research. Do not use them to learn how the app works today.
-
-| File | What it is |
-|---|---|
-| [try-the-page-first.md](try-the-page-first.md) | Why the app tries the page before it reads the code, with the measurements from December 2026 |
-| [process-monitoring-benchmark.md](process-monitoring-benchmark.md) | A comparison of monitoring tools. No tool was chosen in it |
-| [examples/oneup-landing-feature-map.md](examples/oneup-landing-feature-map.md) | An early feature map that breaks today's naming rules |
-| `architecture.png`, `architecture_v2.png`, `deployment_topology.png` | An early plan with Modal, Redis and a live timeline. Those parts were never built. The `render_*.py` scripts draw these pictures |
+[try-the-page-first.md](try-the-page-first.md) keeps the reasons and the measurements from December 2026. It is an old document, so do not use it to learn how the app works today.
 
 ## When you change the code
 
