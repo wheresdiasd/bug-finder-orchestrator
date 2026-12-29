@@ -1,5 +1,14 @@
 # Process, Log, and Resource Monitoring Benchmark
 
+> **Old document.** This is research from 21 December 2026, and no tool was chosen in it. The comparison of tools may still help, but section 2 describes code that has changed since:
+>
+> - `repro_exec.py` and its three attempts are gone. A plan has up to five ways in and can be corrected once.
+> - Browser tests are no longer unlimited. `BF_COPIES` sets how many run at once.
+> - Containers now have a label, and the runner removes leftovers.
+> - The sandbox document and the code now give the same time limits.
+>
+> Prices and free limits were not checked again. For the current design, see [vps-sandbox-design.md](vps-sandbox-design.md).
+
 - **Ticket:** [ONE-9 — Observability: benchmark and implement lightweight process, log, and resource monitoring](https://linear.app/one-up-tech/issue/ONE-9/observability-benchmark-and-implement-lightweight-process-log-and)
 - **Scale-up context:** Early-stage, `$0` or near-`$0` budget, minimal ops burden on a single Linux VPS (`4 vCPU`, `15 GiB RAM`, `193 GB NVMe SSD`).
 - **Status:** Research benchmark only. Final stack selection remains open for the project owner to decide.

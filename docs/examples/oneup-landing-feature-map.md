@@ -1,5 +1,7 @@
 # Feature Map: oneup-landing
 
+> **Old document. Do not copy this map.** It names elements by role, label and CSS class, which the code rejects, and it puts many other single words in backticks, which the code wrongly accepts as element names. Use the [template](../feature_map.template.md) and the [demo shop's map](../../demo_app/feature_map.md) instead.
+
 Example feature map for `targets/oneup-landing`, grounded in the target repository's source files (`src/`, `dev/`, `services/waitlist/src/`, `scripts/dev-local.mjs`, `playwright.config.mjs`, and `LOCAL-DEVELOPMENT.md`).
 
 > Never commit real credentials or production secrets to a feature map. All keys referenced below are Cloudflare's documented public test keys or local-only placeholders from `scripts/dev-local.mjs`.

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Verify ONE-14 documentation links, stale terms, em dashes, and README sync."""
+"""Verify links, stale terms and em dashes in the current documentation."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+# Old documents are left out on purpose: docs/README.md lists them.
 DEFAULT_DOCS: tuple[str, ...] = (
+    "README.md",
+    "docs/README.md",
+    "docs/feature_map.template.md",
+    "demo_app/feature_map.md",
     "docs/vps-sandbox-design.md",
     "docs/tech-stack.md",
     "docs/try-the-page-first.md",
@@ -174,28 +178,6 @@ def check_em_dashes(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
     return _result("em_dashes", not findings, findings)
 
 
-def check_readme_unchanged(repo_root: Path, base_ref: str) -> dict[str, Any]:
-    proc = subprocess.run(
-        ["git", "diff", "--name-only", base_ref, "--", "README.md"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or f"git diff exited {proc.returncode}"
-        return _result("readme_unchanged", False, [f"Failed to compare README.md against {base_ref}: {err}"])
-
-    changed = proc.stdout.strip()
-    if changed:
-        return _result(
-            "readme_unchanged",
-            False,
-            [f"README.md differs from {base_ref}"],
-            {"base_ref": base_ref},
-        )
-    return _result("readme_unchanged", True, [], {"base_ref": base_ref})
-
-
 def format_report(report: dict[str, Any]) -> str:
     lines: list[str] = []
     for chk in report["checks"]:
@@ -212,23 +194,13 @@ def format_report(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify ONE-14 doc links, anchors, stale terms, em dashes, and README sync."
+        description="Verify doc links, anchors, stale terms and em dashes."
     )
     parser.add_argument("--repo-root", default=".", help="Repository root path (default: '.').")
     parser.add_argument(
         "--docs",
         nargs="+",
-        help="Optional doc paths to check instead of the default ONE-14 doc set.",
-    )
-    parser.add_argument(
-        "--base-ref",
-        default="origin/main",
-        help="Git ref to compare README.md against (default: origin/main).",
-    )
-    parser.add_argument(
-        "--skip-readme-check",
-        action="store_true",
-        help="Skip the git diff README.md check (useful when probing temp copies).",
+        help="Optional doc paths to check instead of the default set.",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON output instead of text.")
     args = parser.parse_args(argv)
@@ -242,8 +214,6 @@ def main(argv: list[str] | None = None) -> int:
         check_stale_terms(doc_paths, repo_root),
         check_em_dashes(doc_paths, repo_root),
     ]
-    if not args.skip_readme_check:
-        checks.append(check_readme_unchanged(repo_root, args.base_ref))
 
     report = {
         "repo_root": str(repo_root),
