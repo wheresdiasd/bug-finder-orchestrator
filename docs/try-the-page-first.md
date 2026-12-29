@@ -1,5 +1,7 @@
 # Try the page first
 
+> **Status:** This design proposal has been merged to `main` and is kept here for historical reference.
+
 This is a record of the change to how the bug finder works, why we made it, and what we know so far. Written on 27 December 2026. The code is not committed yet.
 
 ## The problem
