@@ -1,80 +1,43 @@
-# Bug finder tests and checks
+# How we test the bug finder
 
-The bug finder reads a bug report, tries it in a real browser, and finds the faulty code. AI plans and judges. Code does the rest.
+The bug finder is part code and part AI. The code is deterministic, so we test it. The AI is not, so we score it.
 
-| Check | Tests | AI | Run | Cost |
-|---|---|---|---|---|
-| [Tests](#tests) | Our code | Fake | Every code change | Free |
-| [Prompt checks](#prompt-checks) | One AI task | Real | Prompt or model change | **Paid** |
-| [Stress test](#stress-test) | Whole app | Real | New score needed | **Paid** |
-| [Verification skills](#verification-skills) | Docs, versions, settings | Mostly none | See list | Free, except one |
-
-GitHub runs the tests on every pull request. Never the paid checks.
-
-## Deterministic and non-deterministic
-
-Code: deterministic. AI: not.
-
-- **Test fails:** something broke. Fix before merge. Browser or Docker test: rerun first, may be a slow computer.
-- **Prompt check or stress test fails:** maybe chance. Rerun, count right answers.
-
-## Tests
+## Testing the code
 
 ```bash
 uv run pytest -q
 ```
 
-About one minute.
+The tests are free, take about a minute, and run on every pull request. The AI is faked, so they only tell you about our code.
 
-| Type | Purpose | Example |
-|---|---|---|
-| Unit | One part works alone | Secret keys never reach the log |
-| Integration | Parts work together | Working page never reported as a bug |
-| Project rules | Safety limits stay on | No container has both the keys and control of Docker |
-| Browser and Docker | Works outside fakes | Real browser hits the demo shop bug |
+- **Unit tests** check one piece at a time. For example, secret keys never end up in the logs.
+- **Integration tests** check that the pieces work together. For example, a page that works is never reported as a bug.
+- **Safety tests** check that nobody has loosened the limits on what the app can reach. If one fails, fix your change, not the test.
+- **Browser and Docker tests** use a real browser and real containers, to catch what fakes would miss. They can fail on a slow computer, so try again first.
 
-Project rule fails: a safety limit may be weaker. Fix the change, not the test.
+## Scoring the AI
+
+Here we ask the real AI questions we already know the answers to, and count how many it gets right. This costs money, so we start it by hand. One wrong answer can be bad luck, so compare several runs.
+
+- **Prompt checks** score each of the AI's four jobs alone: reading the report, planning the steps, judging a failure, and finding the code. Run them when you change a prompt or a model. [Commands and costs](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#prompt-checks)
+- **The stress test** scores the whole app, from bug report to final answer. The worst mistake is reporting a bug that isn't there, so we count those separately. Its code is not in this repository yet. [Cases, score and commands](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation)
 
 ## Demo shop
 
-Small fake shop, one bug on purpose. Code `SAVE20` should cut $100 to $80. Total stays $100.
+`demo_app/` is a tiny shop with a bug we put there on purpose: the promo code `SAVE20` should take 20% off, but the total never changes. We know the bug, so we can tell whether the bug finder gets it right. Don't fix it.
 
-Known bug, known answer: shows whether the bug finder is right. **Do not fix it.** Tests, prompt checks and the stress test need it.
+## Skills that check the rest
 
-## Prompt checks
+An AI coding agent can run these for you:
 
-Saved questions, known answers, real AI. Code marks the answers. Shows which AI task got worse.
+- [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in the docs.
+- [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) finds AI model names that are wrong or retired.
+- [`verify-mypy-ci`](../.agents/skills/verify-mypy-ci/SKILL.md) makes sure the type check really catches mistakes.
+- [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) makes sure the browser and the code that drives it have matching versions.
+- [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) repeats the prompt checks to show how much the AI's answers vary. It costs money.
+- [`pr-human-review`](../.claude/skills/pr-human-review/SKILL.md) lists the risky changes in a pull request that a person should look at.
 
-| AI task | Cases | Right answer |
-|---|---|---|
-| Read the report | 13 | Bug report or not |
-| Plan the steps | 5 | Steps that can run, or "cannot test" |
-| Judge the failure | 35 | Reported bug or not |
-| Find the code | 3 | Right file first |
+## What we don't cover
 
-Failed cases do not stop the command. Read the report. [Commands and costs](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#prompt-checks).
-
-## Stress test
-
-Bug reports with known answers, sent through the whole app. Score: how many right. False bugs counted apart, because they waste a developer's time.
-
-Code not in this repository yet. [Cases, score and commands](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation).
-
-## Verification skills
-
-Instructions an AI coding agent follows.
-
-| Skill | Use after | Finds |
-|---|---|---|
-| [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) | Docs change | Broken links, old names |
-| [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) | AI model change | Wrong or retired model names |
-| [`verify-mypy-ci`](../.agents/skills/verify-mypy-ci/SKILL.md) | Type check change | Type check that misses errors |
-| [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) | Browser tool update | Mismatched versions |
-| [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) | Prompt change. **Paid** | How much AI answers vary |
-| [`pr-human-review`](../.claude/skills/pr-human-review/SKILL.md) | Any change, before a pull request | Risky changes a person must check |
-
-## Not tested
-
-- Real AI answers on GitHub. A worse prompt can pass.
-- Whole app, automatically. Stress test is started by hand.
-- Other websites. Stress test covers two.
+- GitHub never asks the real AI, so a worse prompt can still pass there.
+- The stress test only covers two websites.
