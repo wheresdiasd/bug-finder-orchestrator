@@ -9,6 +9,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Setup, keys and the first run | [README](../README.md) |
 | The steps of a run, every command, common errors | [Wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) |
 | Libraries, model choices and settings | [tech-stack.md](tech-stack.md) |
+| Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
 | How a browser test is locked down, and its exit codes | [vps-sandbox-design.md](vps-sandbox-design.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
 
