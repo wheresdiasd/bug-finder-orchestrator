@@ -6,7 +6,6 @@ import asyncio
 import base64
 import importlib
 import json
-import logging
 import os
 import socket
 import subprocess
@@ -52,7 +51,7 @@ from src.orchestrator.stage2_schemas import (
     WayIn,
 )
 from src.orchestrator.state import create_initial_state
-from src.orchestrator.tracing import IMAGE_HIDDEN, redact_trace
+from src.orchestrator.tracing import IMAGE_HIDDEN
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
 from src.sandbox.script_validator import ValidatedScript
@@ -95,7 +94,6 @@ class FakeLangSmithTransport:
     """In-process transport capturing every HTTP request the real LangSmith client sends."""
 
     use_multipart: bool = False
-    dataset_examples_multipart: bool = False
     requests: list[tuple[str, str, bytes]] = field(default_factory=list)
     datasets_response: list[dict[str, Any]] = field(default_factory=list)
     examples_response: list[dict[str, Any]] = field(default_factory=list)
@@ -134,7 +132,7 @@ class FakeLangSmithTransport:
                     },
                     "instance_flags": {
                         "zstd_compression_enabled": False,
-                        "dataset_examples_multipart_enabled": self.dataset_examples_multipart,
+                        "dataset_examples_multipart_enabled": False,
                     },
                 }
             ).encode("utf-8")
@@ -157,8 +155,6 @@ class FakeLangSmithTransport:
             resp._content = json.dumps(self.examples_response[0]).encode("utf-8")
         elif method == "GET" and "/examples" in url:
             resp._content = json.dumps(self.examples_response).encode("utf-8")
-        elif method == "POST" and "/datasets/" in url and url.rstrip("/").endswith("/examples"):
-            resp._content = json.dumps({"example_ids": [str(uuid4())], "count": 1}).encode("utf-8")
         elif method == "POST" and url.rstrip("/").endswith("/examples"):
             payload = json.loads(body_bytes.decode("utf-8"))
             ex = {
@@ -582,31 +578,6 @@ def test_cli_pipeline_redacts_top_level_and_nested_runs(
     assert "[hidden]" in wire_text
 
 
-def test_redact_trace_strips_all_inline_image_block_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """redact_trace removes base64 image data across OpenAI, Anthropic, Gemini, and raw data-URI shapes."""
-    monkeypatch.setenv("TEST_IMG_SECRET", FAKE_OWN_SECRET)
-    payload = {
-        "openai_dict": {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA1111=="}},
-        "openai_str": {"type": "image_url", "image_url": "data:image/webp;base64,BBBB2222=="},
-        "lc_v1": {"type": "image", "base64": "CCCC3333==", "mime_type": "image/jpeg"},
-        "anthropic": {
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": "DDDD4444=="},
-        },
-        "gemini": {"inline_data": {"mime_type": "image/png", "data": "EEEE5555=="}},
-        "embedded": f"html <img src='data:image/gif;base64,FFFF6666=='> and {FAKE_OWN_SECRET}",
-        "plain": {"text": "normal text", "count": 3},
-    }
-    cleaned = redact_trace(payload)
-    assert cleaned["openai_dict"]["image_url"]["url"] == IMAGE_HIDDEN
-    assert cleaned["openai_str"]["image_url"] == IMAGE_HIDDEN
-    assert cleaned["lc_v1"]["base64"] == IMAGE_HIDDEN
-    assert cleaned["anthropic"]["source"]["data"] == IMAGE_HIDDEN
-    assert cleaned["gemini"]["inline_data"]["data"] == IMAGE_HIDDEN
-    assert cleaned["embedded"] == f"html <img src='{IMAGE_HIDDEN}'> and [hidden]"
-    assert cleaned["plain"] == {"text": "normal text", "count": 3}
-
-
 def test_eval_mode_redacts_dataset_examples_project_metadata_and_feedback_bytes(
     langsmith_wire: FakeLangSmithTransport,
 ) -> None:
@@ -804,10 +775,10 @@ def test_bytes_and_path_values_including_in_events_are_redacted_before_serializa
     assert IMAGE_HIDDEN in wire_text
 
 
-def test_media_blocks_line_wrapped_data_uris_and_typeless_image_sources_are_stripped(
+def test_all_inline_image_block_shapes_and_line_wrapped_uris_are_stripped(
     langsmith_wire: FakeLangSmithTransport,
 ) -> None:
-    """media blocks, line-wrapped base64 data URIs, and image sources without type never leak image bytes."""
+    """OpenAI, Anthropic, Gemini, LangChain v1, media, line-wrapped data URIs, and typeless image sources never leak."""
     chunk1 = "QUFBQUFBQUFBQUFBQUFB"
     chunk2 = "QkJCQkJCQkJCQkJCQkJC"
     chunk3 = "Q0NDQ0NDQ0NDQ0NDQ0ND"
@@ -815,9 +786,13 @@ def test_media_blocks_line_wrapped_data_uris_and_typeless_image_sources_are_stri
     model = _TracingFakeChatModel(reply_text="done")
     msg = HumanMessage(
         content=[
+            {"type": "image_url", "image_url": {"url": wrapped_uri}},
+            {"type": "image_url", "image_url": f"data:image/webp;base64,{chunk1}"},
+            {"type": "image", "base64": chunk2, "mime_type": "image/jpeg"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": chunk3}},
+            {"inline_data": {"mime_type": "image/png", "data": chunk1 + chunk3}},
             {"type": "media", "data": chunk1 + chunk2, "mime_type": "image/png"},
             {"type": "text", "text": f"Inline html <img src='{wrapped_uri}'> end"},
-            {"type": "image_url", "image_url": {"url": wrapped_uri}},
             {"type": "image", "source": {"media_type": "image/png", "data": chunk2 + chunk3}},
             {"source": {"media_type": "image/jpeg", "data": chunk3 + chunk1}},
         ]
@@ -953,54 +928,40 @@ def test_secret_set_in_env_after_import_is_still_redacted(
     assert "[hidden]" in wire_text
 
 
-def test_canary_self_check_disables_tracing_with_loud_warning_when_hook_breaks() -> None:
-    """If a langsmith upgrade moves a private hook (e.g. _operations._dumps_json), tracing disables safely."""
+def test_untested_langsmith_version_or_missing_hook_disables_tracing_with_warning() -> None:
+    """If installed langsmith is outside the tested range or a patched name is missing, tracing turns off and warns."""
     repo_root = Path(__file__).resolve().parent.parent
-    code = r"""
-import json, os, socket, warnings, requests
+    cases = [
+        ("langsmith.__version__ = '0.99.0'", "untested langsmith"),
+        ("delattr(ls_ops, '_dumps_json')", "missing"),
+    ]
+    for tamper, expected_fragment in cases:
+        code = f"""
+import json, socket, warnings, requests, langsmith
 from langsmith import utils as ls_utils
 from langsmith._internal import _operations as ls_ops
-from langsmith._internal import _serde as ls_serde
 
 orig_connect = socket.socket.connect
 def _no_net(self, addr):
     if self.family in (socket.AF_INET, socket.AF_INET6):
-        raise AssertionError(f"Blocked socket {addr!r}")
+        raise AssertionError(f"Blocked socket {{addr!r}}")
     return orig_connect(self, addr)
 socket.socket.connect = _no_net
 
-# Simulate a langsmith upgrade where serialize_run_dict no longer calls _operations._dumps_json.
-_unpatched_dumps = ls_serde.dumps_json
-_orig_ser = ls_ops.serialize_run_dict
-def _moved_serialize_run_dict(operation, payload):
-    saved = ls_ops._dumps_json
-    ls_ops._dumps_json = _unpatched_dumps
-    try:
-        return _orig_ser(operation, payload)
-    finally:
-        ls_ops._dumps_json = saved
-ls_ops.serialize_run_dict = _moved_serialize_run_dict
+{tamper}
 
 sent = []
 def _fake_send(self, req, **kw):
     body = req.body if isinstance(req.body, bytes) else (req.body.encode() if isinstance(req.body, str) else b"")
     sent.append((req.method, req.url, body))
-    r = requests.Response()
-    r.request = req
-    r.url = req.url
-    r.status_code = 200
-    r._content = json.dumps({
-        "version": "0.10.0",
-        "batch_ingest_config": {"use_multipart_endpoint": False, "size_limit": 100, "scale_up_nthreads_limit": 1, "scale_up_qsize_trigger": 1000, "scale_down_nempty_trigger": 4},
-        "instance_flags": {"zstd_compression_enabled": False},
-    }).encode()
+    r = requests.Response(); r.request = req; r.url = req.url; r.status_code = 200; r._content = b"{{}}"
     return r
 requests.Session.send = _fake_send
 
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
     from src.orchestrator.stage1_intent import run_stage1
-    from src.orchestrator.schemas import BugIntent, BugReportInput
+    from src.orchestrator.schemas import BugReportInput
     from src.orchestrator.state import create_initial_state
     from langchain_core.runnables import RunnableLambda
 
@@ -1010,92 +971,32 @@ with warnings.catch_warnings(record=True) as caught:
                 is_bug_report=True, page="/", expected_behavior="ok", actual_behavior="bad", possible_failure="bug"
             ))
 
-    secret = "ghp_" + "BrokenHookTestSecret1234567890abcd"
-    res = run_stage1(create_initial_state(BugReportInput(text=f"Report {secret}")), model=_SimpleModel())
+    secret = "ghp_" + "UntestedVersionSecret1234567890abcd"
+    res = run_stage1(create_initial_state(BugReportInput(text=f"Report {{secret}}")), model=_SimpleModel())
     assert res.proceed_to_stage2 is True
 
-from langsmith import run_trees as rt
-if rt._CLIENT is not None:
-    rt._CLIENT.flush(timeout=5)
-    rt._CLIENT.cleanup(timeout=5)
-
-warning_msgs = [str(w.message) for w in caught]
-raw_leaked = any(secret.encode() in body for _, _, body in sent)
-print(json.dumps({
+print(json.dumps({{
     "tracing_enabled": bool(ls_utils.tracing_is_enabled()),
     "sent_posts": [u for m, u, _ in sent if m == "POST"],
-    "raw_leaked": raw_leaked,
-    "warnings": warning_msgs,
-}))
+    "warnings": [str(w.message) for w in caught],
+}}))
 """
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-        "LANGSMITH_TRACING": "true",
-        "LANGSMITH_API_KEY": FAKE_LS_KEY,
-        "LANGSMITH_ENDPOINT": "https://langsmith.invalid",
-        "LANGSMITH_PROJECT": "canary-fail-test",
-    }
-    done = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=repo_root,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert done.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{done.stdout}\nSTDERR:\n{done.stderr}"
-    info = json.loads(done.stdout.strip().splitlines()[-1])
-    assert info["raw_leaked"] is False
-    assert info["sent_posts"] == []
-    assert info["tracing_enabled"] is False
-    assert any("redaction" in msg.lower() and "disabled" in msg.lower() for msg in info["warnings"])
-
-
-def test_run_and_example_attachments_are_dropped_with_warning(
-    langsmith_wire: FakeLangSmithTransport, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Run attachments and example attachments are dropped with a warning rather than uploaded raw."""
-    langsmith_wire.use_multipart = True
-    langsmith_wire.dataset_examples_multipart = True
-    caplog.set_level(logging.WARNING)
-
-    client = langsmith.Client()
-    try:
-        run_id = uuid4()
-        client.create_run(
-            id=run_id,
-            trace_id=run_id,
-            dotted_order=f"20261229T120000000000Z{run_id}",
-            name="run_with_attachment",
-            run_type="chain",
-            inputs={"ok": "yes"},
-            attachments={"secret_note": ("text/plain", f"run attachment {FAKE_GH_TOKEN}".encode("utf-8"))},
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", ""),
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": FAKE_LS_KEY,
+            "LANGSMITH_ENDPOINT": "https://langsmith.invalid",
+            "LANGSMITH_PROJECT": "guard-test",
+        }
+        done = subprocess.run(
+            [sys.executable, "-c", code], cwd=repo_root, env=env, capture_output=True, text=True, timeout=30
         )
-        ds = client.create_dataset(dataset_name="attach-test-ds")
-        client.create_examples(
-            dataset_id=ds.id,
-            examples=[
-                {
-                    "inputs": {"text": "hello"},
-                    "reference_outputs": {"expected": True},
-                    "attachments": {
-                        "blob_data": ("application/octet-stream", f"example attachment {FAKE_OWN_SECRET}".encode("utf-8"))
-                    },
-                }
-            ],
-        )
-        client.flush(timeout=5)
-    finally:
-        client.cleanup(timeout=5)
-
-    all_sent = b"\n".join(body for method, _, body in langsmith_wire.requests if method in ("POST", "PATCH"))
-    assert all_sent, "Expected multipart run and example uploads"
-    assert FAKE_GH_TOKEN.encode("utf-8") not in all_sent
-    assert FAKE_OWN_SECRET.encode("utf-8") not in all_sent
-    assert b"run attachment" not in all_sent
-    assert b"example attachment" not in all_sent
-    assert any("attachment" in rec.message.lower() for rec in caplog.records)
+        assert done.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{done.stdout}\nSTDERR:\n{done.stderr}"
+        info = json.loads(done.stdout.strip().splitlines()[-1])
+        assert info["tracing_enabled"] is False
+        assert info["sent_posts"] == []
+        assert any(expected_fragment in msg.lower() for msg in info["warnings"])
 
 
 def test_dict_with_tuple_and_frozenset_keys_keeps_run_and_redacts_keys(

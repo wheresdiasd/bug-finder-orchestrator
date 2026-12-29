@@ -7,7 +7,8 @@ from typing import Any
 
 
 HIDDEN = "[hidden]"
-_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+_SECRET_SUFFIXES = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+_SECRET_SUFFIXES_B = tuple(s.encode("ascii") for s in _SECRET_SUFFIXES)
 _KEY_FORMATS = re.compile(
     r"(?<![A-Za-z0-9])(?:(?:sk-|lsv2_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}"
     r"|AIza[A-Za-z0-9_-]{30,}"
@@ -18,7 +19,14 @@ KEY_FORMATS_BYTES = re.compile(_KEY_FORMATS.pattern.encode("ascii"))
 
 def own_secret_keys() -> tuple[str, ...]:
     """This process's own keys, longest first so a key inside another key is not left half shown."""
-    keys = {value for name, value in os.environ.items() if len(value) >= 12 and _SECRET_NAME.search(name)}
+    if os.supports_bytes_environ:
+        keys = {
+            os.fsdecode(v)
+            for k, v in os.environb.items()
+            if k.endswith(_SECRET_SUFFIXES_B) and len(v) >= 12
+        }
+    else:
+        keys = {v for n in os.environ if n.endswith(_SECRET_SUFFIXES) and len(v := os.environ[n]) >= 12}
     return tuple(sorted(keys, key=len, reverse=True))
 
 

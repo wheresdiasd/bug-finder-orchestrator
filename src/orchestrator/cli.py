@@ -13,7 +13,7 @@ from src.orchestrator.keys import load_keys
 from src.orchestrator.schemas import BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.state import SharedState, create_initial_state
+from src.orchestrator.state import create_initial_state
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,7 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 @traceable(name="bug_finder_run", run_type="chain")
 def _run_pipeline(
-    state: SharedState,
+    state: dict,
     *,
     repo_path: str | None,
     target_url: str | None,

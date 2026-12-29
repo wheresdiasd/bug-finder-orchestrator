@@ -86,6 +86,7 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+@disable_tracing()
 def run_local_checks(
     prompt_id: str,
     spec: PromptSpec,
@@ -95,37 +96,36 @@ def run_local_checks(
 ) -> CheckSummary:
     """Execute deterministic contract checks locally without syncing or uploading to LangSmith."""
     outcomes: list[CaseOutcome] = []
-    with disable_tracing():
-        for case in cases:
-            started = time.perf_counter()
-            try:
-                output = run_check_target(
-                    prompt_id,
-                    case.inputs,
-                    prompt_version=spec.version,
-                    model=model_obj,
+    for case in cases:
+        started = time.perf_counter()
+        try:
+            output = run_check_target(
+                prompt_id,
+                case.inputs,
+                prompt_version=spec.version,
+                model=model_obj,
+            )
+            result = check_case(prompt_id, output, case.expected)
+            latency_s = round(time.perf_counter() - started, 4)
+            outcomes.append(
+                CaseOutcome(
+                    case_id=case.id,
+                    passed=result.passed,
+                    scores=result.scores,
+                    details=result.details,
+                    latency_s=latency_s,
                 )
-                result = check_case(prompt_id, output, case.expected)
-                latency_s = round(time.perf_counter() - started, 4)
-                outcomes.append(
-                    CaseOutcome(
-                        case_id=case.id,
-                        passed=result.passed,
-                        scores=result.scores,
-                        details=result.details,
-                        latency_s=latency_s,
-                    )
+            )
+        except Exception as exc:
+            latency_s = round(time.perf_counter() - started, 4)
+            outcomes.append(
+                CaseOutcome(
+                    case_id=case.id,
+                    passed=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    latency_s=latency_s,
                 )
-            except Exception as exc:
-                latency_s = round(time.perf_counter() - started, 4)
-                outcomes.append(
-                    CaseOutcome(
-                        case_id=case.id,
-                        passed=False,
-                        error=f"{type(exc).__name__}: {exc}",
-                        latency_s=latency_s,
-                    )
-                )
+            )
     return summarize_outcomes(
         prompt_spec=spec,
         model=model_label,
