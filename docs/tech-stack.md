@@ -20,7 +20,7 @@ This document summarizes the languages, libraries, sandboxes, and planned integr
 
 `src/orchestrator/models.py` centralizes client creation through LangChain's `init_chat_model(...)` with timeouts (`60s` for vision/triage, `120s` for coding) and `max_retries=2`. Default packages cover OpenAI, Google Gemini, Anthropic, OpenRouter, Kimi, Ollama, and Azure OpenAI; Groq and AWS Bedrock are optional extras (`uv sync --extra groq|bedrock|all`).
 
-Tier defaults (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`) and per-stage overrides (`<STAGE>_MODEL`) use `provider:model` syntax (bare names default to `openai:`). Container runs (`./bf`) read model choices from `config/models.env`, while keys (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LANGSMITH_API_KEY`) come from Google Secret Manager. Outside containers, `BF_KEY_SOURCE=env` loads keys and overrides from the shell or `.env`.
+Tier defaults (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`) and per-stage overrides (`<STAGE>_MODEL`) use `provider:model` syntax (bare names default to `openai:`). Container runs (`./bf`) read model choices from `config/models.env`, while keys come from Google Secret Manager. Outside containers, `BF_KEY_SOURCE=env` loads keys and overrides from the shell or `.env`.
 
 Each AI task looks for its model in this order: its own setting, its tier's setting, the older name `OPENAI_<TIER>_MODEL`, then the default in `models.py`.
 
@@ -52,21 +52,12 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 
 ## Observability
 
-- **LangSmith:** `@traceable` wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. `compose.yaml` enables tracing by default and loads `LANGSMITH_API_KEY` from Google Secret Manager.
+- **LangSmith:** `@traceable` wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. `compose.yaml` enables tracing by default.
 - **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL lifecycle events (`stage_started`, `stage_completed`, `stage_failed`) outside the sandbox after passing payloads through `src/orchestrator/redaction.py`.
 
-## Environment variables
+## Settings
 
-See `.env.example` for non-container runs (`BF_KEY_SOURCE=env`) and `config/models.env` for container model choices. Core settings:
-
-| Variable | Purpose |
-| --- | --- |
-| `BF_KEY_SOURCE` | `google` (Secret Manager in containers) or `env` (shell / `.env`) |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (and other provider keys) | Model API authentication |
-| `VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`, `<STAGE>_MODEL` | Optional `provider:model` overrides |
-| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | LangSmith tracing configuration |
-| `PLAYWRIGHT_SANDBOX_IMAGE`, `PLAYWRIGHT_DOCKER_NETWORK` | Optional sandbox overrides for non-`./bf` runs |
-| `BF_COPIES`, `BF_IDENTITY_DIR` | `./bf` website copy count and identity directory |
+[Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings) lists the settings for `./bf`. For runs without containers, see the comments in `.env.example`.
 
 ## Planned (not yet in repo)
 
