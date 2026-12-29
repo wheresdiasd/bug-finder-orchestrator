@@ -12,7 +12,9 @@ The bug finder has three kinds of test.
 
 ## Tests
 
-**Why they exist.** A code change can break a step of a run or remove a safety limit, and nobody may notice. The tests help you find the problem before the change reaches `main`. They use fake AI answers, so they are free and give the same result every time.
+**Why they exist.** A code change can break a step of a run or remove a safety limit, and nobody may notice. The tests help you find the problem before the change reaches `main`.
+
+**What they test.** They test our code, not the AI. Where the code would ask an AI model, the test gives it a fixed answer. The test then checks what our code does with that answer. For example, one test gives the answer "this is a setup problem" and checks that the app does not report a bug. The [prompt checks](#prompt-checks) test whether a real model gives the right answer.
 
 This command runs all the tests in about one minute:
 
@@ -20,18 +22,64 @@ This command runs all the tests in about one minute:
 uv run pytest -q
 ```
 
-| Area | Why these tests exist | Files in `tests/` |
+There are four types. Some files mix types, so each file is listed under its main type.
+
+| Type | What runs for real | What is fake |
 |---|---|---|
-| Steps of a run | To stop the app from calling a working page a bug, or a setup problem a code bug | `test_stage1.py`, `test_stage2.py`, `test_page_steps.py`, `test_failure_sorting.py`, `test_feature_map.py`, `test_investigate_boundaries.py` |
-| Safety limits | The app runs scripts that an AI wrote. These tests check that the containers stay locked down and that dangerous scripts are refused | `test_protections.py`, `test_container_safety.py`, `test_docker_runner.py`, `test_package_boundaries.py`, `test_cleanup_docker.py` |
-| Keys and logs | To stop a run that has no key, keep keys out of the event log, and record the AI usage of each run | `test_keys.py`, `test_redaction.py`, `test_usage.py` |
-| Models and prompts | To check that each AI task gets the right model and a valid prompt, and that the prompt checks mark answers correctly | `test_models.py`, `test_prompts.py`, `test_prompt_checks.py` |
-| Browser evidence | The app decides from what the browser recorded. These tests check that a failed step records the right line, page details, and network errors | `test_sandbox_evidence.py`, `test_repro_runner.py` |
-| Pull request scan | To check that the scan finds sensitive changes and never prints a secret | `test_pr_human_review.py` |
+| [Unit tests](#unit-tests) | One function or one small part | Everything around it |
+| [Integration tests](#integration-tests) | Several parts of our code together | The AI model, the browser, Docker, and Google |
+| [Project rule tests](#project-rule-tests) | The settings files, the `./bf` command, and the imports | Docker |
+| [Browser and Docker tests](#browser-and-docker-tests) | A real browser, or real containers | The AI model is not used |
 
-One test in `test_repro_runner.py` opens a real browser. The tests in `test_cleanup_docker.py` start real containers, and pytest skips them on a computer without Docker.
+### Unit tests
 
-A failed safety test can mean that a change weakened a limit. Do not edit the test only to make it pass.
+Unit tests show exactly which part is broken, because each one checks a single part.
+
+| File in `tests/` | What it checks |
+|---|---|
+| `test_page_steps.py` | A plan becomes a browser script with one line for each step. Text from a bug report cannot become code. |
+| `test_failure_sorting.py` | A missing setting or a failed outside service is marked as a setup problem. A real bug on the same page is not hidden. |
+| `test_feature_map.py` | The app finds the right feature map, and does not follow links out of the repository. |
+| `test_investigate_boundaries.py` | The code search tells the model what failed, and shortens old results to fit the size limit. |
+| `test_models.py` | Each AI task uses the model from its setting. |
+| `test_prompts.py` | Every prompt version loads. A prompt with missing or wrong details is refused. |
+| `test_redaction.py` | Keys are removed from every value before the event log saves it. |
+| `test_docker_runner.py` | The Docker command has every safety limit. Each way a browser test can end gets the right result. |
+| `test_sandbox_evidence.py` | A failed step saves the right script line, page details, and network errors. |
+| `test_pr_human_review.py` | The pull request scan finds sensitive changes and never prints a secret. |
+
+### Integration tests
+
+Integration tests find mistakes between parts that each work alone.
+
+| File in `tests/` | What it checks |
+|---|---|
+| `test_stage1.py` | Reading a report, from the text to the decision. A message that is not a bug report stops the run. |
+| `test_stage2.py` | The rest of a run: plan the steps, try the page, judge a failure, and find the code. A page that works is never judged as a bug. Wrong steps are corrected only once. |
+| `test_container_safety.py` | The app and the runner talk over a real socket. The runner refuses any request it does not expect, and ignores unsafe result files. |
+| `test_keys.py` | The app loads its keys from a small local server that acts as Google. A missing, empty, or refused key stops the start. |
+| `test_usage.py` | A run records how many tokens each model used, even when the run fails. |
+| `test_prompt_checks.py` | The prompt check command loads its cases and marks right and wrong answers correctly. |
+
+### Project rule tests
+
+Project rule tests stop a change that would weaken the safety of the project.
+
+| File in `tests/` | What it checks |
+|---|---|
+| `test_protections.py` | The containers in `compose.yaml` keep their limits. No container has both the keys and access to Docker. `./bf` refuses to run as root. |
+| `test_package_boundaries.py` | The code in the sandbox never imports the code of the orchestrator. |
+
+If one of these tests fails, a change may have weakened a limit. Do not edit the test only to make it pass.
+
+### Browser and Docker tests
+
+These tests find problems that a fake browser or a fake Docker cannot show.
+
+| File in `tests/` | What it checks |
+|---|---|
+| `test_repro_runner.py` | One test types `SAVE20` in the [demo shop](#demo-shop) in a real browser. It checks that the failure is found and saved. |
+| `test_cleanup_docker.py` | Two copies of the bug finder run on one computer. Each copy deletes only its own containers. pytest skips this file on a computer without Docker. |
 
 ## Demo shop
 
@@ -49,7 +97,7 @@ A failed safety test can mean that a change weakened a limit. Do not edit the te
 
 **Why they exist.** The tests use fake AI answers, so they cannot show whether a prompt works. A small change to a prompt or a model can make the real answers worse. The prompt checks show which prompt got worse.
 
-A prompt check sends saved cases to a real model. Code then compares each answer with the expected answer.
+**What they test.** They are AI evaluations, often called evals. Each one tests one prompt with a real model, without a browser and without the rest of the app. A prompt check sends a saved case to the model. Code then compares the answer with the expected answer.
 
 | Prompt | Cases | Why it is checked | A right answer |
 |---|---|---|---|
@@ -66,7 +114,7 @@ The wiki has the [commands and the costs of the prompt checks](https://github.co
 
 **Why it exists.** Each part can work alone while the whole app still gives a wrong answer. The stress test measures how often the final answer is right. It counts false bugs separately, because a false bug sends a developer after a problem that does not exist.
 
-The stress test sends bug reports through the whole app and compares each result with a known answer. Its code is not in this repository yet. The wiki has the [cases, the score, and the commands of the stress test](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation).
+**What it tests.** It is an end-to-end evaluation. It sends bug reports through the whole app, with real models and a real browser, and compares each result with a known answer. Its code is not in this repository yet. The wiki has the [cases, the score, and the commands of the stress test](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation).
 
 ## Verification skills
 
