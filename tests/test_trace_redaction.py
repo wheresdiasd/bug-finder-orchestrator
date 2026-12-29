@@ -568,7 +568,8 @@ def test_cli_pipeline_redacts_top_level_and_nested_runs(
     state = create_initial_state(BugReportInput(text=f"Help with {FAKE_GH_TOKEN} and {FAKE_OWN_SECRET}"))
 
     output = _run_pipeline(state, repo_path=None, target_url=None, artifacts_dir=".artifacts", logger=None)
-    assert isinstance(output, str)
+    payload = json.loads(output) if isinstance(output, str) else output
+    assert isinstance(payload, dict) and payload["proceed_to_stage2"] is False
 
     runs = langsmith_wire.all_runs()
     assert {"bug_finder_run", "stage1_extract_intent"} <= {r.get("name") for r in runs}
