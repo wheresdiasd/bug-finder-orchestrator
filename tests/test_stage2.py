@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -976,6 +978,10 @@ def test_round2_proven_bug_code_search_failure_shows_both_rounds(
 
 
 def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
+    base_keys = {
+        "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
+        "guilty_files", "bug_proven", "stop_reason", "proceed_to_stage3", "status",
+    }
     run = _Run(
         repo,
         ["'join-email'"],
@@ -985,9 +991,8 @@ def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
     result = run.go()
     assert result.diagnosis_round == 1
     dumped = result.model_dump(mode="json")
-    assert dumped["diagnosis_round"] == 1
+    assert set(dumped.keys()) == base_keys
     assert dumped["stop_reason"] == "proof_does_not_match_report"
-    assert "stage_error" not in dumped
 
 
 def test_failures_before_first_diagnosis_behave_as_at_base(repo: Path) -> None:
@@ -1181,3 +1186,129 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     assert res_tool.status == RunStatus.FAILED
     assert "broken_repo_tool" in err_tool and "agent tool exploded" in err_tool
     assert "broken_repo_tool" in run_tool.log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("code_search_fails", [True, False], ids=["code_search_fails", "succeeds"])
+@pytest.mark.parametrize("hazard", ["unwritable_log", "closed_stderr", "broken_stderr_pipe"])
+def test_cli_reporting_hazards_never_lose_result(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code_search_fails: bool,
+    hazard: str,
+) -> None:
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [TimeoutError("code search timed out")] if code_search_fails else [_cause()],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+
+    log_path = repo.parent / "events.jsonl"
+    cleanup_stream: Any = None
+    if hazard == "unwritable_log":
+        # A path whose parent is an existing regular file is unwritable even as root.
+        blocker = repo.parent / "not-a-dir"
+        blocker.write_text("file", encoding="utf-8")
+        log_path = blocker / "events.jsonl"
+    elif hazard == "closed_stderr":
+        closed = (repo.parent / "closed.err").open("w", encoding="utf-8")
+        closed.close()
+        monkeypatch.setattr(sys, "stderr", closed)
+    elif hazard == "broken_stderr_pipe":
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        cleanup_stream = os.fdopen(w_fd, "w", buffering=1, encoding="utf-8")
+        monkeypatch.setattr(sys, "stderr", cleanup_stream)
+
+    try:
+        exit_code = cli.main([
+            "--text", "Joining does not work",
+            "--repo-path", str(repo),
+            "--target-url", "http://site/",
+            "--artifacts-dir", str(repo.parent / "art"),
+            "--log-file", str(log_path),
+        ])
+    finally:
+        if cleanup_stream is not None:
+            try:
+                cleanup_stream.close()
+            except OSError:
+                pass
+
+    captured = capsys.readouterr()
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    if code_search_fails:
+        assert exit_code == 1
+        assert stage2["stop_reason"] == "code_search_failed"
+        assert stage2["status"] == "failed"
+    else:
+        assert exit_code == 0
+        assert stage2["stop_reason"] is None
+        assert stage2["guilty_files"] == ["src/App.js"]
+        assert stage2["status"] == "complete"
+    if hazard == "unwritable_log":
+        assert "Warning: could not write event log" in captured.err
+
+
+def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class _BadStrError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("str exploded")
+
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [_BadStrError()],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+    ])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["stage_error"]["error_type"] == "_BadStrError"
+    assert "_BadStrError" in captured.err
+
+    # Lone surrogate in Stage 2 failure error still prints valid JSON.
+    run2 = _Run(repo, ["'join-dialog'"])
+    model2 = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [RuntimeError("bad \ud800 char")],
+        },
+    )
+    _wire_cli(monkeypatch, model2, run2.browser)
+    exit_code2 = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art2"),
+    ])
+    out2 = capsys.readouterr().out
+    assert exit_code2 == 1
+    assert json.loads(out2)["stage2"]["bug_proven"] is True

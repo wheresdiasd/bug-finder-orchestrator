@@ -71,8 +71,7 @@ class Stage2Result(_GateResult):
         if self.stage_error is None:
             data.pop("stage_error", None)
             data.pop("rounds_tried", None)
-            if not (self.not_tested_because and self.diagnosis is not None):
-                data.pop("diagnosis_round", None)
+            data.pop("diagnosis_round", None)
         else:
             if not self.other_round_ways:
                 data.pop("rounds_tried", None)

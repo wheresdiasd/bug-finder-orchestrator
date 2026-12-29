@@ -6,14 +6,13 @@ plan steps -> try every way in -> judge a failed step -> find its code
 from __future__ import annotations
 
 from pathlib import Path
-import sys
 import traceback
 from typing import Any, Callable
 
 from langsmith import traceable
 
 from src.orchestrator.classify import run_classify
-from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.event_logger import EventLogger, safe_error_text, write_stderr
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.redaction import hide_secrets
@@ -33,13 +32,13 @@ def _record_failure(
 ) -> StageFailure:
     """Emit the redacted full traceback to stderr and ensure the event log records it."""
     tb_text = str(hide_secrets("".join(traceback.format_exception(exc))))
-    sys.stderr.write(tb_text)
+    write_stderr(tb_text)
     if logger is not None and state["status"] != RunStatus.FAILED:
         logger.log(
             state["run_id"],
             stage,
             EventType.STAGE_FAILED,
-            {"error_type": type(exc).__name__, "error": str(exc), "traceback": tb_text},
+            {"error_type": type(exc).__name__, "error": safe_error_text(exc), "traceback": tb_text},
         )
     return StageFailure.from_exception(stage, exc)
 
@@ -80,7 +79,7 @@ def run_stage2(
             shown = Stage2Result(ways=ways).shown
             if rejected.diagnosis is not None and shown is not None and shown.proof.outcome == ReproOutcome.ENV_ERROR:
                 err_msg = shown.proof.error or "Browser run failed with env_error."
-                sys.stderr.write(f"Stage reproduce failed: {hide_secrets(err_msg)}\n")
+                write_stderr(f"Stage reproduce failed: {hide_secrets(err_msg)}\n")
                 return Stage2Result(
                     ways=rejected.ways, other_round_ways=ways,
                     diagnosis=rejected.diagnosis, diagnosis_round=rejected.diagnosis_round,

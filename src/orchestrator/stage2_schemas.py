@@ -6,6 +6,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.orchestrator.event_logger import safe_error_text
 from src.orchestrator.redaction import hide_secrets
 from src.orchestrator.schemas import StageName
 from src.sandbox.results import ReproOutcome, ReproProof
@@ -160,5 +161,4 @@ class StageFailure(BaseModel):
     @classmethod
     def from_exception(cls, stage: StageName, exc: Exception) -> StageFailure:
         """Build a redacted failure record from a caught stage exception."""
-        raw = str(exc).strip() or type(exc).__name__
-        return cls(stage=stage, error_type=type(exc).__name__, error=raw)
+        return cls(stage=stage, error_type=type(exc).__name__, error=safe_error_text(exc))

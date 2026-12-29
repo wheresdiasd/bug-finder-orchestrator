@@ -41,7 +41,7 @@ def _run_pipeline(
 ) -> dict | str:
     stage1_result = run_stage1(state, logger=logger)
     if not repo_path or not stage1_result.proceed_to_stage2:
-        return stage1_result.model_dump_json(indent=2)
+        return stage1_result.model_dump(mode="json")
 
     run_artifacts = Path(artifacts_dir) / state["run_id"]
     stage2_result = run_stage2(
@@ -76,11 +76,12 @@ def main(argv: list[str] | None = None) -> int:
                 artifacts_dir=args.artifacts_dir,
                 logger=logger,
             )
+            text = output if isinstance(output, str) else json.dumps(output, indent=2)
+            print(text.encode("utf-8", errors="replace").decode("utf-8"), flush=True)
         finally:
             # Also logged when the run fails, because those calls are charged too.
             if logger is not None:
                 logger.log(state["run_id"], "run", "usage", {"models": usage.usage_metadata})
-    print(output if isinstance(output, str) else json.dumps(output, indent=2))
     return 1 if state["status"] == RunStatus.FAILED else 0
 
 

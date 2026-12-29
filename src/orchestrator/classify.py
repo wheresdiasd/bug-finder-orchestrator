@@ -7,7 +7,7 @@ from typing import Any
 
 from langsmith import traceable
 
-from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.event_logger import EventLogger, safe_error_text
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
@@ -56,7 +56,7 @@ def run_classify(
             state["status"] = RunStatus.FAILED
             _log(logger, run_id, EventType.STAGE_FAILED, {
                 "error_type": type(exc).__name__,
-                "error": str(exc),
+                "error": safe_error_text(exc),
                 "traceback": "".join(traceback.format_exception(exc)),
             })
             raise

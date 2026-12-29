@@ -9,7 +9,7 @@ from typing import Any, Callable
 from langsmith import traceable
 from langsmith.utils import ContextThreadPoolExecutor
 
-from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.event_logger import EventLogger, safe_error_text
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
@@ -128,7 +128,7 @@ def run_reproduce(
         state["status"] = RunStatus.FAILED
         _log(logger, run_id, EventType.STAGE_FAILED, {
             "error_type": type(exc).__name__,
-            "error": str(exc),
+            "error": safe_error_text(exc),
             "traceback": "".join(traceback.format_exception(exc)),
         })
         raise
