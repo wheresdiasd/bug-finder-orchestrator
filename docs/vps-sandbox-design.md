@@ -1,115 +1,51 @@
-# VPS Container Sandbox Technical Design
+# Container Sandbox Design
 
-This document defines how the Bug Finder Orchestrator connects OpenAI models to disposable Playwright Docker containers on the Hostinger KVM 4 VPS, isolating untrusted model-generated browser tests from host secrets and services.
+This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, isolating them from host secrets, networks, and filesystems.
 
-## 1. Overview and Trust Boundaries
+## 1. Trust Boundaries
 
-OpenAI never connects to the VPS or to any sandbox container. All model calls are outbound HTTPS requests initiated by the orchestrator process on the VPS host.
+The orchestrator never runs Playwright scripts directly on the host or in its own container. Model API calls are outbound HTTPS requests made only by the orchestrator.
 
-The orchestrator acts as the trusted bridge between two untrusted or stateless boundaries:
+- **`bug-finder` container (`compose.yaml`):** Holds the Google identity certificate read-only at `/run/identity`, loads keys into memory via `src/orchestrator/keys.py`, and calls model APIs and LangSmith. It has no Docker access and mounts run directories read-only.
+- **`runner` container (`src/sandbox/runner_service.py`):** The only component with `/var/run/docker.sock`. It has no keys and `network_mode: none`. It validates requests on a private Unix socket (`BF_RUNNER_SOCKET`), derives attempt paths from validated `run_id` and `attempt` numbers, enforces disk and output caps (`500 MiB`, `2000` files, `10 GiB` minimum free space), and cleans up leftover containers labeled `oneup.bug-finder=<website>`.
+- **Browser sandbox container (`docker/playwright-sandbox/Dockerfile`):** Runs one attempt against a single isolated `website` copy (`--network container:<website>`) or an explicit `PLAYWRIGHT_DOCKER_NETWORK`, never `--network=host`. Without a chosen network, `src/sandbox/launch.py` passes `--network none`.
 
-- **OpenAI Cloud (stateless LLM):** Receives prompts, guilty files, and sanitized artifacts over HTTPS; returns structured JSON or Playwright `repro.py` text.
-- **VPS Host (trusted control plane):** Holds the certificate that signs the bug finder in to Google, and no key file. Runs Python + `deepagents`, stages per-run directories under `/tmp/runs/<run_id>/`, and launches containers.
-- **Per-Run Docker Network (disposable execution plane):** Runs one throwaway Playwright container per attempt against either a staging URL or an isolated target app container on a per-run Docker bridge network.
+## 2. Core Modules
 
-```mermaid
-flowchart LR
-  subgraph CLOUD["OpenAI Cloud (Stateless LLM)"]
-    LLM["OpenAI API (gpt-6-luna / gpt-6.1-terra)"]
-  end
+- `src/sandbox/script_validator.py`: Parses each script with `ast` into a `ValidatedScript`. Requires `def repro(page, target_url)`, allows only `playwright`, `re`, `urllib`, and `__future__` imports, and rejects `assert`, `raise`, `while`, extra functions/classes, `eval`/`exec`/`compile`/`open`/`__import__`/`input`/`breakpoint`, `.wait_for_timeout()`, and `.sleep()`.
+- `src/sandbox/launch.py`: Standard-library-only launcher that builds hardened `docker run` flags, strips the environment via `docker_environment()`, and monitors `.heartbeat` updates.
+- `src/sandbox/docker_runner.py`: Host wrapper (`run_in_docker`). Accepts only `ValidatedScript`, routes through `src/sandbox/runner_client.py` when `BF_RUNNER_SOCKET` is set or invokes `launch.py` directly otherwise, and parses results into a typed `ReproProof`.
+- `src/sandbox/container_entry.py`: Runs inside `docker/playwright-sandbox/Dockerfile` (base image `mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). Captures browser telemetry, writes artifacts, and maps outcomes to strict exit codes.
+- `src/sandbox/safe_results.py`: Reads artifact files using `O_NOFOLLOW`, rejecting symlinks, non-regular files, and text files over `2 MiB`.
 
-  subgraph VPS["Hostinger KVM 4 VPS"]
-    subgraph HOST["Trusted Control Plane (VPS Host)"]
-      ENV["Certificate for Google Secret Manager"]
-      ORCH["Orchestrator (Python + Deep Agents)"]
-      RUNDIR["Per-Run Dir (/tmp/runs/run_id/attempt_N/)"]
-    end
-
-    subgraph NET["Isolated Per-Run Docker Network"]
-      BOX["Disposable Playwright Container (docker run --rm, non-root, no secrets)"]
-      APP["Target App Container or Staging URL"]
-    end
-  end
-
-  ENV -. "read by the orchestrator only" .-> ORCH
-  ORCH <-->|"Outbound HTTPS (prompts, code, results)"| LLM
-  ORCH -->|"1. write repro.py"| RUNDIR
-  ORCH -->|"2. docker run --rm -v attempt_N"| BOX
-  BOX -->|"3. run Playwright repro.py"| APP
-  BOX -->|"4. save screenshot, logs, trace"| RUNDIR
-  RUNDIR -->|"5. read ReproProof + artifacts"| ORCH
-```
-
-## 2. Secret and Network Isolation Rules
-
-1. **No host execution of generated scripts:** Never run LLM-generated `repro.py` directly on the Mac or VPS host. Containerized execution is mandatory.
-2. **Keys only in the orchestrator:** It reads its keys from Google when it starts and keeps them in memory. Never mount the certificate folder, `.env`, `.git` or SSH keys into a Playwright container, and never pass a model key to one.
-3. **Never use `--network=host`:** Passing `--network=host` exposes VPS-local services (Redis, Postgres, FastAPI receivers, metadata endpoints) to untrusted code. Connect containers only to a staging URL or a dedicated per-run Docker bridge network shared with the target app container. When no network is chosen (`PLAYWRIGHT_DOCKER_NETWORK` outside `./bf`), the container gets none.
-4. **No VPS concurrency cap for now:** Worker concurrency stays uncapped while validating the single-run and end-to-end Stages 1 to 4 pipeline; revisit container limits when adding webhook queues.
-
-## 3. Per-Run Container Specification
-
-Each reproduction attempt launches a fresh container from `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.com/playwright/python`), runs one script, and removes itself immediately.
+## 3. Container Isolation Settings
 
 | Setting | Value / Flag | Purpose |
 | --- | --- | --- |
-| Base image | `mcr.microsoft.com/playwright/python` | Matches Python 3.12 + Chromium binaries across Mac and VPS |
-| Lifecycle | `--rm` | Destroys container state automatically on exit |
-| Root filesystem | `--read-only` + `--tmpfs /tmp` | Prevents persistent writes inside the container outside mounted artifacts |
-| Privileges | `--cap-drop=ALL` + `--user pwuser` | Drops Linux capabilities and avoids running as root |
-| Resource limits | `--memory=2g --cpus=1` | Prevents runaway browser or script loops from starving the VPS |
-| Hard timeout | 60 seconds host-enforced timeout | Kills hung Playwright processes cleanly and maps to `env_error` |
-| Mounted workspace | `/tmp/runs/<run_id>/attempt_N/` only | Provides read access to `repro.py` and writable `artifacts/` output |
+| Lifecycle | `--rm --pull=never --log-driver=none` | Destroys container on exit without pulling or retaining Docker logs |
+| Root filesystem | `--read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m` | Blocks persistent writes and execution in `/tmp` |
+| Privileges | `--cap-drop=ALL --security-opt no-new-privileges --user <uid:gid>` | Drops capabilities and refuses root (`0` or `root` raises `ValueError`) |
+| Resource limits | `--memory=2g --cpus=1 --pids-limit=512 --ulimit fsize=209715200` | Caps RAM, CPU, PIDs, and individual file size (`200 MiB`) |
+| Timeouts | `30s` idle (`.heartbeat`), `300s` max, `330s` in-container `timeout -s KILL` | Stops hung or orphaned browser containers and maps them to `env_error` |
+| Network | `--network container:<website>`, explicit bridge, or `none` | Never allows `--network=host`; blocks outbound internet by default |
+| Mount | `<attempt_dir>:/work:rw` only | Exposes only `repro.py` and writable `artifacts/` |
+| Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
 
-### Per-Attempt Directory Layout
+In `compose.yaml`, `runner` limits concurrency to the pool of `website` copies (`BF_COPIES`, default `5`) and restarts a copy before each test so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` on non-passing runs).
 
-Each retry writes to its own directory so an earlier failure screenshot never leaks into a later passing attempt:
+## 4. Exit Code and Proof Contract
 
-```text
-/tmp/runs/<run_id>/
-  attempt_1/
-    repro.py
-    artifacts/
-      console.json
-      network_errors.json
-      failure.png        # only if assertion_failed or script_error
-      trace.zip
-  attempt_2/
-    repro.py
-    artifacts/
-      ...
-```
+`container_entry.py` writes `result.json` with the matching exit code. `docker_runner.py` accepts the outcome only when `result.json` matches the process exit code; any mismatch, crash, or timeout becomes `env_error`. Trace stop and browser close calls are wrapped in `try/except` so cleanup errors cannot mask the primary result.
 
-## 4. Exit Code and Typed Proof Contract
+| Exit Code | `ReproOutcome` | Meaning |
+| --- | --- | --- |
+| `0` | `passed` | Every step and check passed (bug not reproduced) |
+| `1` | `assertion_failed` | Script ran and failed on an assertion (bug reproduced) |
+| `2` | `script_error` | Syntax, import, selector, or runtime error in `repro.py` |
+| `3` | `env_error` | Launch failure, timeout, runner refusal, or missing/mismatched `result.json` |
+| `4` | `boundary_blocked` | External or environment boundary prevented reaching the behavior |
 
-Inside the container, `src/sandbox/container_entry.py` wraps `repro.py` execution, captures browser telemetry, and maps every outcome to a strict process exit code. The host wrapper (`src/sandbox/docker_runner.py`) parses that exit code and artifacts into a validated Pydantic `ReproProof`.
+## 5. Pipeline Integration
 
-| Exit Code | `ReproOutcome` | Meaning | Retry in Step B? |
-| --- | --- | --- | --- |
-| `0` | `passed` | Generated script and all `expect(...)` checks passed (bug did not reproduce) | No |
-| `1` | `assertion_failed` | Script ran cleanly and failed on a Playwright assertion (bug reproduced) | No |
-| `2` | `script_error` | Bad selector, syntax error, missing import, or script error in `repro.py` | Yes (up to `max_retries`) |
-| `3` | `env_error` | Browser failed to launch, target URL unreachable, container crash, or 60s timeout | No (escalate cleanly) |
-
-### Telemetry and Artifact Safety
-
-- Wrap `page.screenshot(...)` and `context.tracing.stop(...)` inside `try/except` in `container_entry.py` so a crashed page or closed context cannot mask the primary exception or corrupt the exit code.
-- Never default missing or crashed outcomes to `assertion_failed`; any runner, container, or launch failure must surface as `env_error`.
-
-## 5. Stage 2 and Stage 4 Integration Rules
-
-### Stage 2: Generated Scripts Replace `STEP_HANDLERS`
-
-- **Delete `STEP_HANDLERS`:** Remove the custom 9-action `STEP_HANDLERS` dispatcher and `ReproPlan`/`ReproStep` schemas once `docker_runner.py` is wired.
-- **Generate real Playwright code:** Step B (`src/orchestrator/stage2_prompts.py` + `src/orchestrator/repro_exec.py`) generates a self-contained Playwright `repro.py` using web-first `expect(...)` assertions and strict locators (`get_by_role`, `get_by_test_id`, or single-match locators without blind `.first` masking or fixed `wait_ms` sleeps).
-- **Deterministic Gate 2B:** In `src/orchestrator/classify.py`, enforce deterministically that if `proof.outcome != ReproOutcome.ASSERTION_FAILED`, `reproduced` and `proceed_to_stage3` are always `False` regardless of LLM output.
-
-### Stage 4: Write Isolation for Fix Verification
-
-- `deepagents` `FilesystemBackend(root_dir=..., virtual_mode=True)` prevents path traversal outside `root_dir`, but reads and writes directly on disk without copying files.
-- Before enabling `read_only=False` in Stage 4, isolate edits inside a detached `git worktree` (with `shutil.copytree` fallback for non-git fixtures) or inside a disposable container workspace.
-- Verify fixes by replaying Stage 2's saved `repro.py` inside a fresh container and confirming `assertion_failed` flips to `passed` (`FAIL -> PASS`).
-
-## 6. VPS-First Development and Execution Workflow
-
-Heavy workloads (Docker builds, Playwright containers, `pytest` runs, and target applications such as `targets/oneup-landing`) execute directly on the server over SSH (`ControlMaster` multiplexed session), keeping the local Mac free of heavy Chromium and Docker processes.
+- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `PagePlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
+- **Deterministic gating (`src/orchestrator/gates.py`):** `Stage2Result` treats only `assertion_failed` outcomes paired with a matching code-bug diagnosis and confirmed quoted code lines as eligible to proceed past Stage 2.
