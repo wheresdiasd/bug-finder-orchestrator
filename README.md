@@ -80,7 +80,7 @@ uv run playwright install chromium
 uv run pytest -q
 ```
 
-GitHub also checks the style, the types and the dependencies of every pull request. Run the first two yourself before you push. [How the bug finder is tested](docs/testing.md) explains every kind of check.
+GitHub also checks the style, the types and the dependencies of every pull request. Run the first two yourself before you push. [Bug finder tests and checks](docs/testing.md) lists every kind of test.
 
 ```bash
 uv run ruff check src tests prompt_checks
