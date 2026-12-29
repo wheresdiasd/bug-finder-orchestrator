@@ -3,14 +3,29 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
-from deepagents import FilesystemPermission, create_deep_agent
+from deepagents import DeepAgentState, FilesystemPermission, FsToolName
 from deepagents.backends import FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.summarization import SummarizationMiddleware
-from langchain.agents.middleware import AgentMiddleware
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
+from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, ModelRefusalMiddleware
+
+DEFAULT_RECURSION_LIMIT = 22
+_REPO_FS_TOOLS: list[FsToolName] = [
+    "ls",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "delete",
+    "glob",
+    "grep",
+]
 
 DENIED_PATHS = [
     "/.env", "/**/.env", "/.env.*", "/**/.env.*",
@@ -161,6 +176,21 @@ def load_feature_map(repo_root: Path, max_chars: int = 40_000) -> str:
     return content
 
 
+def _anthropic_prompt_caching_middleware(llm: Any) -> AgentMiddleware[Any, Any, Any] | None:
+    """Attach Anthropic prompt caching only when llm is an Anthropic chat model."""
+    if isinstance(llm, str):
+        if not llm.startswith("anthropic:"):
+            return None
+    else:
+        mod = sys.modules.get("langchain_anthropic")
+        chat_cls = getattr(mod, "ChatAnthropic", None) if mod is not None else None
+        if chat_cls is None or not isinstance(llm, chat_cls):
+            return None
+    from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+
+    return AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore")
+
+
 def create_repo_agent(
     repo_root: Path,
     llm: Any,
@@ -170,14 +200,16 @@ def create_repo_agent(
     tool_token_limit_before_evict: int = 4000,
     summary_trigger_tokens: int = 40_000,
     summary_keep_messages: int = 6,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
 ) -> Any:
-    """Create a Deep Agent scoped to repo_root with virtual_mode, permissions, and compaction."""
+    """Create a single-agent repo inspector with virtual_mode, permissions, compaction, and no subagents."""
     backend = FilesystemBackend(root_dir=repo_root.resolve(), virtual_mode=True)
     perms = build_repo_permissions(read_only=read_only)
     fs_middleware = FilesystemMiddleware(
         backend=backend,
         permissions=perms,
         tool_token_limit_before_evict=tool_token_limit_before_evict,
+        tools=list(_REPO_FS_TOOLS),
     )
     summary_middleware = SummarizationMiddleware(
         model=llm,
@@ -185,11 +217,18 @@ def create_repo_agent(
         trigger=("tokens", summary_trigger_tokens),
         keep=("messages", summary_keep_messages),
     )
-    middleware: list[AgentMiddleware[Any, Any, Any]] = [fs_middleware, summary_middleware]
-    return create_deep_agent(
-        model=llm,
-        backend=backend,
-        permissions=perms,
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [
+        fs_middleware,
+        summary_middleware,
+        PatchToolCallsMiddleware(),
+    ]
+    caching_middleware = _anthropic_prompt_caching_middleware(llm)
+    if caching_middleware is not None:
+        middleware.append(caching_middleware)
+    middleware.extend([UnsupportedContentMiddleware(), ModelRefusalMiddleware()])
+    return create_agent(
+        llm,
         system_prompt=system_prompt,
         middleware=middleware,
-    )
+        state_schema=DeepAgentState,
+    ).with_config({"recursion_limit": recursion_limit})

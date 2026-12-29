@@ -12,6 +12,7 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.errors import GraphRecursionError
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
@@ -423,6 +424,133 @@ def test_deepagents_permissions_block_secrets_writes_and_traversal(tmp_path: Pat
     assert "/src/app.js" in by_id["7"]
     assert ".env" not in by_id["7"]
     assert "node_modules" not in by_id["7"]
+
+
+def test_code_search_cannot_exceed_limit_by_delegating(repo: Path) -> None:
+    """Trying to call `task` cannot spawn a subagent or bypass the search step limit."""
+
+    class _DelegatingModel(BaseChatModel):
+        cap: int = 100
+        calls: int = 0
+        delegated: bool = False
+        bound_tools: list[str] = []
+        tool_errors: list[str] = []
+
+        def _generate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> ChatResult:
+            self.calls += 1
+            for message in messages:
+                if message.type == "tool":
+                    text = str(message.content)
+                    if text not in self.tool_errors:
+                        self.tool_errors.append(text)
+            if self.calls >= self.cap:
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Hit test cap."))])
+            if not self.delegated:
+                self.delegated = True
+                call = {
+                    "id": "call-task-1",
+                    "name": "task",
+                    "args": {"description": "Search the whole repository", "subagent_type": "general-purpose"},
+                }
+            else:
+                call = {"id": f"call-ls-{self.calls}", "name": "ls", "args": {"path": "/"}}
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="", tool_calls=[call]))])
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> _DelegatingModel:
+            self.bound_tools = [getattr(t, "name", str(t)) for t in tools]
+            return self
+
+        def with_structured_output(self, schema: type[Any], **kwargs: Any) -> Any:
+            outputs = {PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]}
+
+            class _Structured:
+                def invoke(self, messages: list[Any]) -> Any:
+                    return outputs[schema].pop(0)
+
+            return _Structured()
+
+        @property
+        def _llm_type(self) -> str:
+            return "fake-delegating"
+
+    run = _Run(repo, ["'join-dialog'"])
+    model = _DelegatingModel()
+    run.model = model  # type: ignore[assignment]
+    result = run.go()
+
+    assert "task" not in model.bound_tools
+    assert model.calls <= 11, f"expected search to stop within recursion_limit=22 (<=11 calls), got {model.calls}"
+    assert any("not a valid tool" in err for err in model.tool_errors)
+    assert result.guilty_files == ["src/App.js"]
+
+
+def test_code_search_finds_cause_with_normal_filesystem_tools(repo: Path) -> None:
+    """Normal read-only codebase inspection (ls, grep, read_file) still works without delegation."""
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run.model.tool_replies = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"id": "t1", "name": "ls", "args": {"path": "/src"}},
+                {"id": "t2", "name": "grep", "args": {"pattern": "onClick"}},
+            ],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"id": "t3", "name": "read_file", "args": {"file_path": "/src/App.js"}}],
+        ),
+        AIMessage(content="Found the empty onClick handler in /src/App.js."),
+    ]
+    result = run.go()
+
+    assert (result.bug_proven, result.stop_reason, result.guilty_files) == (True, None, ["src/App.js"])
+    assert "task" not in run.model.capture["bound_tools"]
+    assert "execute" not in run.model.capture["bound_tools"]
+    sent_to_summary = run.model.capture["structured_calls"][-1][1]
+    tool_outputs = {m.tool_call_id: str(m.content) for m in sent_to_summary if m.type == "tool"}
+    assert "App.js" in tool_outputs["t1"]
+    assert "/src/App.js" in tool_outputs["t2"]
+    assert QUOTE in tool_outputs["t3"]
+
+
+def test_create_repo_agent_bounds_recursion_limit_by_default(tmp_path: Path) -> None:
+    """Direct invocation without an explicit config still has a tight step limit instead of 9,999."""
+
+    class _CappedLoopModel(BaseChatModel):
+        cap: int = 50
+        calls: int = 0
+
+        def _generate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> ChatResult:
+            self.calls += 1
+            if self.calls >= self.cap:
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Hit cap."))])
+            msg = AIMessage(content="", tool_calls=[{"id": f"ls-{self.calls}", "name": "ls", "args": {"path": "/"}}])
+            return ChatResult(generations=[ChatGeneration(message=msg)])
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> _CappedLoopModel:
+            return self
+
+        @property
+        def _llm_type(self) -> str:
+            return "fake-capped-loop"
+
+    model = _CappedLoopModel()
+    agent = create_repo_agent(tmp_path, model, system_prompt="Inspect.", read_only=True)
+    with pytest.raises(GraphRecursionError):
+        agent.invoke({"messages": [{"role": "user", "content": "Inspect the repo"}]})
+    assert model.calls <= 11
 
 
 def test_format_page_evidence_filters_hidden_controls_from_flagged_and_count() -> None:
