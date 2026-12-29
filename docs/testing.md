@@ -2,19 +2,34 @@
 
 The bug finder has three kinds of test.
 
-| Kind | What it tests | When to run it | AI model | Cost | On GitHub |
+| Kind | What it tests | Result | When to run it | Cost | On GitHub |
 |---|---|---|---|---|---|
-| [Tests](#tests) | The code and the safety limits | After every code change | Fake | Free | Yes |
-| [Prompt checks](#prompt-checks) | One prompt at a time | After you change a prompt or a model | Real | **Paid** | No |
-| [Stress test](#stress-test) | The whole app in a real browser | When you want a new score | Real | **Paid** | No |
+| [Tests](#tests) | The code and the safety limits | Deterministic | After every code change | Free | Yes |
+| [Prompt checks](#prompt-checks) | One prompt at a time | Non-deterministic | After you change a prompt or a model | **Paid** | No |
+| [Stress test](#stress-test) | The whole app in a real browser | Non-deterministic | When you want a new score | **Paid** | No |
 
 [Verification skills](#verification-skills) check single parts of the project, such as the documentation.
+
+## Deterministic and non-deterministic
+
+- **Deterministic** means that the same input gives the same result every time. Our code is deterministic.
+- **Non-deterministic** means that the same input can give a different result. The answers of a real AI model are non-deterministic.
+
+The bug finder has both, so it needs two ways of testing:
+
+| | Deterministic | Non-deterministic |
+|---|---|---|
+| Parts of the app | Checking the plan, doing the steps in the browser, sorting setup problems, checking quoted lines, and deciding whether the run continues | Reading the report, planning the steps, judging a failed step, and finding the code |
+| How we test them | [Tests](#tests) | [Prompt checks](#prompt-checks) and the [stress test](#stress-test) |
+| What one pass means | The code does what the test checks | The AI was right this time |
+| What one failure means | Something is broken. Find the cause before you merge | It may be chance. Run the case again and count how often it fails |
+| What to compare | Pass or fail | How many answers are right, over several runs |
 
 ## Tests
 
 **Why they exist.** A code change can break a step of a run or remove a safety limit, and nobody may notice. The tests help you find the problem before the change reaches `main`.
 
-**What they test.** They test our code, not the AI. Where the code would ask an AI model, the test gives it a fixed answer. The test then checks what our code does with that answer. For example, one test gives the answer "this is a setup problem" and checks that the app does not report a bug. The [prompt checks](#prompt-checks) test whether a real model gives the right answer.
+**What they test.** They test our deterministic code, not the AI. Where the code would ask an AI model, the test gives it a fixed answer. The fixed answer keeps the test deterministic. The test then checks what our code does with that answer. For example, one test gives the answer "this is a setup problem" and checks that the app does not report a bug. The [prompt checks](#prompt-checks) test whether a real model gives the right answer.
 
 This command runs all the tests in about one minute:
 
@@ -74,7 +89,7 @@ If one of these tests fails, a change may have weakened a limit. Do not edit the
 
 ### Browser and Docker tests
 
-These tests find problems that a fake browser or a fake Docker cannot show.
+These tests find problems that a fake browser or a fake Docker cannot show. They do the same steps every time, but they depend on real programs. A slow computer can make one fail, so run it again before you look for a bug.
 
 | File in `tests/` | What it checks |
 |---|---|
@@ -99,6 +114,8 @@ These tests find problems that a fake browser or a fake Docker cannot show.
 
 **What they test.** They are AI evaluations, often called evals. Each one tests one prompt with a real model, without a browser and without the rest of the app. A prompt check sends a saved case to the model. Code then compares the answer with the expected answer.
 
+**What is deterministic.** The model's answer is non-deterministic. The marking is deterministic, because code does it and not another AI. A score can therefore change between two runs of the same prompt. Compare several runs before you say that a prompt got better or worse.
+
 | Prompt | Cases | Why it is checked | A right answer |
 |---|---|---|---|
 | `extract_bug_intent` | 13 | A misread report sends the whole run after the wrong problem | Tells a bug report from another kind of message |
@@ -114,11 +131,17 @@ The wiki has the [commands and the costs of the prompt checks](https://github.co
 
 **Why it exists.** Each part can work alone while the whole app still gives a wrong answer. The stress test measures how often the final answer is right. It counts false bugs separately, because a false bug sends a developer after a problem that does not exist.
 
-**What it tests.** It is an end-to-end evaluation. It sends bug reports through the whole app, with real models and a real browser, and compares each result with a known answer. Its code is not in this repository yet. The wiki has the [cases, the score, and the commands of the stress test](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation).
+**What it tests.** It is an end-to-end evaluation. It sends bug reports through the whole app, with real models and a real browser, and compares each result with a known answer.
+
+**What is deterministic.** The websites, the reports, and the marking stay the same. The AI answers are non-deterministic, so one run of a case proves little.
+
+The code of the stress test is not in this repository yet. The wiki has the [cases, the score, and the commands of the stress test](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Evaluation).
 
 ## Verification skills
 
 **Why they exist.** Some problems are outside the tests, such as a broken link in the documentation or a retired model name. Each skill gives an AI coding agent the steps to check for one of these problems.
+
+The commands in these skills are deterministic, except in `container-prompt-eval`, which calls a real model. In `pr-human-review`, the scan is deterministic, but the AI agent writes the explanation of each change.
 
 | Skill | Why it exists | When to use it | Cost |
 |---|---|---|---|
@@ -126,11 +149,11 @@ The wiki has the [commands and the costs of the prompt checks](https://github.co
 | [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) | A run fails if its model name is wrong or retired | After you change a model name | Free |
 | [`verify-mypy-ci`](../.agents/skills/verify-mypy-ci/SKILL.md) | A type check with wrong settings can pass and check nothing | After you change the type check | Free |
 | [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) | The browser may not start if the sandbox image and `uv.lock` have different Playwright versions | After you change the Playwright version or the sandbox image | Free |
-| [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) | AI answers vary, so one run of the prompt checks proves little | When you want to run the prompt checks many times | **Paid** |
+| [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) | AI answers are non-deterministic, so one run of the prompt checks proves little | When you want to run the prompt checks many times | **Paid** |
 | [`pr-human-review`](../.claude/skills/pr-human-review/SKILL.md) | A person must see each sensitive change before the merge | Before you open a pull request | Free |
 
 ## What is not tested
 
-- GitHub does not check real AI answers. A worse prompt can pass every check there.
+- GitHub runs only deterministic checks. It does not check real AI answers, so a worse prompt can pass every check there.
 - No automatic test runs the whole app.
 - The checks cover two websites, the landing page and the demo shop.

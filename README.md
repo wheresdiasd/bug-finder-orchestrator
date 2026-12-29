@@ -6,7 +6,7 @@ It does not fix the bug yet. The website container is also built for one website
 
 ![Five steps in a row: read the report, plan steps, try them in a browser, judge a failed step, and find the code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png)
 
-The AI plans steps and judges results, but it never clicks anything. Plain code does the steps and decides whether a run continues.
+The AI plans steps and judges results, but it never clicks anything. Plain code does the steps and decides whether a run continues. The code is deterministic, but the AI is not, so the same report can get a different answer in another run.
 
 ## Quick start
 
