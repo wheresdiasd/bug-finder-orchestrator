@@ -25,7 +25,6 @@ from typing import Any
 from langchain.chat_models import init_chat_model
 
 from src.orchestrator.schemas import StageName
-from src.orchestrator.tracing import ensure_tracing_client
 
 # ── Active Tier Models (comment/uncomment a block below to swap) ────────────
 # OpenAI (default; requires OPENAI_API_KEY)
@@ -181,7 +180,6 @@ def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) ->
 
 def structured_output(llm: Any, schema: type[Any]) -> Any:
     """Wrap llm with schema-constrained output, using native json_schema on Anthropic."""
-    ensure_tracing_client()
     # TODO: Remove once langchain-anthropic defaults with_structured_output() to
     # method="json_schema" (or adds claude-sonnet-5-6+ to _supports_forced_tool_choice
     # without unforced tool-call fallback). Tested against langchain-anthropic==1.9.1 / 1.9.2.

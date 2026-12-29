@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from langsmith import traceable
+
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage1Result
 from src.orchestrator.inputs import build_stage1_messages
@@ -11,12 +13,11 @@ from src.orchestrator.schemas import (
     BugIntent, EventType, RunStatus, StageName,
 )
 from src.orchestrator.state import SharedState
-from src.orchestrator.tracing import traced
 
 PROMPT_ID = "extract_bug_intent"
 
 
-@traced(name="stage1_extract_intent", run_type="chain")
+@traceable(name="stage1_extract_intent", run_type="chain")
 def run_stage1(
     state: SharedState,
     model: Any = None,

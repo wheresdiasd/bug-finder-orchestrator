@@ -2,28 +2,37 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import os
+import socket
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import langsmith
 import pytest
 import requests
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
+from langchain_core.tracers.context import tracing_v2_enabled
 from langsmith import run_trees as rt
 from langsmith import tracing_context
 from langsmith import utils as ls_utils
 
+from prompt_checks.checks import check_case, make_langsmith_checkers
+from prompt_checks.datasets import CheckCase, sync_langsmith_dataset
 from prompt_checks.run_checks import main as checks_main
 from src.orchestrator.cli import _run_pipeline
+from src.orchestrator.models import get_model, get_model_by_spec, structured_output
+from src.orchestrator.repo_agent import create_repo_agent
 from src.orchestrator.schemas import BugIntent, BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
@@ -46,8 +55,35 @@ from src.sandbox.script_validator import ValidatedScript
 
 FAKE_GH_TOKEN = "ghp_" + "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"
 FAKE_OPENAI_KEY = "sk-" + "ZyXw9876VuTs5432RqPo1098NmLk7654"
+FAKE_AKIA_KEY = "AKIA" + "A1B2C3D4E5F6G7H8"
 FAKE_OWN_SECRET = "made-up-runtime-secret-value-98765"
 FAKE_LS_KEY = "lsv2_pt_" + "a1b2c3d4" * 4 + "_fake"
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+@pytest.fixture(autouse=True)
+def _block_outside_network_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail immediately if any test attempts an outbound network socket connection."""
+    orig_connect = socket.socket.connect
+    orig_connect_ex = socket.socket.connect_ex
+
+    def _check_addr(sock: socket.socket, address: Any) -> None:
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple) and address:
+            host = str(address[0])
+            if host not in _LOOPBACK_HOSTS:
+                raise AssertionError(f"Blocked outside network connection to {address!r}")
+
+    def _guarded_connect(self: socket.socket, address: Any) -> Any:
+        _check_addr(self, address)
+        return orig_connect(self, address)
+
+    def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
+        _check_addr(self, address)
+        return orig_connect_ex(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
 
 
 @dataclass
@@ -56,6 +92,8 @@ class FakeLangSmithTransport:
 
     use_multipart: bool = False
     requests: list[tuple[str, str, bytes]] = field(default_factory=list)
+    datasets_response: list[dict[str, Any]] = field(default_factory=list)
+    examples_response: list[dict[str, Any]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def send(self, session: requests.Session, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
@@ -81,7 +119,7 @@ class FakeLangSmithTransport:
         if url.endswith("/info"):
             resp._content = json.dumps(
                 {
-                    "version": "0.1.0",
+                    "version": "0.10.0",
                     "batch_ingest_config": {
                         "use_multipart_endpoint": self.use_multipart,
                         "size_limit": 100,
@@ -89,7 +127,56 @@ class FakeLangSmithTransport:
                         "scale_up_qsize_trigger": 1000,
                         "scale_down_nempty_trigger": 4,
                     },
-                    "instance_flags": {"zstd_compression_enabled": False},
+                    "instance_flags": {
+                        "zstd_compression_enabled": False,
+                        "dataset_examples_multipart_enabled": False,
+                    },
+                }
+            ).encode("utf-8")
+        elif method == "GET" and "/datasets" in url and "/examples" not in url:
+            resp._content = json.dumps(self.datasets_response).encode("utf-8")
+        elif method == "POST" and url.rstrip("/").endswith("/datasets"):
+            ds_id = str(uuid4())
+            payload = json.loads(body_bytes.decode("utf-8"))
+            ds = {
+                "id": ds_id,
+                "name": payload["name"],
+                "data_type": "kv",
+                "tenant_id": str(uuid4()),
+                "created_at": "2026-12-29T12:00:00Z",
+                "modified_at": "2026-12-29T12:00:00Z",
+            }
+            self.datasets_response = [ds]
+            resp._content = json.dumps(ds).encode("utf-8")
+        elif method == "GET" and "/examples/" in url:
+            resp._content = json.dumps(self.examples_response[0]).encode("utf-8")
+        elif method == "GET" and "/examples" in url:
+            resp._content = json.dumps(self.examples_response).encode("utf-8")
+        elif method == "POST" and url.rstrip("/").endswith("/examples"):
+            payload = json.loads(body_bytes.decode("utf-8"))
+            ex = {
+                "id": payload.get("id") or str(uuid4()),
+                "dataset_id": payload["dataset_id"],
+                "inputs": payload["inputs"],
+                "outputs": payload.get("outputs") or payload.get("reference_outputs"),
+                "metadata": payload.get("metadata") or {},
+                "created_at": "2026-12-29T12:00:00Z",
+                "modified_at": "2026-12-29T12:00:00Z",
+            }
+            self.examples_response.append(ex)
+            resp._content = json.dumps(ex).encode("utf-8")
+        elif method == "PATCH" and "/examples/" in url:
+            resp._content = json.dumps({"message": "updated"}).encode("utf-8")
+        elif method in ("POST", "PATCH") and "/sessions" in url:
+            payload = json.loads(body_bytes.decode("utf-8"))
+            resp._content = json.dumps(
+                {
+                    "id": payload.get("id") or str(uuid4()),
+                    "name": payload.get("name") or "exp",
+                    "tenant_id": str(uuid4()),
+                    "start_time": "2026-12-29T12:00:00Z",
+                    "reference_dataset_id": payload.get("reference_dataset_id"),
+                    "extra": payload.get("extra"),
                 }
             ).encode("utf-8")
         else:
@@ -511,6 +598,352 @@ def test_redact_trace_strips_all_inline_image_block_shapes(monkeypatch: pytest.M
     assert cleaned["gemini"]["inline_data"]["data"] == IMAGE_HIDDEN
     assert cleaned["embedded"] == f"html <img src='{IMAGE_HIDDEN}'> and [hidden]"
     assert cleaned["plain"] == {"text": "normal text", "count": 3}
+
+
+def test_eval_mode_redacts_dataset_examples_project_metadata_and_feedback_bytes(
+    langsmith_wire: FakeLangSmithTransport,
+) -> None:
+    """Dataset example create/update, project metadata, and feedback comments redact secrets on the wire."""
+    client = langsmith.Client(auto_batch_tracing=False)
+    case1 = CheckCase(
+        id="case_secret_1",
+        inputs={"text": f"Checkout fails with {FAKE_GH_TOKEN} and tag_{FAKE_AKIA_KEY}"},
+        expected={"is_bug_report": True, "expected_status": "complete", "note": f"env {FAKE_OWN_SECRET}"},
+        tags=[f"tag_{FAKE_OPENAI_KEY}"],
+    )
+    ds_name = sync_langsmith_dataset("extract_bug_intent", [case1], client)
+
+    # Update the example with another secret.
+    case1_updated = CheckCase(
+        id="case_secret_1",
+        inputs={"text": f"Updated failure with {FAKE_OPENAI_KEY} and {FAKE_OWN_SECRET}"},
+        expected={"is_bug_report": True, "expected_status": "complete"},
+        tags=["smoke"],
+    )
+    sync_langsmith_dataset("extract_bug_intent", [case1_updated], client)
+
+    # Project metadata upload (create_project + update_project).
+    project = client.create_project(
+        f"exp-{ds_name}",
+        metadata={"prompt_ref": f"v1-{FAKE_GH_TOKEN}", "env_secret": FAKE_OWN_SECRET},
+    )
+    client.update_project(project.id, metadata={"updated": f"tag_{FAKE_AKIA_KEY}"})
+
+    # Feedback comment carrying raw run error & stack trace from make_langsmith_checkers.
+    checker = make_langsmith_checkers("extract_bug_intent")[0]
+    raw_trace = f'Traceback:\n  RuntimeError: failed with {FAKE_GH_TOKEN} and {FAKE_OWN_SECRET}'
+    eval_res = checker(SimpleNamespace(error=raw_trace, outputs=None), SimpleNamespace(outputs={}))
+    comment = eval_res["results"][0]["comment"]
+    client.create_feedback(run_id=uuid4(), session_id=project.id, key="pass", score=0.0, comment=comment)
+
+    # Also test multipart/batched feedback path (trace_id set + use_multipart=True).
+    langsmith_wire.use_multipart = True
+    mp_client = langsmith.Client()
+    try:
+        mp_client.create_feedback(
+            run_id=uuid4(), trace_id=uuid4(), session_id=project.id, key="pass", score=0.0, comment=comment
+        )
+        mp_client.flush(timeout=5)
+    finally:
+        mp_client.cleanup(timeout=5)
+
+    all_sent = b"\n".join(body for method, _, body in langsmith_wire.requests if method in ("POST", "PATCH"))
+    sent_text = all_sent.decode("utf-8", errors="replace")
+    assert all_sent, "Expected dataset/project/feedback HTTP writes"
+    for secret in (FAKE_GH_TOKEN, FAKE_OPENAI_KEY, FAKE_AKIA_KEY, FAKE_OWN_SECRET):
+        assert secret not in sent_text
+    assert "[hidden]" in sent_text
+
+    # Uploaded examples must remain valid, usable eval cases.
+    create_posts = [
+        json.loads(body.decode("utf-8"))
+        for method, url, body in langsmith_wire.requests
+        if method == "POST" and url.rstrip("/").endswith("/examples")
+    ]
+    assert len(create_posts) == 1
+    uploaded_inputs = create_posts[0]["inputs"]
+    uploaded_outputs = create_posts[0]["outputs"]
+    assert "text" in uploaded_inputs and "[hidden]" in uploaded_inputs["text"]
+    assert uploaded_outputs["is_bug_report"] is True
+    assert uploaded_outputs["expected_status"] == "complete"
+    checked = check_case(
+        "extract_bug_intent",
+        {"status": "complete", "intent": {"is_bug_report": True}},
+        uploaded_outputs,
+    )
+    assert checked.passed is True
+
+
+def test_order_independent_models_and_repo_agent_sync_async_stream_redact_secrets(
+    langsmith_wire: FakeLangSmithTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """get_model, get_model_by_spec, and create_repo_agent redact secrets before any @traceable runs (sync/async/stream)."""
+    monkeypatch.setattr("src.orchestrator.models.init_chat_model", lambda *_a, **_kw: _TracingFakeChatModel(
+        reply_text=f"reply {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}",
+    ))
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
+
+    m1 = get_model("extract_intent")
+    m1.invoke([HumanMessage(content=f"sync invoke {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}")])
+
+    m2 = get_model_by_spec("openai:fake")
+    asyncio.run(m2.ainvoke([HumanMessage(content=f"async invoke {FAKE_GH_TOKEN} {FAKE_OPENAI_KEY}")]))
+    list(m2.stream([HumanMessage(content=f"stream invoke {FAKE_OWN_SECRET} tag_{FAKE_AKIA_KEY}")]))
+
+    (tmp_path / "secret.py").write_text(f'TOKEN = "{FAKE_GH_TOKEN}"\n', encoding="utf-8")
+    agent_model = _TracingFakeChatModel(
+        reply_text=f"agent done {FAKE_OWN_SECRET}",
+        tool_calls_once=[{"name": "read_file", "args": {"file_path": "/secret.py"}, "id": "call_s1", "type": "tool_call"}],
+    )
+    agent = create_repo_agent(tmp_path, agent_model, system_prompt=f"System hint {FAKE_OWN_SECRET}")
+    agent.invoke({"messages": [("user", f"check {FAKE_GH_TOKEN}")]})
+
+    agent_model2 = _TracingFakeChatModel(reply_text=f"async agent {FAKE_GH_TOKEN}")
+    agent2 = create_repo_agent(tmp_path, agent_model2, system_prompt="System")
+    asyncio.run(agent2.ainvoke({"messages": [("user", f"async check {FAKE_OWN_SECRET}")]}))
+    list(agent2.stream({"messages": [("user", f"stream check {FAKE_OPENAI_KEY}")]}))
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text, "Expected traces on the wire"
+    for secret in (FAKE_GH_TOKEN, FAKE_OPENAI_KEY, FAKE_AKIA_KEY, FAKE_OWN_SECRET):
+        assert secret not in wire_text
+    assert "[hidden]" in wire_text
+
+
+def test_tracing_v2_enabled_without_env_vars_redacts_secrets_and_screenshots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LangChain tracing_v2_enabled() with no tracing env vars still redacts secrets and screenshots."""
+    if rt._CLIENT is not None:
+        rt._CLIENT.cleanup(timeout=5)
+    langsmith.configure(client=None)
+
+    transport = FakeLangSmithTransport()
+    monkeypatch.setattr(
+        requests.Session,
+        "send",
+        lambda session, request, **kwargs: transport.send(session, request, **kwargs),
+    )
+    for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_HANDLER"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LANGSMITH_API_KEY", FAKE_LS_KEY)
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://langsmith.invalid")
+    monkeypatch.setenv("TEST_V2_SECRET", FAKE_OWN_SECRET)
+    ls_utils.get_env_var.cache_clear()
+
+    image_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"V2_SECRET_PIXELS" * 8).decode("ascii")
+    model = _TracingFakeChatModel(reply_text=f"saw {FAKE_GH_TOKEN}")
+    msg = HumanMessage(
+        content=[
+            {"type": "text", "text": f"v2 report {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+        ]
+    )
+    try:
+        with tracing_v2_enabled(project_name="v2-no-env"):
+            model.invoke([msg])
+        wire_text = transport.all_trace_text()
+        assert wire_text, "Expected tracing_v2_enabled() to emit trace bytes"
+        assert FAKE_GH_TOKEN not in wire_text
+        assert FAKE_OWN_SECRET not in wire_text
+        assert image_b64 not in wire_text
+        assert "[hidden]" in wire_text
+        assert IMAGE_HIDDEN in wire_text
+        # Model still received the original unredacted message.
+        assert image_b64 in str(model.seen_messages[0][0].content)
+    finally:
+        if rt._CLIENT is not None:
+            rt._CLIENT.cleanup(timeout=5)
+        langsmith.configure(client=None)
+        monkeypatch.undo()
+        ls_utils.get_env_var.cache_clear()
+
+
+def test_bytes_and_path_values_including_in_events_are_redacted_before_serialization(
+    langsmith_wire: FakeLangSmithTransport,
+) -> None:
+    """bytes, bytearray, raw image bytes, and Path values in inputs/outputs/events never leak secrets or base64 secrets."""
+    client = langsmith.Client(auto_batch_tracing=False)
+    secret_bytes = f"header {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}".encode("utf-8")
+    secret_bytes_b64 = base64.b64encode(secret_bytes).decode("ascii")
+    token_b64 = base64.b64encode(FAKE_GH_TOKEN.encode("utf-8")).decode("ascii")
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"RAW_EVENT_PNG_BYTES" * 4
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    secret_path = Path(f"/tmp/{FAKE_OWN_SECRET}/tag_{FAKE_AKIA_KEY}.txt")
+
+    run_id = uuid4()
+    client.create_run(
+        id=run_id,
+        name="bytes_and_path_run",
+        run_type="chain",
+        inputs={"raw": secret_bytes, "buf": bytearray(secret_bytes), "file": secret_path, "img": png_bytes},
+        events=[
+            {
+                "name": "debug",
+                "time": "2026-12-29T12:00:00Z",
+                "kwargs": {"payload": secret_bytes, "path": secret_path, "png": png_bytes},
+            }
+        ],
+    )
+    client.update_run(run_id, outputs={"out_bytes": secret_bytes, "out_path": secret_path})
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    for forbidden in (FAKE_GH_TOKEN, FAKE_OWN_SECRET, FAKE_AKIA_KEY, secret_bytes_b64, token_b64, png_b64):
+        assert forbidden not in wire_text
+    assert "[hidden]" in wire_text
+    assert IMAGE_HIDDEN in wire_text
+
+
+def test_media_blocks_line_wrapped_data_uris_and_typeless_image_sources_are_stripped(
+    langsmith_wire: FakeLangSmithTransport,
+) -> None:
+    """media blocks, line-wrapped base64 data URIs, and image sources without type never leak image bytes."""
+    chunk1 = "QUFBQUFBQUFBQUFBQUFB"
+    chunk2 = "QkJCQkJCQkJCQkJCQkJC"
+    chunk3 = "Q0NDQ0NDQ0NDQ0NDQ0ND"
+    wrapped_uri = f"data:image/png;base64,{chunk1}\n{chunk2}\r\n{chunk3}=="
+    model = _TracingFakeChatModel(reply_text="done")
+    msg = HumanMessage(
+        content=[
+            {"type": "media", "data": chunk1 + chunk2, "mime_type": "image/png"},
+            {"type": "text", "text": f"Inline html <img src='{wrapped_uri}'> end"},
+            {"type": "image_url", "image_url": {"url": wrapped_uri}},
+            {"type": "image", "source": {"media_type": "image/png", "data": chunk2 + chunk3}},
+            {"source": {"media_type": "image/jpeg", "data": chunk3 + chunk1}},
+        ]
+    )
+    model.invoke([msg])
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    for chunk in (chunk1, chunk2, chunk3):
+        assert chunk not in wire_text
+    assert IMAGE_HIDDEN in wire_text
+
+
+def test_prompt_checks_local_works_and_sends_nothing_when_only_langchain_tracing_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`prompt_checks --local` passes and uploads zero bytes when only LANGCHAIN_TRACING=true is set."""
+    if rt._CLIENT is not None:
+        rt._CLIENT.cleanup(timeout=5)
+    langsmith.configure(client=None)
+
+    transport = FakeLangSmithTransport()
+    monkeypatch.setattr(
+        requests.Session,
+        "send",
+        lambda session, request, **kwargs: transport.send(session, request, **kwargs),
+    )
+    for var in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_HANDLER"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LANGCHAIN_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", FAKE_LS_KEY)
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://langsmith.invalid")
+    ls_utils.get_env_var.cache_clear()
+
+    model = _TracingFakeChatModel(
+        reply_text="ok",
+        structured_handler=lambda schema, _msgs: schema(
+            is_bug_report=True,
+            page="/checkout",
+            expected_behavior="Discount applies",
+            actual_behavior="Total stays $100",
+            possible_failure="Promo bug",
+        ),
+    )
+    monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda _spec: model)
+    out_file = tmp_path / "local.json"
+
+    try:
+        rc = checks_main(
+            [
+                "--prompt", "extract_bug_intent",
+                "--local",
+                "--limit", "1",
+                "--model", "openai:fake",
+                "--output", str(out_file),
+            ]
+        )
+        assert rc == 0
+        summary = json.loads(out_file.read_text(encoding="utf-8"))
+        assert summary["pass_rate"] == 1.0
+        assert len(summary["cases"]) == 1 and summary["cases"][0]["passed"] is True
+        assert summary["cases"][0]["error"] is None
+        assert transport.requests == []
+        assert os.environ.get("LANGCHAIN_TRACING") == "true"
+    finally:
+        if rt._CLIENT is not None:
+            rt._CLIENT.cleanup(timeout=5)
+        langsmith.configure(client=None)
+        monkeypatch.undo()
+        ls_utils.get_env_var.cache_clear()
+
+
+def test_preexisting_unredacted_client_and_direct_structured_output_still_redact(
+    langsmith_wire: FakeLangSmithTransport,
+) -> None:
+    """Even a pre-existing bare Client() or direct structured_output() call redacts secrets on the wire."""
+    langsmith.configure(client=langsmith.Client(auto_batch_tracing=False))
+    plain_model = _TracingFakeChatModel(reply_text=f"preexisting {FAKE_OPENAI_KEY}")
+    plain_model.invoke([HumanMessage(content=f"Preexisting client {FAKE_GH_TOKEN}")])
+
+    model = _TracingFakeChatModel(
+        reply_text=f"direct {FAKE_GH_TOKEN}",
+        structured_handler=lambda schema, _msgs: schema(
+            is_bug_report=True,
+            page="/",
+            expected_behavior="Works",
+            actual_behavior=f"Broken {FAKE_OWN_SECRET}",
+            possible_failure="Bug",
+        ),
+    )
+    structured_output(model, BugIntent).invoke([HumanMessage(content=f"Direct {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}")])
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    assert FAKE_GH_TOKEN not in wire_text
+    assert FAKE_OPENAI_KEY not in wire_text
+    assert FAKE_OWN_SECRET not in wire_text
+    assert "[hidden]" in wire_text
+
+
+def test_redaction_failure_is_fail_closed_and_sends_no_raw_bytes(
+    langsmith_wire: FakeLangSmithTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If redaction raises an error, raw data is never serialized or transmitted to LangSmith."""
+    import src.orchestrator.tracing as tracing_mod
+
+    monkeypatch.setattr(tracing_mod, "redact_trace", lambda _v: (_ for _ in ()).throw(RuntimeError("redactor boom")))
+    client = langsmith.Client(auto_batch_tracing=False)
+    with pytest.raises(RuntimeError, match="redactor boom"):
+        client.create_run(
+            id=uuid4(),
+            name="fail_closed_run",
+            run_type="chain",
+            inputs={"secret": FAKE_GH_TOKEN},
+        )
+    all_sent = b"\n".join(body for _, _, body in langsmith_wire.requests)
+    assert FAKE_GH_TOKEN.encode("utf-8") not in all_sent
+    assert not any(method == "POST" for method, _, _ in langsmith_wire.requests)
+
+
+def test_secret_set_in_env_after_import_is_still_redacted(
+    langsmith_wire: FakeLangSmithTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adding a new secret env var after module import is immediately redacted on the wire."""
+    late_secret = "late-dynamic-secret-after-import-4242"
+    monkeypatch.setenv("LATE_DYNAMIC_SECRET", late_secret)
+    model = _TracingFakeChatModel(reply_text=f"late {late_secret}")
+    model.invoke([HumanMessage(content=f"input {late_secret}")])
+
+    wire_text = langsmith_wire.all_trace_text()
+    assert wire_text
+    assert late_secret not in wire_text
+    assert "[hidden]" in wire_text
 
 
 def test_standalone_run_in_docker_emits_no_langsmith_traces(

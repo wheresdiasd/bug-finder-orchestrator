@@ -9,32 +9,49 @@ from typing import Any
 HIDDEN = "[hidden]"
 _SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
 _KEY_FORMATS = re.compile(
-    r"\b(?:sk-|lsv2_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b"
+    r"(?<![A-Za-z0-9])(?:(?:sk-|lsv2_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}"
+    r"|AIza[A-Za-z0-9_-]{30,}"
+    r"|AKIA[A-Z0-9]{16}(?![A-Za-z0-9]))"
 )
+KEY_FORMATS_BYTES = re.compile(_KEY_FORMATS.pattern.encode("ascii"))
 
 
-def _own_keys() -> list[str]:
+def own_secret_keys() -> tuple[str, ...]:
     """This process's own keys, longest first so a key inside another key is not left half shown."""
     keys = {value for name, value in os.environ.items() if len(value) >= 12 and _SECRET_NAME.search(name)}
-    return sorted(keys, key=len, reverse=True)
+    return tuple(sorted(keys, key=len, reverse=True))
+
+
+def hide_secrets_in_text_with_keys(text: str, keys: tuple[str, ...]) -> str:
+    """Replace the supplied keys and anything shaped like a common key in text."""
+    for key in keys:
+        if key in text:
+            text = text.replace(key, HIDDEN)
+    return _KEY_FORMATS.sub(HIDDEN, text)
 
 
 def hide_secrets_in_text(text: str) -> str:
     """Replace this process's own keys, and anything shaped like a common key."""
-    for key in _own_keys():
-        text = text.replace(key, HIDDEN)
-    return _KEY_FORMATS.sub(HIDDEN, text)
+    return hide_secrets_in_text_with_keys(text, own_secret_keys())
+
+
+def _hide_value(value: Any, keys: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        return hide_secrets_in_text_with_keys(value, keys)
+    if isinstance(value, dict):
+        return {_hide_value(name, keys): _hide_value(item, keys) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_hide_value(item, keys) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not keys:
+            return value
+        if isinstance(value, int) and -10**10 < value < 10**11:
+            return value
+        written = json.dumps(value)
+        return value if hide_secrets_in_text_with_keys(written, keys) == written else HIDDEN
+    return value
 
 
 def hide_secrets(value: Any) -> Any:
     """Return a copy of a JSON-ready value with keys hidden in every string, dict key and number."""
-    if isinstance(value, str):
-        return hide_secrets_in_text(value)
-    if isinstance(value, dict):
-        return {hide_secrets(name): hide_secrets(item) for name, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [hide_secrets(item) for item in value]
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        written = json.dumps(value)
-        return value if hide_secrets_in_text(written) == written else HIDDEN
-    return value
+    return _hide_value(value, own_secret_keys())

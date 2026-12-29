@@ -1,5 +1,6 @@
 """Bug Finder Orchestrator package."""
 
+from src.orchestrator.tracing import install_langsmith_redaction
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage1Result, Stage2Result
@@ -18,6 +19,8 @@ from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, PagePlan, TriageTag, WayResult
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.results import ReproOutcome, ReproProof
+
+install_langsmith_redaction()
 
 __all__ = [
     "BugIntent",

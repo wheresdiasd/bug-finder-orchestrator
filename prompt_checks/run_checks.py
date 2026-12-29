@@ -13,8 +13,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from langsmith import tracing_context
-
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import (
     DATASETS_DIR,
@@ -35,7 +33,7 @@ from src.orchestrator.keys import load_keys
 from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
-from src.orchestrator.tracing import create_tracing_client
+from src.orchestrator.tracing import disable_tracing
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,7 +95,7 @@ def run_local_checks(
 ) -> CheckSummary:
     """Execute deterministic contract checks locally without syncing or uploading to LangSmith."""
     outcomes: list[CaseOutcome] = []
-    with tracing_context(enabled=False, parent=False):
+    with disable_tracing():
         for case in cases:
             started = time.perf_counter()
             try:
@@ -196,9 +194,10 @@ def run_langsmith_checks(
             "Configure it in .env or pass --local to run without LangSmith."
         )
 
+    from langsmith import Client
     from langsmith.evaluation import evaluate
 
-    client = create_tracing_client()
+    client = Client()
     dataset_name = sync_langsmith_dataset(prompt_id, cases, client)
 
     def _target(inputs: dict[str, Any]) -> dict[str, Any]:

@@ -17,7 +17,6 @@ from prompt_checks.run_checks import main as checks_main
 from prompt_checks.targets import run_check_target
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.tracing import redact_trace
 from src.sandbox.results import ReproProof
 from src.sandbox.script_validator import ValidatedScript
 
@@ -343,14 +342,8 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
             ]
         )
 
-    client_kwargs: dict[str, Any] = {}
-
-    def _fake_client(**kwargs: Any) -> _FakeLSClient:
-        client_kwargs.update(kwargs)
-        return client
-
     monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_real_looking_test_key")
-    monkeypatch.setattr("langsmith.Client", _fake_client)
+    monkeypatch.setattr("langsmith.Client", lambda: client)
     monkeypatch.setattr("langsmith.evaluation.evaluate", _fake_evaluate)
     monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
 
@@ -362,7 +355,6 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
         ]
     )
     assert rc == 0
-    assert client_kwargs.get("anonymizer") is redact_trace
     stdout = capsys.readouterr().out
     assert "Mode:       langsmith" in stdout
     assert "extract_bug_intent-v1-exp" in stdout

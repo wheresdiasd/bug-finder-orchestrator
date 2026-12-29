@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from langsmith import traceable
 from langsmith.utils import ContextThreadPoolExecutor
 
 from src.orchestrator.event_logger import EventLogger
@@ -17,7 +18,6 @@ from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_page_plan_messages
 from src.orchestrator.stage2_schemas import PagePlan, WayIn, WayResult
 from src.orchestrator.state import SharedState
-from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import ReproOutcome, ReproProof
 from src.sandbox.runner_client import runner_socket
@@ -69,7 +69,7 @@ def _sort_result(proof: ReproProof, first_line: int, step_count: int, target_url
     return mark_setup_block(proof, target_url), index
 
 
-@traced(name="docker_playwright_sandbox", run_type="tool")
+@traceable(name="docker_playwright_sandbox", run_type="tool")
 def _run_sandbox(
     target_url: str,
     attempt_dir: Path,
@@ -109,7 +109,7 @@ def _try_all(
         return list(pool.map(_try, list(enumerate(plan.ways_in, first_attempt))))
 
 
-@traced(name="stage2_reproduce", run_type="chain")
+@traceable(name="stage2_reproduce", run_type="chain")
 def run_reproduce(
     state: SharedState,
     feature_map: str,

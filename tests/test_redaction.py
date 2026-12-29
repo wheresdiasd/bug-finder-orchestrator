@@ -104,3 +104,37 @@ def test_log_returns_the_record_it_was_given(tmp_path: Path, monkeypatch: pytest
     record = EventLogger(tmp_path / "events.jsonl").log("run", "stage", "event", payload)
     assert record["payload"] == payload
     assert payload == {"error": "used made-up-returned-key"}
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected"),
+    [
+        ("tag_AKIA" + "A1B2" * 4, "tag_[hidden]"),
+        ("tag_AKIA" + "A1B2" * 4 + "_suffix", "tag_[hidden]_suffix"),
+        ("prefix_sk-" + "a1b2" * 6, "prefix_[hidden]"),
+        ("my_ghp_" + "a1b2" * 6, "my_[hidden]"),
+        ("x_lsv2_" + "a1b2" * 6, "x_[hidden]"),
+        ("x_github_pat_" + "a1b2" * 6, "x_[hidden]"),
+        ("x_AIza" + "a1b2" * 8, "x_[hidden]"),
+    ],
+)
+def test_known_key_formats_after_underscore_are_hidden(raw_text: str, expected: str) -> None:
+    assert hide_secrets(raw_text) == expected
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "risk-based-authentication-flow",
+        "task-list-item-component-1234567890",
+        "desk-chair-123456789012345678",
+        "myAKIA1234567890ABCDEF",
+        "AKIA1234567890ABCDEFGH",
+        "AKIA_CONFIG_OPTION_NAME",
+        "my_task_sk_not_a_key_1234567890",
+        "highp_1234567890abcdef1234",
+        "myAIza" + "a1b2" * 8,
+    ],
+)
+def test_ordinary_identifiers_are_not_hidden(identifier: str) -> None:
+    assert hide_secrets(identifier) == identifier

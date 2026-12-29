@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
+from langsmith import traceable
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import get_model, structured_output
@@ -24,7 +25,6 @@ from src.orchestrator.stage2_prompts import (
 )
 from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
-from src.orchestrator.tracing import traced
 
 PROMPT_ID = "investigate_codebase"
 # Shorter quotes, such as a closing bracket, are in every file and prove nothing.
@@ -144,7 +144,7 @@ def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
     ]
 
 
-@traced(name="stage2_investigate", run_type="chain")
+@traceable(name="stage2_investigate", run_type="chain")
 def run_investigate(
     state: SharedState,
     repo_root: str | Path,
