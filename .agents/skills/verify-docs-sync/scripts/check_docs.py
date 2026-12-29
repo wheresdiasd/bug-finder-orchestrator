@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-# Old documents are left out on purpose: docs/README.md lists them.
 DEFAULT_DOCS: tuple[str, ...] = (
     "README.md",
     "docs/README.md",
