@@ -1,65 +1,64 @@
-# Agent guide
+# Guide for coding agents
 
-Start here, whichever AI agent you are. This page is a map. The pages it links to hold the detail.
+Read [what we are building](docs/product.md) before you plan or change anything. Most wrong plans in this repository came from good engineering applied to the wrong goal.
 
-## What we are building
+## What we are building, in short
 
-A harness for engineering teams. It runs a faithful copy of a website in containers, can compare branches, and explains the root cause when something breaks. Read [the product definition](docs/product.md) before you plan or change anything. It is written by the product owner, so change it only when they ask.
+A team reports a problem with its website. We run a loyal copy of that website, make the problem happen, and report the cause, the fix, and the change that introduced it. Today there is one website, a landing page, and one environment.
 
-## The rule that comes first
+## The rule that decides most plans
 
-**The copy must behave exactly as the product does in production.** Do not switch off the internet, block an outside service or replace one with a stand-in because that is a common sandbox default. If isolation would change how the product behaves, keep controlled access, write down the boundary, and let the user decide.
+**The copy must be the product as it is.** You may split it into containers for scale, reliability and security. You may not change what it does.
 
-The current code does not meet this rule yet. [Known gaps](docs/fidelity-check.md#known-gaps) lists where. Do not copy those gaps into new work.
+This mistake has already happened here. An agent planned the containers and gave them no internet, because that is normal for a sandbox. The landing page needs three outside services for signup, so they were all replaced with stand-ins. A signup test then passed without proving that signup works.
 
-## Before you plan or write code
+So before you plan a container, a network or a test:
 
-1. Write the [Fidelity & Boundary Check](docs/fidelity-check.md) and show it to the user. This is required before any container design or code change. A change that cannot affect the copy still gets the check, in one line per part.
-2. If the check finds something that makes the copy less faithful, stop and ask for approval of that trade-off.
-3. Build Phase 1 only. For Phase 2, leave a clean place to plug it in and build nothing.
+1. List what the website needs in production, from its code. [Loyal copies](docs/loyal-copies.md) has the list for the landing page.
+2. Keep each of those things working in your plan. Limit access to the addresses that the website needs. Do not remove access.
+3. If you must replace something, say what the copy can no longer show, and ask the user first.
+
+The code does not follow this rule everywhere yet. [Loyal copies](docs/loyal-copies.md#where-todays-copy-is-not-loyal) lists the gaps. A gap is work to do, not a pattern to follow.
+
+## Build for today, leave room for later
+
+Build for one website and one environment. More websites, more environments and a knowledge base for each customer come later. Keep facts about one website out of the shared code, and build nothing else for them now. [Now and later](docs/product.md#now-and-later) has the details.
 
 ## Say what a test proved
 
-- Name what was real and what was replaced, every time you report a result.
-- Call a test "end-to-end" only if it used the real outside services, with test accounts.
-- A test that used stand-ins shows whether our own code works. It does not show that the feature works in production.
+Name what was real and what was replaced. Call a test "end-to-end" only when it used the real outside services.
 
-## Limits you never loosen without approval
+## Safety limits
 
-- No keys in the repository, in logs, or in a container that does not need them.
-- No production keys, production database or real customer data in a copy. Use test accounts.
-- Scripts made from an AI's answer run only in the disposable browser container, never on the host and never with `--network=host`.
-- The container that holds the keys never controls Docker.
+- Never put a key in the repository, a log, or a container that does not need it.
+- Never give a copy the production database or production keys. Use test accounts.
+- Run a browser script made from an AI's answer only in the browser test container.
+- Never give Docker control to the container that holds the keys.
 - This repository is public. Keep server addresses, customer details and business plans out of it.
 
-If a safety test fails, fix your change. The one exception is a network limit that the user agreed to change. Then update the test in the same pull request and say so.
+If a safety test fails, fix your change. If the test itself protects a gap in loyalty, ask the user before you change it.
 
 ## Commands
 
-| To do this | Run |
+| Task | Command |
 |---|---|
-| Install | `uv sync` and `uv run playwright install chromium` |
-| Test, free | `uv run pytest -q` |
-| Check style and types | `uv run ruff check src tests prompt_checks` and `uv run mypy` |
+| Install | `uv sync`, then `uv run playwright install chromium` |
+| Run the tests, as a normal user and not as root | `uv run pytest -q` |
+| Check style and types | `uv run ruff check src tests prompt_checks`, then `uv run mypy` |
 | Check the docs | `python3 .agents/skills/verify-docs-sync/scripts/check_docs.py` |
-| Run the app | `./bf build`, `./bf start <branch>`, `./bf run "<report>"`, `./bf stop` |
+| Run the app | `./bf`, which prints its commands |
 
-`./bf run` and the prompt checks cost money. Ask before you start them. Run the tests as a normal user, because the sandbox refuses to run as root.
+`./bf run` and the prompt checks cost money. Ask before you start them.
 
-## Where to look
+## Where to look next
 
-| To learn about | Read |
+| Question | Page |
 |---|---|
-| The product, its scope and its phases | [docs/product.md](docs/product.md) |
-| The required check, and today's gaps | [docs/fidelity-check.md](docs/fidelity-check.md) |
-| Which file does what | [docs/README.md](docs/README.md) |
-| Tests and what they prove | [docs/testing.md](docs/testing.md) |
-| How a browser test is isolated | [docs/vps-sandbox-design.md](docs/vps-sandbox-design.md) |
-| Libraries, models and settings | [docs/tech-stack.md](docs/tech-stack.md) |
+| Who is it for, and what must it do? | [docs/product.md](docs/product.md) |
+| What does the website need, and where does the copy differ? | [docs/loyal-copies.md](docs/loyal-copies.md) |
+| Which file does what? | [docs/README.md](docs/README.md) |
+| How do we test? | [docs/testing.md](docs/testing.md) |
+| How is a browser test locked down? | [docs/vps-sandbox-design.md](docs/vps-sandbox-design.md) |
+| Which libraries, models and settings do we use? | [docs/tech-stack.md](docs/tech-stack.md) |
 
-## Pull requests
-
-- Work on a branch. A person merges.
-- Fill in the pull request template, including the check above.
-- Follow [the human review skill](.claude/skills/pr-human-review/SKILL.md) to list the sensitive changes.
-- Update the page that describes what you changed in the same pull request.
+For a pull request, follow [the human review skill](.claude/skills/pr-human-review/SKILL.md). A person merges.

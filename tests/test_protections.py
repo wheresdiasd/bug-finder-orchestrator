@@ -74,8 +74,13 @@ def test_our_services_are_read_only_and_not_root(name: str) -> None:
     assert SERVICES[name]["user"] == "${BF_UID}:${BF_GID}"
 
 
-@pytest.mark.parametrize("name", ["runner", "website", "sandbox"])
-def test_services_without_keys_have_no_network(name: str) -> None:
+def test_runner_has_no_network() -> None:
+    assert SERVICES["runner"]["network_mode"] == "none"
+
+
+@pytest.mark.parametrize("name", ["website", "sandbox"])
+def test_website_stays_offline_until_its_access_is_limited(name: str) -> None:
+    """A known gap, not a goal. It stops open internet access. See docs/loyal-copies.md before you change it."""
     assert SERVICES[name]["network_mode"] == "none"
 
 

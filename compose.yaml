@@ -66,6 +66,7 @@ services:
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}
       - /var/run/docker.sock:/var/run/docker.sock
 
+  # Known gap, not a goal: the website needs outside services. See docs/loyal-copies.md.
   # No network at all. A browser test joins the private loopback of one copy, so it reaches
   # that copy at 127.0.0.1 and nothing else: no internet, no server, no other containers.
   # Each copy serves one test at a time. Five was the fastest number without wrong results on
