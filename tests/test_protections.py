@@ -178,6 +178,39 @@ def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.Mo
     assert seen["read_only"] is True
 
 
+def test_repo_agent_exposes_no_delegation_or_execution_tools(tmp_path: Path) -> None:
+    """The codebase search agent must never bind `task` (subagents) or `execute` (shell)."""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    from src.orchestrator.repo_agent import create_repo_agent
+
+    class _ProbeModel(BaseChatModel):
+        bound_tools: list[str] = []
+
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> _ProbeModel:
+            self.bound_tools = [getattr(t, "name", str(t)) for t in tools]
+            return self
+
+        @property
+        def _llm_type(self) -> str:
+            return "probe"
+
+    model = _ProbeModel()
+    agent = create_repo_agent(tmp_path, model, system_prompt="Inspect.", read_only=True)
+    agent.invoke({"messages": [{"role": "user", "content": "Check"}]})
+    assert "task" not in model.bound_tools
+    assert "execute" not in model.bound_tools
+    tool_node = agent.nodes["tools"]
+    registered_tools = set(tool_node.bound.tools_by_name)
+    assert "task" not in registered_tools
+    assert "execute" not in registered_tools
+
+
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """The fixer will rerun this script as proof, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from deepagents import SubAgentMiddleware
 from deepagents.backends import StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import SummarizationMiddleware
@@ -13,6 +14,7 @@ from langchain_core.messages import AIMessage
 
 from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
+    build_repo_permissions,
     create_repo_agent,
     find_architecture_doc,
     find_feature_map,
@@ -211,9 +213,11 @@ def test_build_investigate_system_prompt_order_and_determinism() -> None:
 
 
 def test_create_repo_agent_wires_custom_middleware_with_shared_permissions(tmp_path: Path) -> None:
-    """create_repo_agent shares permissions object and configures eviction + StateBackend compaction."""
+    """create_repo_agent wires permissions, eviction, compaction, bounded recursion, and no subagents."""
     fake_llm = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
-    with patch("src.orchestrator.repo_agent.create_deep_agent", return_value="mock-graph") as mock_create:
+    mock_graph = MagicMock()
+    mock_graph.with_config.return_value = "configured-mock-graph"
+    with patch("src.orchestrator.repo_agent.create_agent", return_value=mock_graph) as mock_create:
         result = create_repo_agent(
             tmp_path,
             fake_llm,
@@ -224,16 +228,37 @@ def test_create_repo_agent_wires_custom_middleware_with_shared_permissions(tmp_p
             summary_keep_messages=4,
         )
 
-    assert result == "mock-graph"
+    assert result == "configured-mock-graph"
     kwargs = mock_create.call_args.kwargs
-    perms = kwargs["permissions"]
     middleware = kwargs["middleware"]
 
     fs_mw = next(m for m in middleware if isinstance(m, FilesystemMiddleware))
     sum_mw = next(m for m in middleware if isinstance(m, SummarizationMiddleware))
 
-    assert fs_mw._permissions == perms
+    assert not any(isinstance(m, SubAgentMiddleware) for m in middleware)
+    assert fs_mw._permissions == build_repo_permissions(read_only=True)
     assert fs_mw._tool_token_limit_before_evict == 2500
+    assert "execute" not in [t.name for t in fs_mw.tools]
     assert isinstance(sum_mw._backend, StateBackend)
     assert sum_mw._lc_helper.trigger == ("tokens", 18_000)
     assert sum_mw._lc_helper.keep == ("messages", 4)
+    mock_graph.with_config.assert_called_once_with({"recursion_limit": 22})
+
+
+def test_create_repo_agent_attaches_anthropic_caching_only_for_anthropic(tmp_path: Path) -> None:
+    """Anthropic prompt caching is attached for Anthropic models and omitted for others."""
+    from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+
+    fake_llm = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    mock_graph = MagicMock()
+    mock_graph.with_config.return_value = "configured"
+
+    with patch("src.orchestrator.repo_agent.create_agent", return_value=mock_graph) as mock_create:
+        create_repo_agent(tmp_path, fake_llm, system_prompt="Static prompt.")
+    non_anthropic_mw = mock_create.call_args.kwargs["middleware"]
+    assert not any(isinstance(m, AnthropicPromptCachingMiddleware) for m in non_anthropic_mw)
+
+    with patch("src.orchestrator.repo_agent.create_agent", return_value=mock_graph) as mock_create:
+        create_repo_agent(tmp_path, "anthropic:claude-haiku-5-5", system_prompt="Static prompt.")
+    anthropic_mw = mock_create.call_args.kwargs["middleware"]
+    assert any(isinstance(m, AnthropicPromptCachingMiddleware) for m in anthropic_mw)
