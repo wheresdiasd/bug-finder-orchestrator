@@ -8,21 +8,21 @@ The bug finder is part code and part AI. The code is deterministic, so we test i
 uv run pytest -q
 ```
 
-The tests are free, take about a minute, and run on every pull request. The AI is faked, so they only tell you about our code.
+The tests are free, take about a minute, and run on every pull request. Model calls are mocked, so they only tell you about our code.
 
 **Unit tests** check one piece at a time.
 
 - Example: a step fails and the page says "Missing API key". The code must call that a setup problem, not a bug.
 
-**Integration tests** check that the pieces work together.
+**Integration tests** check that the pieces work together. The mocked model answers in the format our code expects from the real one. Whether the real one gives good answers is for the [prompt checks](#scoring-the-ai).
 
-- Example: the fake AI plans the steps and the fake browser says they all worked. The run must end with "not reproduced", without asking the AI anything else.
+- Example: the mocked model plans the steps and the mocked browser says they all worked. The run must end with "not reproduced", without calling the model again.
 
 **Safety tests** check that nobody has loosened the limits on what the app can reach. If one fails, fix your change, not the test.
 
 - Example: someone gives the container that holds the keys control of Docker too. The test fails.
 
-**Browser and Docker tests** use a real browser and real containers, to catch what fakes would miss. They can fail on a slow computer, so try again first.
+**Browser and Docker tests** use a real browser and real containers, to catch what mocks would miss. They can fail on a slow computer, so try again first.
 
 - Browser example: a real browser types `SAVE20` in the [demo shop](#demo-shop). The total must become $80 but doesn't, so the failure must be saved with a screenshot and the server error.
 - Docker example: two bug finders run on one computer and one stops. The other one's browser test must keep running.
