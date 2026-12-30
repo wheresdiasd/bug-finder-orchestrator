@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
+import http.server
 import json
+import os
+import socket
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_anthropic import ChatAnthropic
+from langchain_core.exceptions import ModelRateLimitError, OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphRecursionError
 
+from src.orchestrator import classify, cli, investigate, models, reproduce, stage1_intent, stage2_repro
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
 from src.orchestrator.stage2_prompts import _format_page_evidence
 from src.orchestrator.stage2_repro import run_stage2
+from src.sandbox import docker_runner
+from src.sandbox.runner_client import RunnerError
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
@@ -39,7 +52,7 @@ QUOTE = "onClick={() => {}}"
 class _FakeStage2Model(BaseChatModel):
     """Scripted BaseChatModel supporting Deep Agents tool calls and structured outputs."""
 
-    tool_replies: list[AIMessage] = []
+    tool_replies: list[Any] = []
     structured_outputs: dict[type[Any], list[Any]] = {}
     capture: dict[str, Any] = {}
     loop_forever: bool = False
@@ -61,6 +74,8 @@ class _FakeStage2Model(BaseChatModel):
             )
             return ChatResult(generations=[ChatGeneration(message=msg)])
         msg = self.tool_replies.pop(0) if self.tool_replies else AIMessage(content="Done.")
+        if isinstance(msg, BaseException):
+            raise msg
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> _FakeStage2Model:
@@ -75,7 +90,7 @@ class _FakeStage2Model(BaseChatModel):
             def invoke(self, messages: list[Any]) -> Any:
                 capture.setdefault("structured_calls", []).append((schema.__name__, messages))
                 val = outputs.pop(0)
-                if isinstance(val, Exception):
+                if isinstance(val, BaseException):
                     raise val
                 return val
 
@@ -598,3 +613,863 @@ def test_format_page_evidence_filters_hidden_alerts() -> None:
     assert "HIDDEN_STALE_ERROR" not in formatted
     assert "VISIBLE_ACTIVE_ERROR" in formatted
     assert "IMPLICIT_VISIBLE_STATUS" in formatted
+
+
+class _LocalFakeProviderServer:
+    """Loopback-only HTTP server for testing real locked provider SDKs without external network."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        server_ref = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", 0))
+                raw_body = self.rfile.read(length) if length else b""
+                if server_ref.mode == "drop":
+                    self.connection.close()
+                    return
+                if server_ref.mode == "timeout":
+                    time.sleep(0.45)
+                    try:
+                        self.connection.close()
+                    except OSError:
+                        pass
+                    return
+                if server_ref.mode == "empty_openai_structured":
+                    req = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    is_structured = bool(req.get("response_format")) or any(
+                        t.get("function", {}).get("name") in ("CodeCause", "PagePlan", "DiagnosticReport")
+                        for t in (req.get("tools") or [])
+                    )
+                    content = "" if is_structured else "Finished inspecting repository."
+                    body = json.dumps({
+                        "id": "chatcmpl-fake",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": "gpt-4o-mini",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Block all external TCP sockets so real SDK tests can only reach 127.0.0.1."""
+    orig_connect = socket.socket.connect
+
+    def _guarded_connect(sock: socket.socket, address: Any) -> Any:
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            host = address[0]
+            assert host in ("127.0.0.1", "::1", "localhost"), f"Blocked external socket connect to {address!r}"
+        return orig_connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+
+
+def _wire_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    model: Any,
+    browser: Any,
+    *,
+    stage_models: dict[str, Any] | None = None,
+) -> None:
+    """Route cli.main to fake/local models and a fake browser without ever invoking Docker."""
+    monkeypatch.setattr(docker_runner, "run_in_docker", lambda *a, **k: pytest.fail("Docker was called"))
+    overrides = stage_models or {}
+
+    def _pick(stage: Any, *args: Any, **kwargs: Any) -> Any:
+        key = stage.value if hasattr(stage, "value") else str(stage)
+        return overrides.get(key, model)
+
+    for mod in (models, stage1_intent, reproduce, classify, investigate):
+        monkeypatch.setattr(mod, "get_model", _pick)
+    real_run_stage2 = stage2_repro.run_stage2
+    monkeypatch.setattr(cli, "run_stage2", lambda *a, **k: real_run_stage2(*a, runner_fn=browser, **k))
+
+
+def _real_provider_model(provider: str, url: str) -> Any:
+    if provider == "openai":
+        return ChatOpenAI(model="gpt-4o-mini", api_key="sk-fake-local-token-12345678", base_url=url, max_retries=0, timeout=0.1)
+    if provider == "anthropic":
+        return ChatAnthropic(
+            model="claude-haiku-4-5", api_key="sk-ant-fake-local-12345678", anthropic_api_url=url, max_retries=0, timeout=0.1
+        )
+    if provider == "gemini":
+        return ChatGoogleGenerativeAI(
+            model="gemini-2.5-flash", google_api_key="fake-gemini-local-key", base_url=url, max_retries=0, timeout=0.1
+        )
+    raise ValueError(provider)
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+@pytest.mark.parametrize("mode", ["drop", "timeout"])
+def test_cli_real_sdk_drop_and_timeout_preserve_proven_bug(
+    repo: Path,
+    loopback_only: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    provider: str,
+    mode: str,
+) -> None:
+    server = _LocalFakeProviderServer(mode)
+    try:
+        run = _Run(repo, ["'join-dialog'"])
+        intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+        scripted = _FakeStage2Model(
+            structured_outputs={
+                BugIntent: [intent],
+                PagePlan: [_plan("open-hero")],
+                DiagnosticReport: [_judge()],
+            },
+        )
+        _wire_cli(
+            monkeypatch,
+            scripted,
+            run.browser,
+            stage_models={"investigate": _real_provider_model(provider, server.url)},
+        )
+        log_path = repo.parent / f"sdk-{provider}-{mode}.jsonl"
+
+        exit_code = cli.main([
+            "--text", "Joining does not work",
+            "--repo-path", str(repo),
+            "--target-url", "http://site/",
+            "--artifacts-dir", str(repo.parent / "art"),
+            "--log-file", str(log_path),
+        ])
+    finally:
+        server.close()
+
+    stdout = capsys.readouterr().out
+    assert exit_code == 1
+    payload = json.loads(stdout)
+    stage2 = payload["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["diagnosis"]["evidence_summary"] == "Nothing opened"
+    assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["proceed_to_stage3"] is False
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["stage"] == "investigate"
+    assert stage2["stage_error"]["error_type"]
+    assert stage2["stage_error"]["error"]
+    events = [(json.loads(line)["stage"], json.loads(line)["event"]) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert ("investigate", "stage_failed") in events
+    assert ("run", "usage") in events
+
+
+def test_cli_real_openai_empty_structured_output_preserves_proven_bug(
+    repo: Path,
+    loopback_only: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = _LocalFakeProviderServer("empty_openai_structured")
+    try:
+        run = _Run(repo, ["'join-dialog'"])
+        intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+        scripted = _FakeStage2Model(
+            structured_outputs={
+                BugIntent: [intent],
+                PagePlan: [_plan("open-hero")],
+                DiagnosticReport: [_judge()],
+            },
+        )
+        _wire_cli(
+            monkeypatch,
+            scripted,
+            run.browser,
+            stage_models={"investigate": _real_provider_model("openai", server.url)},
+        )
+        exit_code = cli.main([
+            "--text", "Joining does not work",
+            "--repo-path", str(repo),
+            "--target-url", "http://site/",
+            "--artifacts-dir", str(repo.parent / "art"),
+        ])
+    finally:
+        server.close()
+
+    stdout = capsys.readouterr().out
+    assert exit_code == 1
+    stage2 = json.loads(stdout)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["proceed_to_stage3"] is False
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["stage"] == "investigate"
+    assert stage2["stage_error"]["error_type"] == "ValueError"
+
+
+@pytest.mark.parametrize(
+    ("search_reply", "summary_replies", "expected_type"),
+    [
+        (
+            [ModelRateLimitError("429 Too Many Requests env=made-up-env-secret-999 token=sk-abcd1234efgh5678ijkl90")],
+            [],
+            "ModelRateLimitError",
+        ),
+        ([], [TimeoutError("upstream timed out env=made-up-env-secret-999")], "TimeoutError"),
+        ([], [OutputParserException("bad json token=sk-abcd1234efgh5678ijkl90")], "OutputParserException"),
+        ([], [None], "RuntimeError"),
+    ],
+    ids=["search_rate_limit", "summary_timeout", "summary_unparseable", "summary_empty"],
+)
+def test_cli_keeps_proven_bug_when_code_search_fails(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    search_reply: list[Any],
+    summary_replies: list[Any],
+    expected_type: str,
+) -> None:
+    monkeypatch.setenv("MADE_UP_API_KEY", "made-up-env-secret-999")
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        tool_replies=list(search_reply),
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: list(summary_replies),
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+    log_path = repo.parent / "cli-events.jsonl"
+
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+        "--log-file", str(log_path),
+    ])
+
+    captured = capsys.readouterr()
+    stdout, stderr = captured.out, captured.err
+    assert exit_code == 1
+    assert "made-up-env-secret-999" not in stdout and "made-up-env-secret-999" not in stderr
+    assert "sk-abcd1234efgh5678ijkl90" not in stdout and "sk-abcd1234efgh5678ijkl90" not in stderr
+    assert "Traceback (most recent call last):" in stderr
+    payload = json.loads(stdout)
+    stage2 = payload["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["diagnosis"]["evidence_summary"] == "Nothing opened"
+    assert stage2["diagnosis_round"] == 1
+    assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
+    assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["proceed_to_stage3"] is False
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["stage"] == "investigate"
+    assert stage2["stage_error"]["error_type"] == expected_type
+    assert stage2["stage_error"]["error"]
+    if "made-up-env-secret-999" in str(search_reply or summary_replies):
+        assert "[hidden]" in stage2["stage_error"]["error"]
+
+    log_raw = log_path.read_text(encoding="utf-8")
+    assert "made-up-env-secret-999" not in log_raw
+    assert "sk-abcd1234efgh5678ijkl90" not in log_raw
+    records = [json.loads(line) for line in log_raw.splitlines()]
+    failed = [r for r in records if r["stage"] == "investigate" and r["event"] == "stage_failed"]
+    assert len(failed) == 1
+    assert "Traceback (most recent call last):" in failed[0]["payload"]["traceback"]
+    assert ("run", "usage") in [(r["stage"], r["event"]) for r in records]
+
+
+@pytest.mark.parametrize(
+    ("second_plans", "second_judged", "expected_stage", "expected_reason", "expect_second_round_tried"),
+    [
+        (
+            [ModelRateLimitError("429 on second plan key=made-up-plan-secret-123")],
+            [],
+            "reproduce",
+            "reproduce_failed",
+            False,
+        ),
+        (
+            [OutputParserException("bad plan")],
+            [],
+            "reproduce",
+            "reproduce_failed",
+            False,
+        ),
+        (
+            [_plan("open-header")],
+            [TimeoutError("classify timed out key=made-up-plan-secret-123")],
+            "classify",
+            "classify_failed",
+            True,
+        ),
+    ],
+    ids=["second_plan_rate_limit", "second_plan_unparseable", "second_classify_timeout"],
+)
+def test_cli_keeps_first_diagnosis_when_second_attempt_fails(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second_plans: list[Any],
+    second_judged: list[Any],
+    expected_stage: str,
+    expected_reason: str,
+    expect_second_round_tried: bool,
+) -> None:
+    monkeypatch.setenv("MADE_UP_PLAN_KEY", "made-up-plan-secret-123")
+    run = _Run(repo, ["'join-email'", "'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero"), *second_plans],
+            DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED"), *second_judged],
+            CodeCause: [],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+    log_path = repo.parent / "cli-second.jsonl"
+
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+        "--log-file", str(log_path),
+    ])
+
+    captured = capsys.readouterr()
+    stdout, stderr = captured.out, captured.err
+    assert exit_code == 1
+    assert "made-up-plan-secret-123" not in stdout and "made-up-plan-secret-123" not in stderr
+    assert "Traceback (most recent call last):" in stderr
+    payload = json.loads(stdout)
+    stage2 = payload["stage2"]
+    assert stage2["bug_proven"] is False
+    assert stage2["diagnosis"]["proof_match"] == "different_failure"
+    assert stage2["diagnosis"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
+    assert stage2["diagnosis_round"] == 1
+    assert "FAILED at 'see join-email'" in stage2["tried"][0]
+    assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
+    assert stage2["stop_reason"] == expected_reason
+    assert stage2["proceed_to_stage3"] is False
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["stage"] == expected_stage
+    assert stage2["stage_error"]["error"]
+    if expect_second_round_tried:
+        assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
+        assert "open-header: FAILED at 'see join-dialog'" in stage2["rounds_tried"]["round_2"][0]
+    else:
+        assert "rounds_tried" not in stage2
+
+
+@pytest.mark.parametrize(
+    ("env_error_kind", "exc_factory"),
+    [
+        ("runner_refused", lambda: RunnerError("Runner refused: busy key=made-up-runner-secret-42")),
+        ("docker_timeout", lambda: subprocess.TimeoutExpired(["docker"], 30)),
+        ("docker_oserror", lambda: OSError("Docker daemon unavailable key=made-up-runner-secret-42")),
+    ],
+    ids=["runner_refused", "docker_timeout", "docker_oserror"],
+)
+def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env_error_kind: str,
+    exc_factory: Any,
+) -> None:
+    monkeypatch.setenv("MADE_UP_RUNNER_KEY", "made-up-runner-secret-42")
+    run = _Run(repo, ["'join-email'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero"), _plan("open-header")],
+            DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED")],
+            CodeCause: [],
+        },
+    )
+    real_run_in_docker = docker_runner.run_in_docker
+
+    def _browser(target_url: str, attempt_dir: Path, script: Any) -> ReproProof:
+        if attempt_dir.name == "attempt_1":
+            return run.browser(target_url, attempt_dir, script)
+        if env_error_kind == "runner_refused":
+            monkeypatch.setenv("BF_RUNNER_SOCKET", "/tmp/fake.sock")
+            monkeypatch.setenv("BF_TARGET_URL", target_url)
+            monkeypatch.setattr(docker_runner, "request", lambda *a, **k: (_ for _ in ()).throw(exc_factory()))
+            return real_run_in_docker(target_url, attempt_dir, script)
+        monkeypatch.delenv("BF_RUNNER_SOCKET", raising=False)
+        return real_run_in_docker(
+            target_url, attempt_dir, script, run_cmd=lambda *a, **k: (_ for _ in ()).throw(exc_factory())
+        )
+
+    _wire_cli(monkeypatch, model, _browser)
+    log_path = repo.parent / f"env-{env_error_kind}.jsonl"
+
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+        "--log-file", str(log_path),
+    ])
+
+    captured = capsys.readouterr()
+    stdout, stderr = captured.out, captured.err
+    assert exit_code == 1
+    assert "made-up-runner-secret-42" not in stdout and "made-up-runner-secret-42" not in stderr
+    assert "Stage reproduce failed:" in stderr
+    stage2 = json.loads(stdout)["stage2"]
+    assert stage2["bug_proven"] is False
+    assert stage2["diagnosis"]["proof_match"] == "different_failure"
+    assert stage2["diagnosis"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
+    assert stage2["diagnosis_round"] == 1
+    assert "FAILED at 'see join-email'" in stage2["tried"][0]
+    assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
+    assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
+    assert "open-header: could not be tried" in stage2["rounds_tried"]["round_2"][0]
+    assert stage2["stop_reason"] == "reproduce_failed"
+    assert stage2["proceed_to_stage3"] is False
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["stage"] == "reproduce"
+    assert stage2["stage_error"]["error"]
+    log_raw = log_path.read_text(encoding="utf-8")
+    assert "made-up-runner-secret-42" not in log_raw
+    records = [json.loads(line) for line in log_raw.splitlines()]
+    # Attempt 1 completed, Attempt 2 recorded one truthful stage_failed (never both completed and failed).
+    repro_events = [r["event"] for r in records if r["stage"] == "reproduce"]
+    assert repro_events == ["stage_started", "stage_completed", "stage_started", "stage_failed"]
+    assert ("run", "usage") in [(r["stage"], r["event"]) for r in records]
+
+
+def test_round2_proven_bug_code_search_failure_shows_both_rounds(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = _Run(repo, ["'join-email'", "'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero"), _plan("open-header")],
+            DiagnosticReport: [
+                _judge("different_failure", why="THE DRAWER WAS CLOSED"),
+                _judge("same_failure", why="Dialog stayed closed"),
+            ],
+            CodeCause: [TimeoutError("code search timed out")],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Traceback (most recent call last):" in captured.err
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis_round"] == 2
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["repro_script_path"] and "attempt_2" in stage2["repro_script_path"]
+    assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
+    assert "open-header: FAILED at 'see join-dialog'" in stage2["rounds_tried"]["round_2"][0]
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["status"] == "failed"
+
+
+def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
+    base_keys = {
+        "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
+        "guilty_files", "bug_proven", "stop_reason", "proceed_to_stage3", "status",
+    }
+    run = _Run(
+        repo,
+        ["'join-email'"],
+        plans=[_plan("open-hero"), PagePlan(cannot_test="Not in the map.")],
+        judged=[_judge("different_failure")],
+    )
+    result = run.go()
+    assert result.diagnosis_round == 1
+    dumped = result.model_dump(mode="json")
+    assert set(dumped.keys()) == base_keys
+    assert dumped["stop_reason"] == "proof_does_not_match_report"
+
+
+def test_failures_before_first_diagnosis_behave_as_at_base(repo: Path) -> None:
+    # First classify failure (no diagnosis yet) propagates as at base.
+    run_cls = _Run(
+        repo,
+        ["'join-dialog'"],
+        plans=[_plan("open-hero")],
+        judged=[ModelRateLimitError("429 during first classify")],
+    )
+    with pytest.raises(ModelRateLimitError, match="429 during first classify"):
+        run_cls.go()
+    assert run_cls.state["status"] == RunStatus.FAILED
+
+    # Round-2 failure after SCRIPT_ERROR in round 1 (still no diagnosis) propagates as at base.
+    run_script_err = _Run(
+        repo,
+        [".click()"],
+        plans=[_plan("open-hero"), TimeoutError("second plan timed out")],
+    )
+    run_script_err.kind, run_script_err.error = 2, "strict mode violation: resolved to 2 elements"
+    with pytest.raises(TimeoutError, match="second plan timed out"):
+        run_script_err.go()
+    assert run_script_err.state["status"] == RunStatus.FAILED
+
+
+@pytest.mark.parametrize("bad_path", ["src/app\x00.js", "a" * 300], ids=["nul_byte", "too_long"])
+def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path: str) -> None:
+    run = _Run(
+        repo,
+        ["'join-dialog'"],
+        plans=[_plan("open-hero")],
+        judged=[_judge()],
+        found=[_cause(bad_path, QUOTE), _cause()],
+    )
+    result = run.go()
+    assert (result.bug_proven, result.stop_reason, result.guilty_files) == (True, None, ["src/App.js"])
+
+    run_unfixed = _Run(
+        repo,
+        ["'join-dialog'"],
+        plans=[_plan("open-hero")],
+        judged=[_judge()],
+        found=[_cause(bad_path, QUOTE), _cause(bad_path, QUOTE)],
+    )
+    unfixed = run_unfixed.go()
+    assert (unfixed.bug_proven, unfixed.stop_reason, unfixed.guilty_files) == (True, "code_not_found", [])
+
+
+def test_successful_output_matches_base_keys(repo: Path) -> None:
+    base_keys = {
+        "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
+        "guilty_files", "bug_proven", "stop_reason", "proceed_to_stage3", "status",
+    }
+    ok_run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    ok_data = ok_run.go().model_dump(mode="json")
+    assert set(ok_data.keys()) == base_keys
+
+    pass_run = _Run(repo, [None], plans=[_plan("open-hero")])
+    pass_data = pass_run.go().model_dump(mode="json")
+    assert set(pass_data.keys()) == base_keys
+
+
+def test_empty_structured_output_does_not_multiply_call_counts(repo: Path) -> None:
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[None])
+    result = run.go()
+    assert result.bug_proven is True and result.stop_reason == "code_search_failed"
+    assert run.asked().count("CodeCause") == 1
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_type"),
+    [
+        (lambda: KeyboardInterrupt(), KeyboardInterrupt),
+        (lambda: SystemExit(2), SystemExit),
+        (lambda: BaseExceptionGroup("interrupt-group", [ValueError("v"), KeyboardInterrupt()]), BaseExceptionGroup),
+        (lambda: BaseExceptionGroup("exit-group", [RuntimeError("r"), SystemExit(3)]), BaseExceptionGroup),
+    ],
+    ids=["KeyboardInterrupt", "SystemExit", "BaseExceptionGroup_KeyboardInterrupt", "BaseExceptionGroup_SystemExit"],
+)
+def test_keyboard_interrupt_and_system_exit_always_pass_through(
+    repo: Path, exc_factory: Any, expected_type: type[BaseException]
+) -> None:
+    run_inv = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[exc_factory()])
+    with pytest.raises(expected_type):
+        run_inv.go()
+
+    run_second = _Run(
+        repo, ["'join-email'"], plans=[_plan("open-hero"), exc_factory()], judged=[_judge("different_failure")]
+    )
+    with pytest.raises(expected_type):
+        run_second.go()
+
+
+def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceback(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("INTERNAL_BUG_SECRET", "made-up-traceback-secret-888")
+
+    # 1. Bug in our own code with chained __cause__ containing a secret during code search:
+    # keeps proven bug, exits 1, and emits full redacted traceback to stderr and event log.
+    def _buggy_compactor(*args: Any, **kwargs: Any) -> Any:
+        try:
+            raise ValueError("inner cause made-up-traceback-secret-888")
+        except ValueError as inner:
+            raise TypeError("compactor bug") from inner
+
+    monkeypatch.setattr(investigate, "_compact_messages_for_summary", _buggy_compactor)
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={BugIntent: [intent], PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]},
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+    log_path = repo.parent / "internal-bug.jsonl"
+
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+        "--log-file", str(log_path),
+    ])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "made-up-traceback-secret-888" not in captured.out
+    assert "made-up-traceback-secret-888" not in captured.err
+    assert "_buggy_compactor" in captured.err and "inner cause [hidden]" in captured.err and "compactor bug" in captured.err
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["status"] == "failed"
+    assert stage2["stage_error"]["error_type"] == "TypeError"
+    log_raw = log_path.read_text(encoding="utf-8")
+    assert "made-up-traceback-secret-888" not in log_raw
+    assert "_buggy_compactor" in log_raw and "inner cause [hidden]" in log_raw
+    monkeypatch.undo()
+    monkeypatch.setenv("INTERNAL_BUG_SECRET", "made-up-traceback-secret-888")
+
+    # 2. ExceptionGroup in second-round planning keeps round-1 diagnosis and logs all sub-exceptions redacted.
+    def _raise_group(*args: Any, **kwargs: Any) -> Any:
+        raise ExceptionGroup(
+            "multi-fail",
+            [KeyError("sub-key made-up-traceback-secret-888"), ValueError("sub-val")],
+        )
+
+    real_plan_problem = reproduce.plan_problem
+    calls = {"n": 0}
+
+    def _buggy_second_plan_problem(*args: Any, **kwargs: Any) -> str | None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            _raise_group()
+        return real_plan_problem(*args, **kwargs)
+
+    monkeypatch.setattr(reproduce, "plan_problem", _buggy_second_plan_problem)
+    run_group = _Run(
+        repo, ["'join-email'"], plans=[_plan("open-hero"), _plan("open-header")], judged=[_judge("different_failure")]
+    )
+    res_group = run_group.go()
+    err_group = capsys.readouterr().err
+    assert res_group.diagnosis is not None and res_group.diagnosis_round == 1
+    assert res_group.stop_reason == "reproduce_failed" and res_group.status == RunStatus.FAILED
+    assert "made-up-traceback-secret-888" not in err_group
+    assert "ExceptionGroup" in err_group and "sub-key [hidden]" in err_group and "sub-val" in err_group
+    group_log = run_group.log.read_text(encoding="utf-8")
+    assert "made-up-traceback-secret-888" not in group_log
+    assert "ExceptionGroup" in group_log and "sub-key [hidden]" in group_log
+    monkeypatch.undo()
+
+    # 3. Bug inside an agent tool keeps the proven bug and shows the tool's traceback on stderr and in the log.
+    @tool
+    def broken_repo_tool(path: str) -> str:
+        """Broken tool simulating a bug inside an agent tool."""
+        raise RuntimeError("agent tool exploded")
+
+    from deepagents import create_deep_agent
+
+    def _agent_with_broken_tool(root: Path, llm: Any, *, system_prompt: str, **kwargs: Any) -> Any:
+        return create_deep_agent(model=llm, tools=[broken_repo_tool], system_prompt=system_prompt)
+
+    monkeypatch.setattr(investigate, "create_repo_agent", _agent_with_broken_tool)
+    run_tool = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run_tool.model.tool_replies = [
+        AIMessage(content="", tool_calls=[{"id": "t1", "name": "broken_repo_tool", "args": {"path": "/"}}]),
+        AIMessage(content="done"),
+    ]
+    res_tool = run_tool.go()
+    err_tool = capsys.readouterr().err
+    assert res_tool.bug_proven is True and res_tool.stop_reason == "code_search_failed"
+    assert res_tool.status == RunStatus.FAILED
+    assert "broken_repo_tool" in err_tool and "agent tool exploded" in err_tool
+    assert "broken_repo_tool" in run_tool.log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("code_search_fails", [True, False], ids=["code_search_fails", "succeeds"])
+@pytest.mark.parametrize("hazard", ["unwritable_log", "closed_stderr", "broken_stderr_pipe"])
+def test_cli_reporting_hazards_never_lose_result(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code_search_fails: bool,
+    hazard: str,
+) -> None:
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [TimeoutError("code search timed out")] if code_search_fails else [_cause()],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+
+    log_path = repo.parent / "events.jsonl"
+    cleanup_stream: Any = None
+    if hazard == "unwritable_log":
+        # A path whose parent is an existing regular file is unwritable even as root.
+        blocker = repo.parent / "not-a-dir"
+        blocker.write_text("file", encoding="utf-8")
+        log_path = blocker / "events.jsonl"
+    elif hazard == "closed_stderr":
+        closed = (repo.parent / "closed.err").open("w", encoding="utf-8")
+        closed.close()
+        monkeypatch.setattr(sys, "stderr", closed)
+    elif hazard == "broken_stderr_pipe":
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        cleanup_stream = os.fdopen(w_fd, "w", buffering=1, encoding="utf-8")
+        monkeypatch.setattr(sys, "stderr", cleanup_stream)
+
+    try:
+        exit_code = cli.main([
+            "--text", "Joining does not work",
+            "--repo-path", str(repo),
+            "--target-url", "http://site/",
+            "--artifacts-dir", str(repo.parent / "art"),
+            "--log-file", str(log_path),
+        ])
+    finally:
+        if cleanup_stream is not None:
+            try:
+                cleanup_stream.close()
+            except OSError:
+                pass
+
+    captured = capsys.readouterr()
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    if code_search_fails:
+        assert exit_code == 1
+        assert stage2["stop_reason"] == "code_search_failed"
+        assert stage2["status"] == "failed"
+    else:
+        assert exit_code == 0
+        assert stage2["stop_reason"] is None
+        assert stage2["guilty_files"] == ["src/App.js"]
+        assert stage2["status"] == "complete"
+    if hazard == "unwritable_log":
+        assert "Warning: could not write event log" in captured.err
+
+
+def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class _BadStrError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("str exploded")
+
+    run = _Run(repo, ["'join-dialog'"])
+    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    model = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [_BadStrError()],
+        },
+    )
+    _wire_cli(monkeypatch, model, run.browser)
+    exit_code = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+    ])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    stage2 = json.loads(captured.out)["stage2"]
+    assert stage2["bug_proven"] is True
+    assert stage2["stop_reason"] == "code_search_failed"
+    assert stage2["stage_error"]["error_type"] == "_BadStrError"
+    assert "_BadStrError" in captured.err
+
+    # Lone surrogate in Stage 2 failure error still prints valid JSON.
+    run2 = _Run(repo, ["'join-dialog'"])
+    model2 = _FakeStage2Model(
+        structured_outputs={
+            BugIntent: [intent],
+            PagePlan: [_plan("open-hero")],
+            DiagnosticReport: [_judge()],
+            CodeCause: [RuntimeError("bad \ud800 char")],
+        },
+    )
+    _wire_cli(monkeypatch, model2, run2.browser)
+    exit_code2 = cli.main([
+        "--text", "Joining does not work",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art2"),
+    ])
+    out2 = capsys.readouterr().out
+    assert exit_code2 == 1
+    assert json.loads(out2)["stage2"]["bug_proven"] is True
+
+
+def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.orchestrator.gates import Stage1Result
+
+    intent = BugIntent(
+        page="/café",
+        expected_behavior="Öffnet Menü — sofort",
+        actual_behavior="Nichts passiert (日本語)",
+        possible_failure="Bouton cassé",
+        missing_info=["Étape 1"],
+    )
+    model = _FakeStage2Model(structured_outputs={BugIntent: [intent]})
+    monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model)
+
+    exit_code = cli.main(["--text", "Le bouton café est cassé"])
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert out == Stage1Result(intent=intent).model_dump_json(indent=2) + "\n"
+
+    surrogate_intent = BugIntent(
+        page="/café",
+        expected_behavior="ok",
+        actual_behavior="bad \ud800 text",
+        possible_failure="x",
+    )
+    model_surr = _FakeStage2Model(structured_outputs={BugIntent: [surrogate_intent]})
+    monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model_surr)
+    assert cli.main(["--text", "broken"]) == 0
+    assert "/café" in capsys.readouterr().out

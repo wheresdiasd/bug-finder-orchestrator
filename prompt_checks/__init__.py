@@ -3,6 +3,7 @@
 They compare a model's answer with an expected answer. They do not show how the whole tool does on a real site.
 """
 
+from src.orchestrator.tracing import install_langsmith_redaction
 from prompt_checks.checks import (
     CheckResult,
     check_case,
@@ -20,6 +21,8 @@ from prompt_checks.datasets import (
     sync_langsmith_dataset,
 )
 from prompt_checks.targets import REPO_ROOT, run_check_target
+
+install_langsmith_redaction()
 
 __all__ = [
     "CheckCase",

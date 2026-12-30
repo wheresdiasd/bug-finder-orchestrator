@@ -21,14 +21,14 @@ Preconditions:
 
 - Repo root contains `.venv`, `pyproject.toml`, and `.github/workflows/tests.yml`.
 - Doctor passes for `mypy`, `ruff`, and `pip-audit`.
-- Evidence directory `/home/dev/.local/share/bug-finder-verification-evidence/ONE-13/` is writable.
+- Evidence directory `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/` is writable.
 
 - **Lint (`ruff`).** Run `uv run --no-sync ruff check src tests prompt_checks`. Exit `0` with `All checks passed!`.
 - **Typecheck (`mypy`).** Run `uv run --no-sync mypy`. Exit `0` with `Success: no issues found in 37 source files`.
 - **Dependency audit (`pip-audit`).** Export `uv export --quiet --frozen --no-emit-project -o "$REQ_FILE"` (where `REQ_FILE` is under `/tmp/`), then run `uv run --no-sync pip-audit --disable-pip -r "$REQ_FILE"`. Exit `0` with `No known vulnerabilities found`.
 - **Tests (`pytest`).** Run `uv run --no-sync pytest -q`. Exit `0` with all tests passing (note any skipped browser test if Chrome is unavailable).
 - **Negative probe.** Create a temp `.py` file under `/tmp/` assigning an `int` return value to a `str`-annotated variable, then run `uv run --no-sync mypy --config-file pyproject.toml "$PROBE_FILE"`. Exit `1` with an `[assignment]` error.
-- **Proof and cleanup.** Save stdout, stderr, and exit codes to `/home/dev/.local/share/bug-finder-verification-evidence/ONE-13/`, delete `$REQ_FILE` and `$PROBE_FILE`, and confirm all evidence files still exist.
+- **Proof and cleanup.** Save stdout, stderr, and exit codes to `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/`, delete `$REQ_FILE` and `$PROBE_FILE`, and confirm all evidence files still exist.
 
 ## Gotchas
 

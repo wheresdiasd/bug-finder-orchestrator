@@ -6,15 +6,22 @@ so a result can never say "stop" and "continue" at the same time.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from typing import Any
 
-from src.orchestrator.schemas import BugIntent, RunStatus
-from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, ProofMatch, TriageTag, WayResult
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
+
+from src.orchestrator.schemas import BugIntent, RunStatus, StageName
+from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, ProofMatch, StageFailure, TriageTag, WayResult
 from src.sandbox.results import ReproOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
 # A missing server, setting or outside service needs a person to fix the setup, not the code.
 SETUP_TAGS = frozenset({TriageTag.CONFIG_ENV, TriageTag.INFRA_DEPENDENCY})
+_STAGE_ERROR_REASONS: dict[StageName, str] = {
+    StageName.REPRODUCE: "reproduce_failed",
+    StageName.CLASSIFY: "classify_failed",
+    StageName.INVESTIGATE: "code_search_failed",
+}
 
 
 class _GateResult(BaseModel):
@@ -46,13 +53,31 @@ class Stage2Result(_GateResult):
     """Gate 2: a fix needs a failed step that matches the report, a code-bug judgement, and a quoted line of code.
 
     `ways` is what our own sandbox recorded. `diagnosis` is the model's opinion. `cause` is the model's
-    answer after every quote in it was checked against the files.
+    answer after every quote in it was checked against the files. `stage_error` records a recoverable
+    later-stage failure so earlier evidence is kept without looking like a full success.
     """
 
     ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
+    other_round_ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
     diagnosis: DiagnosticReport | None = None
+    diagnosis_round: int | None = None
     cause: CodeCause | None = None
     not_tested_because: str = ""
+    stage_error: StageFailure | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.stage_error is None:
+            data.pop("stage_error", None)
+            data.pop("rounds_tried", None)
+            data.pop("diagnosis_round", None)
+        else:
+            if not self.other_round_ways:
+                data.pop("rounds_tried", None)
+            if self.diagnosis_round is None:
+                data.pop("diagnosis_round", None)
+        return data
 
     @property
     def shown(self) -> WayResult | None:
@@ -67,6 +92,17 @@ class Stage2Result(_GateResult):
     def tried(self) -> list[str]:
         """Return every way in with its result, in plain words."""
         return [way.describe() for way in self.ways]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def rounds_tried(self) -> dict[str, list[str]]:
+        """Return both rounds' browser results when two rounds ran before a partial failure."""
+        if not self.other_round_ways:
+            return {}
+        other = [way.describe() for way in self.other_round_ways]
+        if self.diagnosis_round == 2:
+            return {"round_1": other, "round_2": self.tried}
+        return {"round_1": self.tried, "round_2": other}
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -110,11 +146,15 @@ class Stage2Result(_GateResult):
     @property
     def stop_reason(self) -> str | None:
         """Return the first reason to stop, or None when the run may continue."""
+        if self.stage_error is not None:
+            return _STAGE_ERROR_REASONS.get(self.stage_error.stage, f"{self.stage_error.stage.value}_failed")
         return self._reason_without_bug() or (None if self.guilty_files else "code_not_found")
 
     @property
     def wrong_steps_because(self) -> str | None:
         """Return why the steps, not the page, may be wrong, or None when they are fine."""
+        if self.stage_error is not None:
+            return None
         if self.shown and self.shown.proof.outcome == ReproOutcome.SCRIPT_ERROR:
             return "Two elements share the name a step used."
         if self.diagnosis and self._reason_without_bug() == "proof_does_not_match_report":
@@ -130,5 +170,7 @@ class Stage2Result(_GateResult):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def status(self) -> RunStatus:
-        """Return complete, or escalated when a human must take over."""
+        """Return complete, failed when a stage errored, or escalated when a human must take over."""
+        if self.stage_error is not None:
+            return RunStatus.FAILED
         return RunStatus.COMPLETE if self.proceed_to_stage3 else RunStatus.ESCALATED

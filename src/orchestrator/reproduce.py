@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import traceback
 from typing import Any, Callable
 
 from langsmith import traceable
 from langsmith.utils import ContextThreadPoolExecutor
 
-from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.event_logger import EventLogger, safe_error_text
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
@@ -21,6 +22,7 @@ from src.orchestrator.state import SharedState
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import ReproOutcome, ReproProof
 from src.sandbox.runner_client import runner_socket
+from src.sandbox.script_validator import ValidatedScript
 
 PROMPT_ID = "plan_page_steps"
 
@@ -68,13 +70,25 @@ def _sort_result(proof: ReproProof, first_line: int, step_count: int, target_url
     return mark_setup_block(proof, target_url), index
 
 
+@traceable(name="docker_playwright_sandbox", run_type="tool")
+def _run_sandbox(
+    target_url: str,
+    attempt_dir: Path,
+    repro_code: ValidatedScript,
+    runner_fn: Callable[..., ReproProof],
+) -> ReproProof:
+    return runner_fn(target_url, attempt_dir, repro_code)
+
+
 def try_way(
     plan: PagePlan, way: WayIn, attempt: int, target_url: str, artifacts_dir: Path, runner_fn: Callable[..., ReproProof]
 ) -> WayResult:
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
     steps = way.steps + plan.then
-    proof = runner_fn(target_url, artifacts_dir / f"attempt_{attempt}", script).model_copy(update={"attempt": attempt})
+    proof = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", script, runner_fn).model_copy(
+        update={"attempt": attempt}
+    )
     proof, failed = _sort_result(proof, first_line, len(steps), target_url)
     return WayResult(
         label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, proof=proof
@@ -125,11 +139,26 @@ def run_reproduce(
         state["repro_history"] += [way.model_dump(mode="json") for way in ways]
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": type(exc).__name__,
+            "error": safe_error_text(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
+        })
         raise
 
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
-        "plan": plan.model_dump(mode="json"),
-        "ways": [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways],
-    })
+    logged_ways = [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways]
+    shown = Stage2Result(ways=ways).shown
+    if rejected is not None and rejected.diagnosis is not None and shown is not None and shown.proof.outcome == ReproOutcome.ENV_ERROR:
+        state["status"] = RunStatus.FAILED
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": "EnvironmentError",
+            "error": shown.proof.error or "Browser run failed with env_error.",
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
+    else:
+        _log(logger, run_id, EventType.STAGE_COMPLETED, {
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
     return ways or plan.cannot_test

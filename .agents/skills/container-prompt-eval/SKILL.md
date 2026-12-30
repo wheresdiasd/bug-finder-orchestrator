@@ -10,8 +10,16 @@ description: >-
 # Container Prompt Eval
 
 Runs `prompt_checks.run_checks` inside the built `bug-finder` container so real API keys stay
-inside the container (`BF_KEY_SOURCE=google`), uncommitted prompt and dataset edits run without
-rebuilding images, and parallel stability runs share one checkout cleanly.
+inside the container (`BF_KEY_SOURCE=google`), uncommitted code, prompt, and dataset edits run
+without rebuilding images, and parallel stability runs share one checkout cleanly.
+
+## What Comes From Where
+
+- **From the checkout (no rebuild needed):** `src/` (mounted read-only at `/app/src`),
+  `prompt_checks/` (`/app/prompt_checks`), `demo_app/` (`/app/demo_app`), and `config/models.env`
+  (loaded by `compose.yaml`).
+- **From the Docker image (rebuild with `./bf build` when changed):** Python runtime and
+  installed packages in `/app/.venv` (built from `pyproject.toml` and `uv.lock`).
 
 ## Prerequisites
 
@@ -45,16 +53,25 @@ Use [run_eval_containers.sh](./scripts/run_eval_containers.sh):
 
 ## How It Works
 
-1. Ensures `var/runs` and `var/sites/none` exist and exports the `BF_*` env vars required by
+1. Prints one line with the checkout's git commit and clean/dirty state (`CHECKOUT: commit=...
+   tree=...`), and saves it to `--out-dir/checkout.txt` on non-dry runs so every result can be
+   traced to its code. `--dry-run` validates arguments and prints the planned command without
+   calling Docker.
+2. Before any paid run, checks that `bug-finder:<version>` exists and compares `/app/pyproject.toml`
+   and `/app/uv.lock` from the image byte for byte against the checkout in a `--network none`
+   container with no keys or mounts. Stops with an error naming the file and telling you to run
+   `./bf build` if the image is missing, was built before those files were copied in, or differs
+   from the checkout (including edits to `pyproject.toml` that do not touch packages).
+3. Ensures `var/runs` and `var/sites/none` exist and exports the `BF_*` env vars required by
    `compose.yaml` (`BF_KEY_SOURCE=google`, `BF_FOLDER`, `BF_VERSION`, `BF_UID`, `BF_GID`,
    `BF_DOCKER_GID`, `BF_SITE=none`).
-2. Mounts `src/orchestrator/prompts`, `prompt_checks`, and `demo_app` read-only (`:ro`) over
-   `/app/...` so uncommitted changes run immediately without `./bf build`.
-3. When `--runs > 1`, pre-initializes the Compose network and `runner-socket` volume once with
+4. Mounts `src`, `prompt_checks`, and `demo_app` read-only (`:ro`) over `/app/...` so
+   uncommitted app, prompt, and dataset changes run immediately without `./bf build`.
+5. When `--runs > 1`, pre-initializes the Compose network and `runner-socket` volume once with
    `--entrypoint true bug-finder` before fanning out `N` background containers.
-4. Captures `free -h` before launch plus mid-run `docker stats --no-stream` and `free -h` at
+6. Captures `free -h` before launch plus mid-run `docker stats --no-stream` and `free -h` at
    `t+15s` when `--runs > 1` (each prompt-eval container uses roughly 127 MiB of its 1 GiB limit).
-5. Waits for all runs, runs `./bf stop` via an `EXIT` trap to remove the Compose network and
+7. Waits for all runs, runs `./bf stop` via an `EXIT` trap to remove the Compose network and
    `runner-socket` volume while preserving all logs in `--out-dir`, and prints:
    - exit code and duration summary,
    - per-prompt pass totals and percentages,

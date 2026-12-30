@@ -1,6 +1,6 @@
 # Bug Finder Orchestrator tech stack
 
-This document summarizes the languages, libraries, sandboxes, and planned integrations for the Bug Finder Orchestrator. Exact dependency pins and version ranges live in [pyproject.toml](../pyproject.toml) and `uv.lock`; architecture diagrams live in `docs/architecture_v2.png`.
+This document summarizes the languages, libraries, sandboxes, and planned integrations for the Bug Finder Orchestrator. Exact dependency pins and version ranges live in [pyproject.toml](../pyproject.toml) and `uv.lock`. For the containers in one picture, see [Architecture and boundaries](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries) in the wiki.
 
 ## Stack summary
 
@@ -14,13 +14,25 @@ This document summarizes the languages, libraries, sandboxes, and planned integr
 | Browser verification | Playwright + Chromium in disposable Docker containers | Per-attempt sandbox container | `docker/playwright-sandbox/Dockerfile`, [vps-sandbox-design.md](vps-sandbox-design.md) |
 | Secrets | Google Secret Manager (`google-auth[requests]`) or `.env` (`python-dotenv`) | Loaded into memory at startup | `src/orchestrator/keys.py`, [Keys](../README.md#keys) |
 | Tracing and logs | LangSmith (`@traceable`) + redacted append-only JSONL | Outside sandbox containers | `src/orchestrator/event_logger.py`, `redaction.py` |
-| Dev and checks | `pytest`, `ruff`, `pip-audit`, `pyyaml`, `playwright` | Local dev and CI | `[dependency-groups]` in `pyproject.toml` |
+| Dev and checks | `pytest`, `ruff`, `mypy`, `pip-audit`, `pyyaml`, `playwright` | Local dev and CI | `[dependency-groups]` in `pyproject.toml` |
 
 ## Model hosting and routing
 
 `src/orchestrator/models.py` centralizes client creation through LangChain's `init_chat_model(...)` with timeouts (`60s` for vision/triage, `120s` for coding) and `max_retries=2`. Default packages cover OpenAI, Google Gemini, Anthropic, OpenRouter, Kimi, Ollama, and Azure OpenAI; Groq and AWS Bedrock are optional extras (`uv sync --extra groq|bedrock|all`).
 
-Tier defaults (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`) and per-stage overrides (`<STAGE>_MODEL`) use `provider:model` syntax (bare names default to `openai:`). Container runs (`./bf`) read model choices from `config/models.env`, while keys (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LANGSMITH_API_KEY`) come from Google Secret Manager. Outside containers, `BF_KEY_SOURCE=env` loads keys and overrides from the shell or `.env`.
+Tier defaults (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`) and per-stage overrides (`<STAGE>_MODEL`) use `provider:model` syntax (bare names default to `openai:`). Container runs (`./bf`) read model choices from `config/models.env`, while keys come from Google Secret Manager. Outside containers, `BF_KEY_SOURCE=env` loads keys and overrides from the shell or `.env`.
+
+Each AI task looks for its model in this order: its own setting, its tier's setting, the older name `OPENAI_<TIER>_MODEL`, then the default in `models.py`.
+
+| AI task | Own setting | Tier |
+| --- | --- | --- |
+| Read the report | `EXTRACT_INTENT_MODEL` | `TRIAGE_MODEL` |
+| Read a report with a screenshot | None | `VISION_MODEL` |
+| Plan the page steps | `REPRODUCE_MODEL` | `TRIAGE_MODEL` |
+| Judge the failed step | `CLASSIFY_MODEL` | `TRIAGE_MODEL` |
+| Find the code | `INVESTIGATE_MODEL` | `TRIAGE_MODEL` |
+
+With a screenshot, `VISION_MODEL` replaces `EXTRACT_INTENT_MODEL`. No task uses `CODING_MODEL` yet, because it is for the fix stage.
 
 ## Agent orchestration, schemas, and retrieval
 
@@ -40,24 +52,15 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 
 ## Observability
 
-- **LangSmith:** `@traceable` wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. `compose.yaml` enables tracing by default and loads `LANGSMITH_API_KEY` from Google Secret Manager.
+- **LangSmith:** `@traceable` wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. `compose.yaml` enables tracing by default.
 - **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL lifecycle events (`stage_started`, `stage_completed`, `stage_failed`) outside the sandbox after passing payloads through `src/orchestrator/redaction.py`.
 
-## Environment variables
+## Settings
 
-See `.env.example` for non-container runs (`BF_KEY_SOURCE=env`) and `config/models.env` for container model choices. Core settings:
-
-| Variable | Purpose |
-| --- | --- |
-| `BF_KEY_SOURCE` | `google` (Secret Manager in containers) or `env` (shell / `.env`) |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (and other provider keys) | Model API authentication |
-| `VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`, `<STAGE>_MODEL` | Optional `provider:model` overrides |
-| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | LangSmith tracing configuration |
-| `PLAYWRIGHT_SANDBOX_IMAGE`, `PLAYWRIGHT_DOCKER_NETWORK` | Optional sandbox overrides for non-`./bf` runs |
-| `BF_COPIES`, `BF_IDENTITY_DIR` | `./bf` website copy count and identity directory |
+[Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings) lists the settings for `./bf`. For runs without containers, see the comments in `.env.example`.
 
 ## Planned (not yet in repo)
 
 - **Stage 4 fix verification:** Isolated edits in a detached `git worktree` or disposable container, replaying the failing check to verify `FAIL -> PASS`.
-- **External triggers and live UI:** FastAPI webhook receiver (behind Cloudflare Tunnel with HMAC and allowlist checks), Redis Streams queue/events, SSE server, and Live Timeline UI.
-- **Persistent memory:** Postgres with `pgvector` and `tsvector` behind an MCP server for episodic logs, semantic facts, and human-approved playbooks.
+- **External triggers and live UI:** Start a run from an outside event, and follow it on a live page.
+- **Persistent memory:** Remember earlier runs and the lessons that a person approved.

@@ -1,23 +1,23 @@
 ---
 name: verify-docs-sync
-description: Verify Bug Finder Orchestrator ONE-14 documentation integrity (relative links, anchors, stale terms, em dashes, and README.md sync vs origin/main) via the stdlib check_docs.py CLI. Use when checking or updating docs/vps-sandbox-design.md, docs/tech-stack.md, or docs/try-the-page-first.md.
+description: Verify the bug finder's current documentation (relative links, anchors, stale terms and em dashes) via the stdlib check_docs.py CLI. Use when checking or updating README.md, demo_app/feature_map.md or a page in docs/.
 ---
 
 # Verify Docs Sync
 
-Stdlib-only verification skill for the ONE-14 documentation set in this repository. Runs without network calls, containers, secrets, or live LLMs.
+Stdlib-only verification skill for the README, the demo shop's feature map and the current pages in `docs/`. Runs without network calls, containers, secrets, or live LLMs.
 
 ## Launch
 
-No server or daemon is started. Verification runs against the target git worktree with Python 3 and git installed:
+No server or daemon is started. Verification runs against the target git worktree with Python 3 installed:
 
 ```bash
 export REPO_ROOT="$(git rev-parse --show-toplevel)"
-export EVIDENCE_DIR="/home/dev/.local/share/bug-finder-verification-evidence/ONE-14"
+export EVIDENCE_DIR="$(mktemp -d /tmp/docs-check-XXXXXX)"
 mkdir -p "$EVIDENCE_DIR"
 ```
 
-Ready means `python3`, `git`, and the helper script exist and `origin/main` resolves. Because checks are read-only, runs are safe to execute side by side when each uses its own temp files under `/tmp/`.
+Ready means `python3` and the helper script exist. Because checks are read-only, runs are safe to execute side by side when each uses its own temp files under `/tmp/`.
 
 ## Doctor
 
@@ -25,7 +25,6 @@ Single read-only readiness check before driving:
 
 ```bash
 python3 --version \
-  && git -C "$REPO_ROOT" rev-parse --verify origin/main \
   && test -x "$REPO_ROOT/.agents/skills/verify-docs-sync/scripts/check_docs.py" \
   && test -f "$REPO_ROOT/docs/vps-sandbox-design.md" \
   && test -f "$REPO_ROOT/docs/tech-stack.md" \
@@ -37,12 +36,11 @@ Exit `0` means the checkout is worth driving.
 
 ## Drive
 
-Run the full integrity check across the ONE-14 docs and `README.md` vs `origin/main`:
+Run the full integrity check:
 
 ```bash
 python3 "$REPO_ROOT/.agents/skills/verify-docs-sync/scripts/check_docs.py" \
   --repo-root "$REPO_ROOT" \
-  --base-ref origin/main \
   | tee "$EVIDENCE_DIR/check_output.txt"
 ```
 
@@ -59,7 +57,6 @@ set +e
 python3 "$REPO_ROOT/.agents/skills/verify-docs-sync/scripts/check_docs.py" \
   --repo-root "$REPO_ROOT" \
   --docs "$TMP_BAD" \
-  --skip-readme-check \
   >"$EVIDENCE_DIR/negative_probe.txt" 2>&1
 PROBE_RC=$?
 set -e
@@ -71,9 +68,9 @@ See [features/README.md](features/README.md) and [features/docs-integrity.md](fe
 
 ## Evidence
 
-Store proof artifacts in `/home/dev/.local/share/bug-finder-verification-evidence/ONE-14/`:
+Store proof artifacts in `$EVIDENCE_DIR`:
 
-- `check_output.txt`: full stdout of `check_docs.py` on the real worktree docs (`[PASS]` for all four checks and exit `0`).
+- `check_output.txt`: full stdout of `check_docs.py` on the real worktree docs (`[PASS]` for all three checks and exit `0`).
 - `negative_probe.txt`: stdout/stderr plus `negative_probe_exit_code=1` from running the exact same checker on a seeded bad file in `/tmp/`.
 - `summary.txt`: recorded commit SHA, branch, check counts, exit codes, and artifact paths.
 
@@ -81,7 +78,6 @@ Proof standards:
 
 - Exercise the real `check_docs.py` CLI rather than ad-hoc greps.
 - Capture both positive (`exit 0`) and negative (`exit 1`) outcomes.
-- Confirm the `README.md` check uses `git diff --name-only origin/main -- README.md` directly against the repo.
 - No mocks, no network access, no edits to repo docs during verification.
 
 ## Cleanup
@@ -100,6 +96,5 @@ After cleanup, verify `check_output.txt`, `negative_probe.txt`, and `summary.txt
 - `scripts/check_docs.py` (executable, stdlib only):
   - Default run: `python3 .agents/skills/verify-docs-sync/scripts/check_docs.py --repo-root .`
   - JSON output: `python3 .agents/skills/verify-docs-sync/scripts/check_docs.py --repo-root . --json`
-  - Targeted probe: `python3 .agents/skills/verify-docs-sync/scripts/check_docs.py --repo-root . --docs /tmp/probe.md --skip-readme-check`
-  - Custom base ref: `--base-ref <git-ref>` (default `origin/main`)
+  - Targeted probe: `python3 .agents/skills/verify-docs-sync/scripts/check_docs.py --repo-root . --docs /tmp/probe.md`
   - Exit codes: `0` when all enabled checks pass, `1` when any check fails.
