@@ -69,6 +69,19 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
 cd "$REPO_ROOT"
 
+if GIT_COMMIT="$(git rev-parse --short=12 HEAD 2>/dev/null)"; then
+  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+    GIT_DIRTY="dirty"
+  else
+    GIT_DIRTY="clean"
+  fi
+else
+  GIT_COMMIT="unknown"
+  GIT_DIRTY="unknown"
+fi
+CHECKOUT_INFO="CHECKOUT: commit=${GIT_COMMIT} tree=${GIT_DIRTY}"
+echo "$CHECKOUT_INFO"
+
 CHECK_ARGS=(-m prompt_checks.run_checks --prompt "$PROMPT" --local)
 if [[ -n "$COMPARE_FROM" ]]; then
   CHECK_ARGS+=(--compare "$COMPARE_FROM" "$COMPARE_TO")
@@ -83,7 +96,7 @@ fi
 COMPOSE_CMD=(
   docker compose --profile run run --rm -T --no-deps
   -e PYTHONPATH=/app
-  -v "$REPO_ROOT/src/orchestrator/prompts:/app/src/orchestrator/prompts:ro"
+  -v "$REPO_ROOT/src:/app/src:ro"
   -v "$REPO_ROOT/prompt_checks:/app/prompt_checks:ro"
   -v "$REPO_ROOT/demo_app:/app/demo_app:ro"
   --entrypoint python bug-finder
@@ -102,19 +115,37 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
+docker info --format '{{.ServerVersion}}' >/dev/null || { echo "Docker daemon is not reachable" >&2; exit 1; }
+
+export BF_UID="$(id -u)"
+export BF_GID="$(id -g)"
+export BF_FOLDER="$(sha256sum <<< "$REPO_ROOT" | cut -c1-8)"
+export BF_VERSION="$BF_FOLDER"
+
+IMAGE="bug-finder:${BF_VERSION}"
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "Missing Docker image ${IMAGE}. Run ./bf build first." >&2
+  exit 1
+fi
+
+for dep_file in pyproject.toml uv.lock; do
+  if ! docker run --rm --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges:true --entrypoint cat "$IMAGE" "/app/${dep_file}" \
+      2>/dev/null | cmp -s - "$REPO_ROOT/${dep_file}"; then
+    echo "Docker image ${IMAGE} is missing or out of date for ${dep_file}. Run ./bf build first." >&2
+    exit 1
+  fi
+done
+
 export BF_IDENTITY_DIR="${BF_IDENTITY_DIR:-$HOME/.config/bug-finder-identity}"
 [[ -d "$BF_IDENTITY_DIR" ]] || { echo "Missing BF_IDENTITY_DIR: $BF_IDENTITY_DIR" >&2; exit 1; }
-docker info --format '{{.ServerVersion}}' >/dev/null || { echo "Docker daemon is not reachable" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR" var/runs var/sites/none
 OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+printf '%s\n' "$CHECKOUT_INFO" > "$OUT_DIR/checkout.txt"
 
 export BF_RUNS_DIR="$(cd var/runs && pwd -P)"
-export BF_UID="$(id -u)"
-export BF_GID="$(id -g)"
 export BF_DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
-export BF_FOLDER="$(sha256sum <<< "$REPO_ROOT" | cut -c1-8)"
-export BF_VERSION="$BF_FOLDER"
 export BF_SITE="none"
 export BF_SITE_DIR="$(cd var/sites/none && pwd -P)"
 export BF_KEY_SOURCE=google
