@@ -6,6 +6,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 
 | To learn about | Read |
 |---|---|
+| What we are building, for whom, and the principles behind it | [product.md](product.md) |
 | Setup, keys and the first run | [README](../README.md) |
 | The steps of a run, every command, common errors | [Wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) |
 | Libraries, model choices and settings | [tech-stack.md](tech-stack.md) |
