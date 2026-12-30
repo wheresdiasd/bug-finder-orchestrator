@@ -36,7 +36,12 @@ Here we ask the real AI questions we already know the answers to, and count how 
 
 ## Demo shop
 
-`demo_app/` is a tiny shop with a bug we put there on purpose: the promo code `SAVE20` should take 20% off, but the total never changes. We know the bug, so we can tell whether the bug finder gets it right. Don't fix it.
+`demo_app/` is a tiny shop with a bug we put there on purpose: the promo code `SAVE20` should take 20% off, but the total never changes. Don't fix it. We use the shop to test four parts of the bug finder:
+
+- **Planning the steps:** does the AI plan to enter the code, apply it, and check the total? Asked about something the shop doesn't have, does it say so?
+- **Trying them in the browser:** is the failure caught and saved?
+- **Finding the code:** does the AI name `server.py`, where the bug is?
+- **The whole run:** does a bug report about the shop end with the right answer?
 
 ## Skills that check the rest
 
