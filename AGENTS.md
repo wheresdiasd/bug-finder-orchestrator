@@ -26,7 +26,7 @@ Build for one website and one environment. More websites, more environments and 
 
 ## Say what a test proved
 
-Name what was real and what was replaced. Call a test "end-to-end" only when it used the real outside services.
+Name what was real, what ran in a test mode, and what was replaced. Call a test "end-to-end" only when every outside service was the real one. A test account counts as real. If one service was in a test mode that always passes, say so in the same sentence.
 
 ## Safety limits
 

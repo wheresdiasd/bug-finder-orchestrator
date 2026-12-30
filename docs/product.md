@@ -1,6 +1,6 @@
 # What we are building
 
-This page describes the product: who it is for, what they do with it, and what matters most. If the code or another page disagrees with this one, this one is right. Only the product owner changes it.
+This page describes the product: who it is for, what they do with it, and what matters most. If the code or another page disagrees with this one, this one is right. Only the product owner changes what we build and why. When your pull request finishes something, update its row under "Today" or "Now".
 
 ## The problem
 
@@ -40,7 +40,7 @@ Every report answers these questions, so that the team can track problems and le
 | When was it introduced, and by which change? | Not built |
 | What should we learn from it? | Not built |
 
-If we do not know an answer, the report says so. It never guesses.
+If we do not know an answer, the report says so. It never guesses. For example, the last change to a line is not always the change that introduced the problem. To prove that, the same browser test must pass before the change and fail after it.
 
 ## Now and later
 
@@ -61,5 +61,5 @@ Build only the "now" column unless the user asks for more. Two habits keep "late
 Ask the user. Do not choose for them.
 
 - Which kind of team is the first outside customer.
-- Where a customer's knowledge base is stored, and who can read it.
+- Where a customer's knowledge base and website settings are stored, and who can read them. This repository is public, so they cannot go here.
 - Whether we only propose the fix or also open a pull request with it.

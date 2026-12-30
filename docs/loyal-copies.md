@@ -4,12 +4,14 @@ A copy must behave as the live website does. [What we are building](product.md#w
 
 ## Plan a copy
 
-1. **Read what production runs.** Find the build command, the server code and the settings that the deployment uses. The development command is usually different.
+1. **Read what production runs.** Find the build command, the server code and the settings that the deployment uses. The development command is usually different. Note the web address too, because redirects and links in emails can depend on it.
 2. **List the outside services.** Search the website's code for every address that the page or its server calls. Note whether each one is needed to build or to run.
-3. **Decide how each service stays real.** Use the real service with a test account. Allow only its address, for only the container that calls it.
+3. **Decide how each service stays real.** Use the real service with a test account. Allow only its address, for only the container that calls it. Check which database a staging setup uses before you reuse it.
 4. **Split the parts.** Give each container only the access, keys and files that it needs.
 5. **Compare the copy with the live site.** Check the page's HTML, its redirects, its headers, and one full visit through the feature.
 6. **Write down every difference.** Say what each one hides. Ask the user before you accept it.
+
+Some services cannot be fully real in an automated test. The real Turnstile check exists to stop automated browsers, so a test uses Cloudflare's test keys, which always pass. That is a difference to write down in step 6.
 
 An outside service that we cannot reach is a setup problem. Never report it as a bug in the website.
 
@@ -47,5 +49,7 @@ A loyal copy still needs protection, because it runs next to a browser script th
 
 - Allow named addresses only. Refuse and record everything else, including the server that runs the containers and its private network.
 - Use test accounts, never production keys or the production database.
+- Give the browser its own access. Today it shares the website's network, so once the website has internet, a browser script could call the same services.
+- Send test emails only to addresses that belong to the test account. A bug report must never make us email a stranger.
 - The bug report and the AI can never change the list of allowed addresses.
 - The `runner` container controls Docker, so it needs no internet and no keys. This does not affect loyalty, because it is not part of the website.
