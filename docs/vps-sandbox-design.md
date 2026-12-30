@@ -2,6 +2,8 @@
 
 This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, isolating them from host secrets, networks, and filesystems.
 
+> **The network limits below are changing.** They describe the code today. They break the rule that [a copy must behave as production does](product.md#2-core-invariant-production-fidelity-first), so do not use them as a reason to keep a website offline. See [known gaps](fidelity-check.md#known-gaps).
+
 ## 1. Trust Boundaries
 
 The orchestrator never runs Playwright scripts directly on the host or in its own container. Model API calls are outbound HTTPS requests made only by the orchestrator.

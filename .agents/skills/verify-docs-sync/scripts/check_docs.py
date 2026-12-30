@@ -13,7 +13,11 @@ from urllib.parse import unquote
 
 DEFAULT_DOCS: tuple[str, ...] = (
     "README.md",
+    "AGENTS.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
     "docs/README.md",
+    "docs/product.md",
+    "docs/fidelity-check.md",
     "docs/testing.md",
     "docs/feature_map.template.md",
     "demo_app/feature_map.md",

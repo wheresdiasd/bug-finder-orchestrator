@@ -18,7 +18,7 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 
 - Example: the mocked model plans the steps and the mocked browser says they all worked. The run must end with "not reproduced", without calling the model again.
 
-**Safety tests** check that nobody has loosened the limits on what the app can reach. If one fails, fix your change, not the test.
+**Safety tests** check that nobody has loosened the limits on what the app can reach. If one fails, fix your change, not the test. The one exception is a network limit that [the product definition](product.md#2-core-invariant-production-fidelity-first) rules out and the user agreed to change.
 
 - Example: someone gives the container that holds the keys control of Docker too. The test fails.
 
@@ -56,5 +56,6 @@ An AI coding agent can run these for you:
 
 ## What we don't cover
 
+- The website copy is not the live site yet, so a test that passes on it does not prove that the feature works in production. [Known gaps](fidelity-check.md#known-gaps) lists the differences.
 - GitHub never asks the real AI, so a worse prompt can still pass there.
 - The stress test only covers two websites.
