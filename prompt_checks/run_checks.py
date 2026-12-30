@@ -33,6 +33,7 @@ from src.orchestrator.keys import load_keys
 from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
+from src.orchestrator.tracing import disable_tracing
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,6 +86,7 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+@disable_tracing()
 def run_local_checks(
     prompt_id: str,
     spec: PromptSpec,
