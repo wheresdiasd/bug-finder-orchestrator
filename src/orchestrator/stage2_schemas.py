@@ -1,10 +1,17 @@
 """Pydantic schemas and enums for Stage 2: the page steps, the judgement, and the code behind a failure."""
 
+from __future__ import annotations
+
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.orchestrator.event_logger import safe_error_text
+from src.orchestrator.redaction import hide_secrets
+from src.orchestrator.schemas import StageName
 from src.sandbox.results import ReproOutcome, ReproProof
+
+_MAX_STAGE_ERROR_CHARS = 1000
 
 
 class TriageTag(str, Enum):
@@ -90,7 +97,8 @@ class WayResult(BaseModel):
         """Return the way with the result of each step."""
         if self.proof.outcome == ReproOutcome.PASSED:
             return f"{self.label}: every step worked ({'; '.join(self.steps)})"
-        why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")[:200]
+        raw_why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")
+        why = str(hide_secrets(raw_why))[:200]
         if self.failed_step is None:
             return f"{self.label}: could not be tried ({why})"
         worked = "; ".join(self.steps[: self.failed_step]) or "none"
@@ -131,3 +139,26 @@ class CodeCause(BaseModel):
         description="Only code that must change to fix the failed step, most likely first. Empty when it was not found.",
     )
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
+
+
+class StageFailure(BaseModel):
+    """A recoverable model, transport, or parsing failure recorded when a stage stops early."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stage: StageName
+    error_type: str
+    error: str
+
+    @field_validator("error", mode="after")
+    @classmethod
+    def _redact_error(cls, value: str) -> str:
+        text = str(hide_secrets(value)).strip()
+        if len(text) > _MAX_STAGE_ERROR_CHARS:
+            return f"{text[:_MAX_STAGE_ERROR_CHARS]}...[truncated]"
+        return text
+
+    @classmethod
+    def from_exception(cls, stage: StageName, exc: Exception) -> StageFailure:
+        """Build a redacted failure record from a caught stage exception."""
+        return cls(stage=stage, error_type=type(exc).__name__, error=safe_error_text(exc))

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import traceback
 from typing import Any, Callable
 
 from langsmith import traceable
 from langsmith.utils import ContextThreadPoolExecutor
 
-from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.event_logger import EventLogger, safe_error_text
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.models import get_model, structured_output
@@ -125,11 +126,26 @@ def run_reproduce(
         state["repro_history"] += [way.model_dump(mode="json") for way in ways]
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": type(exc).__name__,
+            "error": safe_error_text(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
+        })
         raise
 
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
-        "plan": plan.model_dump(mode="json"),
-        "ways": [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways],
-    })
+    logged_ways = [{"result": way.describe(), "outcome": way.proof.outcome.value, "attempt": way.proof.attempt} for way in ways]
+    shown = Stage2Result(ways=ways).shown
+    if rejected is not None and rejected.diagnosis is not None and shown is not None and shown.proof.outcome == ReproOutcome.ENV_ERROR:
+        state["status"] = RunStatus.FAILED
+        _log(logger, run_id, EventType.STAGE_FAILED, {
+            "error_type": "EnvironmentError",
+            "error": shown.proof.error or "Browser run failed with env_error.",
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
+    else:
+        _log(logger, run_id, EventType.STAGE_COMPLETED, {
+            "plan": plan.model_dump(mode="json"),
+            "ways": logged_ways,
+        })
     return ways or plan.cannot_test
