@@ -22,7 +22,7 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 
 - Example: someone gives the container that holds the keys control of Docker too. The test fails.
 
-**Browser and Docker tests** use a real browser and real containers, to catch what mocks would miss. They can fail on a slow computer, so try again first.
+**Browser and Docker tests** use a real browser and real containers. A mocked browser only does what we tell it to, so it can't show that the real one opens the page, clicks, and saves a screenshot. They can fail on a slow computer, so try again first.
 
 - Browser example: a real browser types `SAVE20` in the [demo shop](#demo-shop). The total must become $80 but doesn't, so the failure must be saved with a screenshot and the server error.
 - Docker example: two bug finders run on one computer and one stops. The other one's browser test must keep running.
