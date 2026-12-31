@@ -120,7 +120,17 @@ def load_prompt(
             f"got {meta['id']}@{meta['version']}"
         )
     content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
-    return PromptSpec(**meta, content_hash=content_hash, body=body, path=str(path))
+    return PromptSpec(
+        id=meta["id"],
+        stage=meta["stage"],
+        version=meta["version"],
+        domain=meta["domain"],
+        output_schema=meta["output_schema"],
+        responsibility=meta["responsibility"],
+        content_hash=content_hash,
+        body=body,
+        path=str(path),
+    )
 
 
 def diff_prompts(
