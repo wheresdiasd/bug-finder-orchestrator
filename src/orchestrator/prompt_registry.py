@@ -71,21 +71,33 @@ def _parse_frontmatter(raw: str, path: Path) -> tuple[dict[str, str], str]:
     return meta, body
 
 
+def _read_manifest(prompts_dir: Path) -> object:
+    return json.loads((prompts_dir / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _manifest_entries(found: object, prompts_dir: Path) -> dict[str, object]:
+    if not isinstance(found, dict):
+        raise ValueError(
+            f"{prompts_dir / 'manifest.json'} must hold a JSON object that maps each prompt ID to its active version."
+        )
+    return found
+
+
+def _text_version(prompt_id: str, version: object, prompts_dir: Path) -> str:
+    if not isinstance(version, str):
+        raise ValueError(
+            f"{prompts_dir / 'manifest.json'}: the active version of {prompt_id!r} must be text such as \"v1\"."
+        )
+    return version
+
+
 def load_manifest(prompts_dir: Path = PROMPTS_DIR) -> dict[str, str]:
     """Load active prompt version pointers from manifest.json.
 
     Raises ValueError when the file is not a JSON object that maps each prompt ID to a version in text.
     """
-    path = prompts_dir / "manifest.json"
-    found: object = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(found, dict):
-        raise ValueError(f"{path} must hold a JSON object that maps each prompt ID to its active version.")
-    manifest: dict[str, str] = {}
-    for prompt_id, version in found.items():
-        if not isinstance(version, str):
-            raise ValueError(f"{path}: the active version of {prompt_id!r} must be text such as \"v1\".")
-        manifest[prompt_id] = version
-    return manifest
+    entries = _manifest_entries(_read_manifest(prompts_dir), prompts_dir)
+    return {prompt_id: _text_version(prompt_id, version, prompts_dir) for prompt_id, version in entries.items()}
 
 
 def list_prompts(prompts_dir: Path = PROMPTS_DIR) -> dict[str, list[str]]:
@@ -103,11 +115,14 @@ def load_prompt(
     prompt_id: str, version: str | None = None, prompts_dir: Path = PROMPTS_DIR
 ) -> PromptSpec:
     """Load and validate an immutable prompt file (defaults to manifest active version)."""
-    manifest = load_manifest(prompts_dir)
+    # The manifest is read even when a version is given, as it always was: without a manifest that
+    # parses, no prompt loads. Its shape is checked only for the one entry that a load takes from it.
+    found = _read_manifest(prompts_dir)
     if version is None:
-        if prompt_id not in manifest:
+        entries = _manifest_entries(found, prompts_dir)
+        if prompt_id not in entries:
             raise KeyError(f"Prompt {prompt_id!r} not found in manifest.json")
-        version = manifest[prompt_id]
+        version = _text_version(prompt_id, entries[prompt_id], prompts_dir)
 
     path = prompts_dir / prompt_id / f"{version}.md"
     if not path.is_file():

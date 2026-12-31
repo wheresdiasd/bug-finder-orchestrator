@@ -113,3 +113,28 @@ def test_prompt_loader_rejects_missing_or_mismatched_metadata(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="metadata mismatch"):
         load_prompt("bad_prompt", version="v1", prompts_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("manifest", "problem"),
+    [
+        ('["sample_prompt"]', "must hold a JSON object"),
+        ('"sample_prompt"', "must hold a JSON object"),
+        ('{"sample_prompt": 1}', "the active version of 'sample_prompt' must be text"),
+        ('{"sample_prompt": null}', "the active version of 'sample_prompt' must be text"),
+    ],
+)
+def test_a_manifest_of_the_wrong_shape_is_refused_where_it_is_read(
+    tmp_path: Path, manifest: str, problem: str
+) -> None:
+    """A version that is not text must not travel on and fail later as a missing file named `1.md`."""
+    (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
+    (tmp_path / "sample_prompt").mkdir()
+    for call in (
+        lambda: load_manifest(tmp_path),
+        lambda: load_prompt("sample_prompt", prompts_dir=tmp_path),
+        lambda: prompt_cli_main(["--prompts-dir", str(tmp_path), "list"]),
+    ):
+        with pytest.raises(ValueError, match=problem) as refused:
+            call()
+        assert "manifest.json" in str(refused.value)
