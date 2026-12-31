@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from enum import Enum
 import json
 from pathlib import Path
 import sys
@@ -30,10 +31,6 @@ def write_stderr(text: str) -> None:
         pass
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 class EventLogger:
     """Writes structured pipeline lifecycle events as JSONL lines."""
 
@@ -48,24 +45,23 @@ class EventLogger:
         stage: StageName,
         event: EventType,
         payload: dict[str, JsonValue] | None = None,
-    ) -> dict[str, JsonValue]:
-        """Append one stage event to the JSONL log file."""
-        record: dict[str, JsonValue] = {
-            "ts": _now(),
-            "run_id": run_id,
-            "stage": stage.value,
-            "event": event.value,
-            "payload": payload or {},
-        }
-        self._append(record)
-        return record
+    ) -> dict[str, object]:
+        """Append one stage event to the JSONL log file, and return the record."""
+        return self._append(run_id, stage, event, payload or {})
 
     def log_usage(self, run_id: str, models: dict[str, UsageMetadata]) -> None:
         """Append what the whole run used from each model. It belongs to no stage."""
-        self._append({"ts": _now(), "run_id": run_id, "stage": "run", "event": "usage", "payload": {"models": models}})
+        self._append(run_id, "run", "usage", {"models": models})
 
-    def _append(self, record: Mapping[str, object]) -> None:
-        """Write one line. The record is only handed to hide_secrets and json.dumps."""
+    def _append(self, run_id: str, stage: str, event: str, payload: Mapping[str, object]) -> dict[str, object]:
+        record: dict[str, object] = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "run_id": run_id,
+            # A StageName or EventType is written as its value, and any other text as it is.
+            "stage": stage.value if isinstance(stage, Enum) else stage,
+            "event": event.value if isinstance(event, Enum) else event,
+            "payload": payload,
+        }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as handle:
@@ -74,6 +70,7 @@ class EventLogger:
             if not self._warned:
                 self._warned = True
                 write_stderr(f"Warning: could not write event log {self.path}: {hide_secrets_in_text(safe_error_text(exc))}\n")
+        return record
 
 
 def log_stage(
