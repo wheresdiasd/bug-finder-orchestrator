@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from langsmith.evaluation import EvaluationResult
 
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, sync_langsmith_dataset
@@ -336,8 +337,8 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
                     "run": SimpleNamespace(error=None, start_time=t0, end_time=t1),
                     "evaluation_results": {
                         "results": [
-                            {"key": "pass", "score": 1.0, "comment": ""},
-                            {"key": "status_exact", "score": 1.0},
+                            EvaluationResult(key="pass", score=1.0, comment=""),
+                            EvaluationResult(key="status_exact", score=1.0),
                         ]
                     },
                 }
