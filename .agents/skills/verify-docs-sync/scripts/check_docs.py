@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import unquote
 
 DEFAULT_DOCS: tuple[str, ...] = (
+    "AGENTS.md",
     "README.md",
     "docs/README.md",
     "docs/product.md",
