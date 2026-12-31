@@ -15,7 +15,7 @@ dependencies = [
 	"langchain-openai>=1.4.1,<2.0",
 	"langgraph>=1.0.0,<2.0",
 	"langsmith>=0.18.0,<=0.18.3",
-	"pydantic>=2.9.0",
+	"pydantic>=2.12.0",
 	"python-dotenv>=1.0.1",
 ]
 
@@ -48,7 +48,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B", "TID251"]
-# Pre-existing on main (avoid unrelated churn): B905 in src/sandbox/launch.py:114,
+# Pre-existing on main (avoid unrelated churn): B905 in src/sandbox/launch.py:141,
 # E702 in tests/test_pr_human_review.py:82,86,89.
 ignore = ["B905", "E702"]
 
@@ -81,37 +81,6 @@ disable_error_code = ["prop-decorator"]
 [[tool.mypy.overrides]]
 module = ["langsmith.*"]
 implicit_reexport = true
-
-# Not converted yet: one entry for each module. Delete a module's entry when it passes without it.
-[[tool.mypy.overrides]]
-module = ["src.sandbox.container_entry"]
-disallow_any_explicit = false
-disable_error_code = ["possibly-undefined"]
-
-[[tool.mypy.overrides]]
-module = ["src.sandbox.runner_client"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["src.sandbox.runner_service"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.checks"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.datasets"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.run_checks"]
-disallow_any_explicit = false
-disallow_any_decorated = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.targets"]
-disallow_any_explicit = false
 
 [tool.uv]
 package = false

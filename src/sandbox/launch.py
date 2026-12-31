@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import IO, Callable
+from typing import IO, Callable, NamedTuple
 
 DEFAULT_SANDBOX_IMAGE = "bug-finder-playwright-sandbox:latest"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 30
@@ -16,6 +16,32 @@ SELF_STOP_SECONDS = DEFAULT_MAX_TIMEOUT_SECONDS + 30
 POLL_INTERVAL_SECONDS = 0.5
 MAX_RESULT_FILE_BYTES = 200 * 1024 * 1024
 MAX_OUTPUT_BYTES = 16 * 1024
+
+
+class ContainerResult(NamedTuple):
+    """What one finished browser test gives back.
+
+    The runner sends it to the bug finder as one JSON object. The field names are the keys of that
+    object, in this order, so both ends take the names from here.
+    """
+
+    exit_code: int
+    stdout: str
+    stderr: str
+    timeout_error: str | None
+
+
+class RunRequest(NamedTuple):
+    """The one line the bug finder sends to the runner. The field names are its JSON keys, in this order."""
+
+    action: str
+    run_id: str
+    attempt: int
+    script: str
+
+
+# The key of the runner's other reply, which gives the reason it ran nothing.
+REFUSED = "refused"
 
 
 def _default_docker_user() -> str:
@@ -79,6 +105,7 @@ def build_docker_command(
 
 def _keep_tail(stream: IO[bytes], tail: bytearray) -> None:
     """Drain a pipe so a chatty test never blocks, keeping only the last part."""
+    # Popen's pipes are buffered readers, which have read1, but the library's types call them IO[bytes].
     while chunk := stream.read1(65536):  # type: ignore[attr-defined]
         tail += chunk
         del tail[:-MAX_OUTPUT_BYTES]
@@ -102,7 +129,7 @@ def _run_with_heartbeat(
     max_timeout: float,
     poll_interval: float,
     should_stop: Callable[[], str | None] | None = None,
-) -> tuple[int, str, str, str | None]:
+) -> ContainerResult:
     """Run subprocess while resetting inactivity timer on .heartbeat file updates.
 
     should_stop is checked on every poll and returns a reason to end the test early.
@@ -137,10 +164,10 @@ def _run_with_heartbeat(
             reason = f"Playwright container exceeded hard safety cap ({max_timeout}s)."
         if reason is not None:
             _kill(proc, container_name)
-            return 3, "", "", reason
+            return ContainerResult(exit_code=3, stdout="", stderr="", timeout_error=reason)
         time.sleep(poll_interval)
 
     for reader in readers:
         reader.join(timeout=5)
     stdout, stderr = (bytes(tail).decode("utf-8", errors="replace") for tail in tails)
-    return int(proc.returncode), stdout, stderr, None
+    return ContainerResult(exit_code=int(proc.returncode), stdout=stdout, stderr=stderr, timeout_error=None)

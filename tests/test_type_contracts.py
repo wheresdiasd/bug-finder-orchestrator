@@ -210,6 +210,135 @@ def right(argv: list[str]) -> str:
     args = build_parser().parse_args(argv, namespace=_Args())
     return diff_prompts(args.prompt_id, args.from_version, args.to_version, prompts_dir=args.prompts_dir)
 """,
+    "a_runner_reply_is_read_by_its_field_names": """
+from pathlib import Path
+from src.sandbox.launch import ContainerResult
+from src.sandbox.runner_client import request
+
+def wrong(folder: Path, script: str) -> bool:
+    return request("run", folder, script)["exit_cod"] == 0  # rejected: call-overload
+
+def wrong_name(done: ContainerResult) -> str:
+    return done.std_err or done.stdout  # rejected: attr-defined
+
+def wrong_count(code: int, output: str, errors: str) -> ContainerResult:
+    return ContainerResult(exit_code=code, stdout=output, stderr=errors)  # rejected: call-arg
+
+def right(folder: Path, script: str) -> ContainerResult:
+    done = request("run", folder, script)
+    return ContainerResult(exit_code=done.exit_code, stdout=done.stdout, stderr=done.stderr, timeout_error=None)
+""",
+    "the_runner_reads_only_a_setting_that_main_loads": """
+import queue
+from src.sandbox.runner_service import Settings, handle_request
+
+def wrong(raw: bytes, free: queue.SimpleQueue[str]) -> None:
+    handle_request(raw, {"BF_RUNS_DIR": "/runs", "BF_TARGET_URL": "http://site/", "BF_SANDBOX_IMAGE": "image"}, free)  # rejected: typeddict-item
+
+def wrong_name(settings: Settings) -> str:
+    return settings["BF_IMAGE"]  # rejected: typeddict-item
+
+def right(raw: bytes, free: queue.SimpleQueue[str], settings: Settings) -> str:
+    handle_request(raw, {"BF_RUNS_DIR": "/runs", "BF_TARGET_URL": "http://site/", "BF_SANDBOX_IMAGE": "image", "BF_WEBSITE": "site"}, free)
+    return settings["BF_SANDBOX_IMAGE"]
+""",
+    "only_a_checked_run_id_names_a_folder": """
+from pathlib import Path
+from src.sandbox.runner_service import parse_request, prepare_attempt
+
+def wrong(runs: Path, unchecked: str, script: str) -> Path:
+    return prepare_attempt(runs, unchecked, 1, script)  # rejected: arg-type
+
+def swapped(runs: Path, raw: bytes) -> Path:
+    run_id, attempt, script = parse_request(raw)
+    return prepare_attempt(runs, script, attempt, run_id)  # rejected: arg-type
+
+def right(runs: Path, raw: bytes) -> Path:
+    run_id, attempt, script = parse_request(raw)
+    return prepare_attempt(runs, run_id, attempt, script)
+""",
+    "a_playwright_call_in_the_browser_container_is_checked": """
+from pathlib import Path
+from playwright.sync_api import Page, Playwright
+from src.sandbox.container_entry import _launch_browser, _load_repro_fn
+
+def wrong(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+    _launch_browser(playwright).new_contxt()  # rejected: attr-defined
+    _load_repro_fn(script)(target_url, page)  # rejected: arg-type
+
+def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+    _launch_browser(playwright).new_context()
+    _load_repro_fn(script)(page, target_url)
+""",
+    "a_check_reads_only_names_that_its_stage_writes": """
+from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
+
+def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+    guessed = answer.intent.possible_failures.strip()  # rejected: attr-defined
+    return bool(guessed) and judged.diagnosis.confidence >= 0.6  # rejected: union-attr
+
+def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+    guessed = answer.intent.possible_failure.strip()
+    return bool(guessed) and judged.diagnosis is not None and judged.diagnosis.confidence >= 0.6
+""",
+    "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
+from prompt_checks.checks import CheckResult, DiagnosisAnswer, IntentAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
+from prompt_checks.datasets import DiagnosisExpected, IntentExpected, PlanExpected
+
+def wrong(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+    return check_extract_bug_intent(answer, expected)  # rejected: arg-type
+
+def wrong_answer(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+    return check_classify_bug_diagnosis(answer, expected)  # rejected: arg-type
+
+def wrong_expectation(expected: PlanExpected) -> bool:
+    return "#total" in expected.must_chek  # rejected: attr-defined
+
+def right(answer: IntentAnswer, judged: DiagnosisAnswer, intent: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
+    return check_extract_bug_intent(answer, intent).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
+""",
+    "a_prompt_name_is_one_of_the_listed_names_and_each_has_a_branch": """
+from prompt_checks.checks import CheckResult, check_case
+from prompt_checks.datasets import CheckCase, PromptId, load_dataset, unsupported
+
+def wrong() -> list[CheckCase]:
+    return load_dataset("plan_page_step")  # rejected: arg-type
+
+def wrong_check(case: CheckCase) -> CheckResult:
+    return check_case("classify_bug_diagnoses", {}, case.expected)  # rejected: arg-type
+
+def wrong_branches(prompt_id: PromptId) -> str:
+    match prompt_id:
+        case "extract_bug_intent" | "plan_page_steps" | "classify_bug_diagnosis":
+            return "has a stage"
+        case _:
+            unsupported(prompt_id)  # rejected: arg-type
+
+def right(prompt_id: PromptId) -> str:
+    load_dataset("plan_page_steps")
+    match prompt_id:
+        case "extract_bug_intent" | "plan_page_steps" | "classify_bug_diagnosis" | "investigate_codebase":
+            return "has a stage"
+        case _:
+            unsupported(prompt_id)
+""",
+    "a_langsmith_row_is_read_by_the_names_langsmith_declares": """
+from langsmith.evaluation._runner import ExperimentResultRow
+
+def wrong(row: ExperimentResultRow) -> str | None:
+    return row["run"].err  # rejected: attr-defined
+
+def wrong_time(row: ExperimentResultRow) -> float:
+    return (row["run"].end_time - row["run"].start_time).total_seconds()  # rejected: operator
+
+def wrong_score(row: ExperimentResultRow) -> list[float]:
+    return [float(item.score) for item in row["evaluation_result"]["results"]]  # rejected: typeddict-item
+
+def right(row: ExperimentResultRow) -> tuple[str | None, float, list[float]]:
+    run = row["run"]
+    seconds = (run.end_time - run.start_time).total_seconds() if run.end_time is not None else 0.0
+    return run.error, seconds, [float(item.score) for item in row["evaluation_results"]["results"] if item.score is not None]
+""",
 }
 
 
