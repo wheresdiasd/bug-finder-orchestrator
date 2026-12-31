@@ -111,6 +111,7 @@ def _try_all(
 @traced("stage2_reproduce", "chain")
 def run_reproduce(
     state: SharedState,
+    *,
     feature_map: str,
     target_url: str,
     artifacts_dir: str | Path,

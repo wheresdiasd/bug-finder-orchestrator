@@ -65,7 +65,7 @@ def run_stage2(
         nonlocal stage, round2_ways
         stage = StageName.REPRODUCE
         ways = run_reproduce(
-            state, feature_map, target_url, artifacts_dir,
+            state, feature_map=feature_map, target_url=target_url, artifacts_dir=artifacts_dir,
             model=model, logger=logger, runner_fn=runner_fn, rejected=rejected,
         )
         if isinstance(ways, str):
