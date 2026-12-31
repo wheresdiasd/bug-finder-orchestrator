@@ -21,4 +21,4 @@ Each feature file starts with an H1 title and one summary paragraph, followed by
 
 ## Features
 
-- [Docs integrity](./docs-integrity.md) verifies relative markdown links and anchors, stale terms, and em dashes.
+- [Docs integrity](./docs-integrity.md) verifies relative markdown links and anchors, stale terms, em dashes, and the code names in the contract pages.
