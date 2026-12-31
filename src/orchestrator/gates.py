@@ -26,11 +26,33 @@ NoBugReason = Literal[
     "proof_does_not_match_report",
     "not_a_code_bug",
 ]
-_STAGE_ERROR_REASONS: dict[StageName, str] = {
-    StageName.REPRODUCE: "reproduce_failed",
-    StageName.CLASSIFY: "classify_failed",
-    StageName.INVESTIGATE: "code_search_failed",
-}
+StopReason = Literal[
+    NoBugReason,
+    "code_not_found",
+    "extract_intent_failed",
+    "code_search_failed",
+    "reproduce_failed",
+    "classify_failed",
+    "plan_fix_failed",
+    "fix_verify_failed",
+]
+
+
+def _stage_error_reason(stage: StageName) -> StopReason:
+    # mypy reports a missing return here when a new stage has no reason.
+    match stage:
+        case StageName.EXTRACT_INTENT:
+            return "extract_intent_failed"
+        case StageName.INVESTIGATE:
+            return "code_search_failed"
+        case StageName.REPRODUCE:
+            return "reproduce_failed"
+        case StageName.CLASSIFY:
+            return "classify_failed"
+        case StageName.PLAN_FIX:
+            return "plan_fix_failed"
+        case StageName.FIX_VERIFY:
+            return "fix_verify_failed"
 
 
 class _GateResult(BaseModel):
@@ -175,10 +197,10 @@ class Stage2Result(_GateResult):
 
     @computed_field
     @property
-    def stop_reason(self) -> str | None:
+    def stop_reason(self) -> StopReason | None:
         """Return the first reason to stop, or None when the run may continue."""
         if self.stage_error is not None:
-            return _STAGE_ERROR_REASONS.get(self.stage_error.stage, f"{self.stage_error.stage.value}_failed")
+            return _stage_error_reason(self.stage_error.stage)
         return self._reason_without_bug() or (None if self.guilty_files else "code_not_found")
 
     @property
