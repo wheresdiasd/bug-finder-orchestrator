@@ -7,6 +7,12 @@ x-locked: &locked
   security_opt: ["no-new-privileges:true"]
   logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
 
+# The bug finder and the runner must agree on these, so they are written once.
+x-shared: &shared
+  BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
+  BF_RUNS_DIR: ${BF_RUNS_DIR}
+  BF_TARGET_URL: http://127.0.0.1:5173/
+
 services:
   # Reads its own keys from Google when it starts. It alone gets the certificate for that.
   # Has internet. Has no Docker access, and can only read run folders.
@@ -23,9 +29,7 @@ services:
     tmpfs: ["/tmp:size=256m,mode=1777"]
     env_file: [config/models.env]
     environment:
-      BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
-      BF_RUNS_DIR: ${BF_RUNS_DIR}
-      BF_TARGET_URL: http://127.0.0.1:5173/
+      <<: *shared
       # Models are set only in config/models.env. A model name listed here would override that file.
       # No keys here: Docker would show them to anyone who can inspect the container.
       BF_KEY_SOURCE: google
@@ -55,9 +59,7 @@ services:
     pids_limit: 256
     tmpfs: ["/tmp:size=16m,mode=1777"]
     environment:
-      BF_RUNNER_SOCKET: /run/bug-finder/runner.sock
-      BF_RUNS_DIR: ${BF_RUNS_DIR}
-      BF_TARGET_URL: http://127.0.0.1:5173/
+      <<: *shared
       BF_SANDBOX_IMAGE: bug-finder-sandbox:${BF_VERSION:-dev}
       BF_WEBSITE: ${COMPOSE_PROJECT_NAME}-website
       BF_COPIES: ${BF_COPIES:-5}
