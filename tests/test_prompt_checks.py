@@ -96,7 +96,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {"is_bug_report": True, "page": "/", "missing_info": []},
+            "intent": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
         },
         {"is_bug_report": False, "expected_status": "not_a_bug"},
     )
@@ -115,18 +115,18 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert check_case("plan_page_steps", {"plan": plan, "problem": "bad name"}, wanted).passed is False
     assert check_case("plan_page_steps", {"plan": plan, "problem": None}, wanted | {"must_check": ["#apply"]}).passed is False
     refused = {"ways_in": [], "then": [], "cannot_test": "No billing page in the map."}
-    assert check_case("plan_page_steps", {"plan": refused}, {"expect_plan": False}).passed is True
-    assert check_case("plan_page_steps", {"plan": plan}, {"expect_plan": False}).passed is False
+    assert check_case("plan_page_steps", {"plan": refused, "problem": None}, {"expect_plan": False}).passed is True
+    assert check_case("plan_page_steps", {"plan": plan, "problem": None}, {"expect_plan": False}).passed is False
 
     # 3. classify_bug_diagnosis
-    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
     wanted = {"bug_proven": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
     assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
     wrong = check_case("classify_bug_diagnosis", judged, {"bug_proven": False, "allowed_tags": ["config_env"], "matches_report": False})
     assert wrong.scores == {"bug_proven_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
 
     # 4. investigate_codebase: the first file counts, because that is where a fix starts
-    causes = {"causes": [{"file": "server.py"}, {"file": "app.js"}]}
+    causes = {"causes": [{"file": "server.py", "quote": "", "why": ""}, {"file": "app.js", "quote": "", "why": ""}]}
     assert check_case("investigate_codebase", causes, {"first_file": "server.py"}).passed is True
     assert check_case("investigate_codebase", causes, {"first_file": "app.js"}).passed is False
     assert check_case("investigate_codebase", {"causes": []}, {"first_file": "server.py"}).passed is False
@@ -190,6 +190,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                     "intent": {
                         "is_bug_report": is_complete,
                         "page": "/checkout" if is_complete else "/",
+                        "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
                         "missing_info": [],
                     },
                 }
@@ -199,15 +200,16 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 "intent": {
                     "is_bug_report": True,
                     "page": "/login" if "login" in text.lower() else "/checkout",
+                    "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
                     "missing_info": [],
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
         if prompt_id == "plan_page_steps":
             steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
-            return {"plan": {"ways_in": [{"steps": []}], "then": steps}, "problem": None}
-        return {"causes": [{"file": "server.py"}]}
+            return {"plan": {"ways_in": [{"label": "page", "steps": []}], "then": steps}, "problem": None}
+        return {"causes": [{"file": "server.py", "quote": "", "why": ""}]}
 
     monkeypatch.setattr("prompt_checks.run_checks.run_check_target", _fake_target)
     monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
@@ -397,3 +399,4 @@ def test_every_file_in_the_demo_map_exists() -> None:
     demo = REPO_ROOT / "demo_app"
     named = re.findall(r"`([\w/]+\.(?:html|js|py))`", (demo / "feature_map.md").read_text(encoding="utf-8"))
     assert len(named) == 3 and all((demo / name).is_file() for name in named)
+
