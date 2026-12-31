@@ -89,8 +89,7 @@ class Stage2Result(_GateResult):
                 data.pop("diagnosis_round", None)
         return data
 
-    # A copy with a changed field is only made through the methods below, where the checker sees the
-    # field's name and type. model_copy(update=...) takes any name and any value.
+    # A copy with a changed field is only made through the methods below. See ReproProof.
     def with_other_round(self, ways: list[WayResult]) -> Stage2Result:
         """Return this result with the other round's browser results kept beside it."""
         return self.model_copy(update={"other_round_ways": ways})

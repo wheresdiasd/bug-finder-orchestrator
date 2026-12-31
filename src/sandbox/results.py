@@ -61,3 +61,19 @@ class ReproProof(BaseModel):
     failing_line: int | None = None
     failing_statement: str | None = None
     blocking_boundary: BoundaryType | None = None
+
+    # A copy with a changed field is only made through the methods below, where the checker sees the
+    # field's name and type. model_copy(update=...) takes any name and any value.
+    def numbered(self, attempt: int) -> "ReproProof":
+        """Return this proof as the result of the given attempt."""
+        return self.model_copy(update={"attempt": attempt})
+
+    def with_outcome(self, outcome: ReproOutcome) -> "ReproProof":
+        """Return this proof with the outcome our own code decided on."""
+        return self.model_copy(update={"outcome": outcome})
+
+    def blocked_at(self, boundary: BoundaryType, error: str) -> "ReproProof":
+        """Return this proof as a setup problem at the given boundary."""
+        return self.model_copy(
+            update={"outcome": ReproOutcome.BOUNDARY_BLOCKED, "blocking_boundary": boundary, "error": error}
+        )

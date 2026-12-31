@@ -65,10 +65,6 @@ def mark_setup_block(proof: ReproProof, target_url: str) -> ReproProof:
     if proof.outcome == ReproOutcome.PASSED or (found := find_setup_block(proof, target_url)) is None:
         return proof
     boundary, reason = found
-    return proof.model_copy(
-        update={
-            "outcome": ReproOutcome.BOUNDARY_BLOCKED,
-            "blocking_boundary": boundary,
-            "error": f"Setup problem ({boundary.value}): {reason}. Original: {proof.error or ''}".strip(),
-        }
+    return proof.blocked_at(
+        boundary, f"Setup problem ({boundary.value}): {reason}. Original: {proof.error or ''}".strip()
     )

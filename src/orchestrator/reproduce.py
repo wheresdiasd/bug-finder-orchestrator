@@ -63,10 +63,10 @@ def _sort_result(proof: ReproProof, first_line: int, step_count: int, target_url
     index = (proof.failing_line or 0) - first_line
     if not 0 <= index < step_count:
         # The page never got to a step, so this is not a bug and not a mistake in the plan.
-        return mark_setup_block(proof.model_copy(update={"outcome": ReproOutcome.ENV_ERROR}), target_url), None
+        return mark_setup_block(proof.with_outcome(ReproOutcome.ENV_ERROR), target_url), None
     # A click that can't happen is a failed step too. Two elements with one name is a mistake in the plan.
     if proof.outcome == ReproOutcome.SCRIPT_ERROR and "strict mode violation" not in (proof.error or ""):
-        proof = proof.model_copy(update={"outcome": ReproOutcome.ASSERTION_FAILED})
+        proof = proof.with_outcome(ReproOutcome.ASSERTION_FAILED)
     return mark_setup_block(proof, target_url), index
 
 
@@ -86,9 +86,7 @@ def try_way(
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
     steps = way.steps + plan.then
-    proof = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", script, runner_fn).model_copy(
-        update={"attempt": attempt}
-    )
+    proof = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", script, runner_fn).numbered(attempt)
     proof, failed = _sort_result(proof, first_line, len(steps), target_url)
     return WayResult(
         label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, proof=proof
