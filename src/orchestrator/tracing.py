@@ -22,16 +22,18 @@ import json
 import os
 import re
 import threading
-from collections.abc import Callable, Iterator
-from typing import Any, Literal, ParamSpec, TypeVar
+from collections.abc import Callable, Iterator, Mapping
+from typing import Literal, ParamSpec, TypeVar
 
 import langsmith
+import requests
 from langsmith import client as ls_client
 from langsmith import run_trees as ls_run_trees
 from langsmith import traceable, tracing_context
 from langsmith._internal import _operations as ls_operations
 from langsmith._internal import _orjson as ls_orjson
 from langsmith._internal import _serde as ls_serde
+from pydantic import JsonValue
 
 from src.orchestrator.redaction import (
     HIDDEN,
@@ -55,6 +57,7 @@ _IMAGE_DATA_KEYS = ("base64", "data")
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_F = TypeVar("_F")
 
 
 def traced(name: str, run_type: Literal["chain", "tool"]) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -73,12 +76,16 @@ def traced(name: str, run_type: Literal["chain", "tool"]) -> Callable[[Callable[
 
 _INSTALL_LOCK = threading.Lock()
 _INSTALLED = False
-_ORIG_DUMPS_JSON: Any = None
+_ORIG_DUMPS_JSON: Callable[[object], bytes] | None = None
+# A replacement holds the function it replaced under this name. A function's type has no such
+# attribute, so it is set and read by name. `_wrap` is the only writer.
+_ORIG_ATTR = "_bf_orig"
 
 
-def _unwrap_original(fn: Any) -> Any:
-    while hasattr(fn, "_bf_orig"):
-        fn = fn._bf_orig
+def _unwrap_original(fn: _F) -> _F:
+    """Return LangSmith's own function from under our replacements. A reload installs them twice."""
+    while hasattr(fn, _ORIG_ATTR):
+        fn = getattr(fn, _ORIG_ATTR)
     return fn
 
 
@@ -87,8 +94,8 @@ def _version_in_tested_range(version: str) -> bool:
     return match is not None and _TESTED_LANGSMITH_RANGE[0] <= tuple(int(g) for g in match.groups()) <= _TESTED_LANGSMITH_RANGE[1]
 
 
-def _has_image_media_type(mapping: dict[str, Any]) -> bool:
-    return any(isinstance(mapping.get(k), str) and mapping[k].strip().lower().startswith("image/") for k in _IMAGE_MEDIA_KEYS)
+def _has_image_media_type(mapping: dict[str, JsonValue]) -> bool:
+    return any(isinstance(v := mapping.get(k), str) and v.strip().lower().startswith("image/") for k in _IMAGE_MEDIA_KEYS)
 
 
 def _redact_str(text: str, keys: tuple[str, ...]) -> str:
@@ -116,8 +123,12 @@ def _redact_bytes(raw: bytes) -> bytes | str:
     return KEY_FORMATS_BYTES.sub(_HIDDEN_BYTES, raw)
 
 
-def _redact_json(value: Any, keys: tuple[str, ...], *, force_image_data: bool = False) -> Any:
-    """Redact plain JSON structures (dict, list, str, int, float) in one pass."""
+def _redact_json(value: JsonValue, keys: tuple[str, ...], *, force_image_data: bool = False) -> JsonValue:
+    """Redact plain JSON structures (dict, list, str, int, float) in one pass.
+
+    It takes parsed JSON only. Any other value would pass through with its text unread, so
+    `redact_trace` serializes first, and mypy refuses a value that has not been through that step.
+    """
     if isinstance(value, str):
         return _redact_str(value, keys)
     if isinstance(value, list):
@@ -129,7 +140,7 @@ def _redact_json(value: Any, keys: tuple[str, ...], *, force_image_data: bool = 
             or (isinstance(block_type, str) and block_type.lower() in ("image", "image_url", "media"))
             or _has_image_media_type(value)
         )
-        result: dict[str, Any] = {}
+        result: dict[str, JsonValue] = {}
         for k, v in value.items():
             rk = _redact_str(k, keys)
             if is_image and k in _IMAGE_DATA_KEYS and isinstance(v, str):
@@ -151,48 +162,82 @@ def _redact_json(value: Any, keys: tuple[str, ...], *, force_image_data: bool = 
     return value
 
 
-def redact_trace(value: Any) -> Any:
+def redact_trace(value: object) -> JsonValue:
     """Serialize via LangSmith's JSON path (redacting bytes), then redact the plain JSON tree."""
-    return _redact_json(ls_orjson.loads(_ORIG_DUMPS_JSON(value)), own_secret_keys())
+    if _ORIG_DUMPS_JSON is None:
+        raise RuntimeError("LangSmith trace redaction is not installed.")
+    # The parser returns Any. What it returns is JSON, because it has just parsed it.
+    parsed: JsonValue = ls_orjson.loads(_ORIG_DUMPS_JSON(value))
+    return _redact_json(parsed, own_secret_keys())
 
 
-def _wrap(orig: Any, fn: Any) -> Any:
-    fn._bf_orig = orig
+def _wrap(orig: object, fn: _F) -> _F:
+    """Mark `fn` as the replacement of `orig`, and return it with its own type.
+
+    Each replacement is assigned to LangSmith's name in the function that defines it. There mypy
+    compares its signature with LangSmith's, and refuses one that LangSmith's callers could not call.
+    """
+    setattr(fn, _ORIG_ATTR, orig)
     return fn
 
 
-def _make_simple_default(orig: Any) -> Any:
-    def _wrapped(obj: Any) -> Any:
+def _redacted_dumps_json(obj: object) -> bytes:
+    # Fail closed: if redact_trace raises, never fall back to raw serialization.
+    return ls_orjson.dumps(redact_trace(obj))
+
+
+def _replace_dumps_json() -> None:
+    global _ORIG_DUMPS_JSON
+    _ORIG_DUMPS_JSON = _unwrap_original(ls_serde.dumps_json)
+    replacement = _wrap(_ORIG_DUMPS_JSON, _redacted_dumps_json)
+    ls_serde.dumps_json = ls_operations._dumps_json = ls_client._dumps_json = ls_run_trees._dumps_json = replacement
+
+
+def _replace_simple_default() -> None:
+    # LangSmith wrote this function without types, so what it takes and returns is not known.
+    orig: Callable[[object], object] = _unwrap_original(ls_serde._simple_default)
+
+    def _wrapped(obj: object) -> object:
         if isinstance(obj, (bytes, bytearray, memoryview)):
             cleaned = _redact_bytes(bytes(obj))
             return cleaned if isinstance(cleaned, str) else orig(cleaned)
         return orig(obj)
 
-    return _wrap(orig, _wrapped)
+    ls_serde._simple_default = _wrap(orig, _wrapped)
 
 
-def _make_dumps_json(orig: Any) -> Any:
-    # Fail closed: if redact_trace raises, never fall back to raw serialization.
-    return _wrap(orig, lambda obj: ls_orjson.dumps(redact_trace(obj)))
+def _replace_request_with_retries() -> None:
+    # The replacement passes on keyword arguments that it never reads, and mypy can't match those with
+    # LangSmith's parameters one by one. So the original is held as a function that takes anything.
+    orig: Callable[..., requests.Response] = _unwrap_original(  # type: ignore[explicit-any]
+        ls_client.Client.request_with_retries
+    )
 
-
-def _make_request_with_retries(orig: Any) -> Any:
-    def _redact_kw(mapping: dict[str, Any]) -> dict[str, Any]:
+    def _redact_kw(mapping: Mapping[str, object]) -> dict[str, object]:
         return {k: (redact_trace(v) if k in ("json", "params") and v is not None else v) for k, v in mapping.items()}
 
-    def _wrapped(self: Any, method: Any, pathname: str, *, request_kwargs: Any = None, **kwargs: Any) -> Any:
+    def _wrapped(
+        self: ls_client.Client,
+        /,
+        method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"],
+        pathname: str,
+        *,
+        request_kwargs: Mapping[str, object] | None = None,
+        **kwargs: object,
+    ) -> requests.Response:
         if request_kwargs is not None:
             request_kwargs = _redact_kw(request_kwargs)
         return orig(self, method, pathname, request_kwargs=request_kwargs, **_redact_kw(kwargs))
 
-    return _wrap(orig, _wrapped)
+    # mypy refuses every assignment to a method. The ignore names that code only, so a replacement
+    # whose signature does not fit LangSmith's is still an error here. The `/` is LangSmith's too:
+    # without it, a keyword argument named `self` would stop at the replacement.
+    ls_client.Client.request_with_retries = _wrap(orig, _wrapped)  # type: ignore[method-assign]
 
 
 def install_langsmith_redaction() -> None:
     """Install the LangSmith upload chokepoint if the installed SDK matches the tested contract."""
-    global _INSTALLED, _ORIG_DUMPS_JSON
-    if _INSTALLED:
-        return
+    global _INSTALLED
     with _INSTALL_LOCK:
         if _INSTALLED:
             return
@@ -213,13 +258,9 @@ def install_langsmith_redaction() -> None:
                 f"LangSmith trace redaction requires langsmith>=0.18.0,<=0.18.3 "
                 f"(installed: langsmith=={version}{detail}). Run `uv sync` to install a tested version."
             )
-        _ORIG_DUMPS_JSON = _unwrap_original(ls_serde.dumps_json)
-        dumps_wrapper = _make_dumps_json(_ORIG_DUMPS_JSON)
-        ls_serde.dumps_json = ls_operations._dumps_json = ls_client._dumps_json = ls_run_trees._dumps_json = dumps_wrapper
-        ls_serde._simple_default = _make_simple_default(_unwrap_original(ls_serde._simple_default))
-        ls_client.Client.request_with_retries = _make_request_with_retries(  # type: ignore[method-assign]
-            _unwrap_original(ls_client.Client.request_with_retries)
-        )
+        _replace_dumps_json()
+        _replace_simple_default()
+        _replace_request_with_retries()
         _INSTALLED = True
 
 

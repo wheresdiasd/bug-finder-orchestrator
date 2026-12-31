@@ -101,11 +101,6 @@ module = ["src.orchestrator.prompt_registry"]
 warn_return_any = false
 
 [[tool.mypy.overrides]]
-module = ["src.orchestrator.tracing"]
-disallow_any_explicit = false
-warn_unreachable = false
-
-[[tool.mypy.overrides]]
 module = ["src.sandbox.container_entry"]
 disallow_any_explicit = false
 disable_error_code = ["possibly-undefined"]
