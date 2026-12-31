@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from src.orchestrator.prompt_cli import _Args, build_parser
 from src.orchestrator.prompt_cli import main as prompt_cli_main
 from src.orchestrator.prompt_registry import (
     diff_prompts,
@@ -155,3 +156,11 @@ def test_a_broken_manifest_entry_does_not_stop_the_other_prompts(
     assert load_prompt("sample_prompt", prompts_dir=folder).version == "v1"
     assert prompt_cli_main(["--prompts-dir", str(folder), "list"]) == 0
     assert "active=v1" in capsys.readouterr().out
+
+
+def test_the_prompt_commands_store_exactly_the_arguments_they_declare() -> None:
+    """argparse has no types, so `_Args` states them. A renamed option must not leave an old name there."""
+    stored: set[str] = set()
+    for argv in (["list"], ["show", "p"], ["diff", "p", "v1", "v2"]):
+        stored |= vars(build_parser().parse_args(argv, namespace=_Args())).keys()
+    assert stored == set(_Args.__annotations__)
