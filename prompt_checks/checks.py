@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from prompt_checks.datasets import (
+    CodeExpected,
+    DiagnosisExpected,
+    IntentExpected,
+    NoPlanExpected,
+    PlanExpected,
+    PromptId,
+    known_prompt,
+    read_expected,
+)
 from src.orchestrator.page_steps import CHECKS
+from src.orchestrator.schemas import BugIntent, RunStatus
+from src.orchestrator.stage2_schemas import CodeQuote, DiagnosticReport, PagePlan, ProofMatch
+
+if TYPE_CHECKING:
+    from langsmith.schemas import Example, Run
+
+# What LangSmith takes back from a checker: one row for each score, and a comment on the "pass" row.
+Feedback = dict[str, list[dict[str, str | float]]]
 
 
 class CheckResult(BaseModel):
@@ -15,6 +34,37 @@ class CheckResult(BaseModel):
     passed: bool
     scores: dict[str, float]
     details: str = ""
+
+
+# The answers below are what a check reads from a stage's JSON. A check gets that JSON from LangSmith,
+# not the stage's own object, so each answer is read again here, and a name that the stage no longer
+# writes is an error, not a score. Every field is required for that reason, also where the stage's
+# own model has a default. The field types are the stage's own, so only the top names are repeated.
+class IntentAnswer(BaseModel):
+    """What a check reads from a Stage1Result."""
+
+    intent: BugIntent
+    status: RunStatus
+
+
+class PlanAnswer(BaseModel):
+    """What the planner target answers: the plan, and why it can't run when it can't."""
+
+    plan: PagePlan
+    problem: str | None
+
+
+class DiagnosisAnswer(BaseModel):
+    """What a check reads from a Stage2Result."""
+
+    bug_proven: bool
+    diagnosis: DiagnosticReport | None
+
+
+class CodeAnswer(BaseModel):
+    """What a check reads from the code search's confirmed cause."""
+
+    causes: list[CodeQuote]
 
 
 def _build_result(scores: dict[str, float], extra_details: list[str] | None = None) -> CheckResult:
@@ -26,107 +76,103 @@ def _build_result(scores: dict[str, float], extra_details: list[str] | None = No
     return CheckResult(passed=passed, scores=scores, details="; ".join(notes))
 
 
-def check_extract_bug_intent(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> CheckResult:
     """Check Stage 1 BugIntent extraction and Gate 1 routing contract."""
-    intent = output.get("intent") or {}
+    intent = answer.intent
     scores: dict[str, float] = {
-        "is_bug_report_exact": 1.0 if bool(intent.get("is_bug_report")) == bool(expected["is_bug_report"]) else 0.0,
-        "status_exact": 1.0 if output.get("status") == expected["expected_status"] else 0.0,
+        "is_bug_report_exact": 1.0 if intent.is_bug_report == expected.is_bug_report else 0.0,
+        "status_exact": 1.0 if answer.status == expected.expected_status else 0.0,
     }
-    if "expect_missing_info" in expected:
-        non_empty_missing = [m for m in (intent.get("missing_info") or []) if str(m).strip()]
-        scores["missing_info_match"] = (
-            1.0 if bool(non_empty_missing) == bool(expected["expect_missing_info"]) else 0.0
-        )
-    if expected.get("require_possible_failure"):
-        scores["possible_failure_present"] = (
-            1.0 if bool(str(intent.get("possible_failure", "")).strip()) else 0.0
-        )
-    if "failing_step_known" in expected:
-        unknown = str(intent.get("possible_failure", "")).lower().startswith("unknown step")
-        scores["failing_step_not_guessed"] = 1.0 if unknown != bool(expected["failing_step_known"]) else 0.0
-    if expected.get("expected_page_keywords"):
-        page_lower = str(intent.get("page", "")).lower()
+    if expected.expect_missing_info is not None:
+        non_empty_missing = [m for m in intent.missing_info if m.strip()]
+        scores["missing_info_match"] = 1.0 if bool(non_empty_missing) == expected.expect_missing_info else 0.0
+    if expected.require_possible_failure:
+        scores["possible_failure_present"] = 1.0 if intent.possible_failure.strip() else 0.0
+    if expected.failing_step_known is not None:
+        unknown = intent.possible_failure.lower().startswith("unknown step")
+        scores["failing_step_not_guessed"] = 1.0 if unknown != expected.failing_step_known else 0.0
+    if expected.expected_page_keywords:
+        page_lower = intent.page.lower()
         scores["page_keyword_hit"] = (
-            1.0 if any(str(kw).lower() in page_lower for kw in expected["expected_page_keywords"]) else 0.0
+            1.0 if any(kw.lower() in page_lower for kw in expected.expected_page_keywords) else 0.0
         )
     return _build_result(scores)
 
 
-def check_classify_bug_diagnosis(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+def check_classify_bug_diagnosis(answer: DiagnosisAnswer, expected: DiagnosisExpected) -> CheckResult:
     """Check the judgement of a failed step, and that Gate 2 follows from it."""
-    diag = output.get("diagnosis") or {}
+    diag = answer.diagnosis
     scores: dict[str, float] = {
-        "bug_proven_exact": 1.0 if bool(output.get("bug_proven")) == bool(expected["bug_proven"]) else 0.0,
+        "bug_proven_exact": 1.0 if answer.bug_proven == expected.bug_proven else 0.0,
     }
-    if "allowed_tags" in expected:
-        scores["triage_tag_allowed"] = 1.0 if diag.get("triage_tag") in expected["allowed_tags"] else 0.0
-    if "matches_report" in expected:
-        matches = diag.get("proof_match") == "same_failure"
-        scores["proof_match_exact"] = 1.0 if matches == bool(expected["matches_report"]) else 0.0
-    if "min_confidence" in expected:
-        clear = float(diag.get("confidence", 0.0)) >= float(expected["min_confidence"])
+    # A step that was never judged has no tag, does not match the report, and has no confidence.
+    if expected.allowed_tags is not None:
+        allowed = diag is not None and diag.triage_tag in expected.allowed_tags
+        scores["triage_tag_allowed"] = 1.0 if allowed else 0.0
+    if expected.matches_report is not None:
+        matches = diag is not None and diag.proof_match == ProofMatch.SAME_FAILURE
+        scores["proof_match_exact"] = 1.0 if matches == expected.matches_report else 0.0
+    if expected.min_confidence is not None:
+        clear = (diag.confidence if diag is not None else 0.0) >= expected.min_confidence
         scores["confidence_calibrated"] = 1.0 if clear else 0.0
     return _build_result(scores)
 
 
-def check_plan_page_steps(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+def check_plan_page_steps(answer: PlanAnswer, expected: PlanExpected | NoPlanExpected) -> CheckResult:
     """Check that the plan can run and uses and checks the elements the report is about."""
-    plan = output.get("plan") or {}
-    ways = plan.get("ways_in") or []
-    if not expected["expect_plan"]:
-        clean = not ways and bool(str(plan.get("cannot_test", "")).strip())
+    plan = answer.plan
+    if isinstance(expected, NoPlanExpected):
+        clean = not plan.ways_in and bool(plan.cannot_test.strip())
         return _build_result({"says_it_cannot_test": 1.0 if clean else 0.0})
 
-    problem = output.get("problem")
-    steps = [step for way in ways for step in way["steps"]] + (plan.get("then") or [])
-    used = {step["name"] for step in steps}
-    checked = {step["name"] for step in steps if step["action"] in {check.value for check in CHECKS}}
+    steps = [step for way in plan.ways_in for step in way.steps] + plan.then
+    used = {step.name for step in steps}
+    checked = {step.name for step in steps if step.action in CHECKS}
     scores = {
-        "can_run": 1.0 if problem is None else 0.0,
-        "uses_the_feature": 1.0 if set(expected["must_use"]) <= used else 0.0,
-        "checks_the_result": 1.0 if set(expected.get("must_check", [])) <= checked else 0.0,
+        "can_run": 1.0 if answer.problem is None else 0.0,
+        "uses_the_feature": 1.0 if set(expected.must_use) <= used else 0.0,
+        "checks_the_result": 1.0 if set(expected.must_check) <= checked else 0.0,
     }
-    return _build_result(scores, [problem] if problem else None)
+    return _build_result(scores, [answer.problem] if answer.problem else None)
 
 
-def check_investigate_codebase(output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
+def check_investigate_codebase(answer: CodeAnswer, expected: CodeExpected) -> CheckResult:
     """Check that the first confirmed file is the one with the mistake."""
-    files = [cause["file"] for cause in output.get("causes") or []]
-    return _build_result({"first_file_exact": 1.0 if files[:1] == [expected["first_file"]] else 0.0})
+    files = [cause.file for cause in answer.causes]
+    return _build_result({"first_file_exact": 1.0 if files[:1] == [expected.first_file] else 0.0})
 
 
-_CHECKERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], CheckResult]] = {
-    "extract_bug_intent": check_extract_bug_intent,
-    "plan_page_steps": check_plan_page_steps,
-    "classify_bug_diagnosis": check_classify_bug_diagnosis,
-    "investigate_codebase": check_investigate_codebase,
-}
+def check_case(prompt_id: PromptId, output: Mapping[str, object], expected: Mapping[str, object]) -> CheckResult:
+    """Read a target's JSON answer and a case's expected answer, and score one against the other.
+
+    Raises ValidationError when either does not fit the prompt. A name that this check does not read is allowed,
+    because an example saved in LangSmith long ago may still hold one.
+    """
+    wanted = read_expected(prompt_id, expected)
+    match wanted:
+        case IntentExpected():
+            return check_extract_bug_intent(IntentAnswer.model_validate(output), wanted)
+        case PlanExpected() | NoPlanExpected():
+            return check_plan_page_steps(PlanAnswer.model_validate(output), wanted)
+        case DiagnosisExpected():
+            return check_classify_bug_diagnosis(DiagnosisAnswer.model_validate(output), wanted)
+        case CodeExpected():
+            return check_investigate_codebase(CodeAnswer.model_validate(output), wanted)
 
 
-def check_case(prompt_id: str, output: dict[str, Any], expected: dict[str, Any]) -> CheckResult:
-    """Dispatch deterministic contract checking for a supported prompt ID."""
-    checker = _CHECKERS.get(prompt_id)
-    if checker is None:
-        supported = ", ".join(_CHECKERS)
-        raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
-    return checker(output, expected)
-
-
-def make_langsmith_checkers(prompt_id: str) -> list[Any]:
+def make_langsmith_checkers(prompt_id: PromptId) -> list[Callable[[Run, Example], Feedback]]:
     """Adapt deterministic contract checks to LangSmith's `evaluate()` SDK API."""
-    if prompt_id not in _CHECKERS:
-        supported = ", ".join(_CHECKERS)
-        raise ValueError(f"Unsupported prompt_id {prompt_id!r}; expected one of: {supported}")
+    known_prompt(prompt_id)
 
-    def _run_checker(run: Any, example: Any) -> dict[str, Any]:
-        if getattr(run, "error", None):
-            return {"results": [{"key": "pass", "score": 0.0, "comment": str(run.error)}]}
+    def _run_checker(run: Run, example: Example) -> Feedback:
+        if run.error:
+            return {"results": [{"key": "pass", "score": 0.0, "comment": run.error}]}
         result = check_case(prompt_id, run.outputs or {}, example.outputs or {})
+        scores: list[dict[str, str | float]] = [{"key": k, "score": v} for k, v in result.scores.items()]
         return {
             "results": [
                 {"key": "pass", "score": 1.0 if result.passed else 0.0, "comment": result.details},
-                *[{"key": k, "score": v} for k, v in result.scores.items()],
+                *scores,
             ]
         }
 

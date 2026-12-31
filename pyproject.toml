@@ -109,23 +109,6 @@ module = ["src.orchestrator.tracing"]
 disallow_any_explicit = false
 warn_unreachable = false
 
-[[tool.mypy.overrides]]
-module = ["prompt_checks.checks"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.datasets"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.run_checks"]
-disallow_any_explicit = false
-disallow_any_decorated = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.targets"]
-disallow_any_explicit = false
-
 [tool.uv]
 package = false
 

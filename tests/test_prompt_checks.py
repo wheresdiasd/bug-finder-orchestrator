@@ -10,13 +10,35 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from langsmith.evaluation import EvaluationResult
+from pydantic import ValidationError
 
 from prompt_checks.checks import check_case, make_langsmith_checkers
-from prompt_checks.datasets import SUPPORTED_PROMPTS, CheckCase, load_dataset, sync_langsmith_dataset
+from prompt_checks.datasets import (
+    DATASETS_DIR,
+    SUPPORTED_PROMPTS,
+    CheckCase,
+    PromptId,
+    known_prompt,
+    load_dataset,
+    sync_langsmith_dataset,
+)
+from prompt_checks.run_checks import build_parser
 from prompt_checks.run_checks import main as checks_main
 from prompt_checks.targets import run_check_target
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent
+from src.orchestrator.stage2_schemas import (
+    CodeCause,
+    CodeQuote,
+    DiagnosticReport,
+    PagePlan,
+    ProofMatch,
+    Step,
+    StepAction,
+    TriageTag,
+    WayIn,
+)
 from src.sandbox.results import ReproProof
 from src.sandbox.script_validator import ValidatedScript
 
@@ -96,7 +118,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {"is_bug_report": True, "page": "/", "missing_info": []},
+            "intent": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
         },
         {"is_bug_report": False, "expected_status": "not_a_bug"},
     )
@@ -115,18 +137,18 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert check_case("plan_page_steps", {"plan": plan, "problem": "bad name"}, wanted).passed is False
     assert check_case("plan_page_steps", {"plan": plan, "problem": None}, wanted | {"must_check": ["#apply"]}).passed is False
     refused = {"ways_in": [], "then": [], "cannot_test": "No billing page in the map."}
-    assert check_case("plan_page_steps", {"plan": refused}, {"expect_plan": False}).passed is True
-    assert check_case("plan_page_steps", {"plan": plan}, {"expect_plan": False}).passed is False
+    assert check_case("plan_page_steps", {"plan": refused, "problem": None}, {"expect_plan": False}).passed is True
+    assert check_case("plan_page_steps", {"plan": plan, "problem": None}, {"expect_plan": False}).passed is False
 
     # 3. classify_bug_diagnosis
-    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
     wanted = {"bug_proven": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
     assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
     wrong = check_case("classify_bug_diagnosis", judged, {"bug_proven": False, "allowed_tags": ["config_env"], "matches_report": False})
     assert wrong.scores == {"bug_proven_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
 
     # 4. investigate_codebase: the first file counts, because that is where a fix starts
-    causes = {"causes": [{"file": "server.py"}, {"file": "app.js"}]}
+    causes = {"causes": [{"file": "server.py", "quote": "", "why": ""}, {"file": "app.js", "quote": "", "why": ""}]}
     assert check_case("investigate_codebase", causes, {"first_file": "server.py"}).passed is True
     assert check_case("investigate_codebase", causes, {"first_file": "app.js"}).passed is False
     assert check_case("investigate_codebase", {"causes": []}, {"first_file": "server.py"}).passed is False
@@ -190,6 +212,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                     "intent": {
                         "is_bug_report": is_complete,
                         "page": "/checkout" if is_complete else "/",
+                        "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
                         "missing_info": [],
                     },
                 }
@@ -199,15 +222,16 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 "intent": {
                     "is_bug_report": True,
                     "page": "/login" if "login" in text.lower() else "/checkout",
+                    "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
                     "missing_info": [],
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9}}
+            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
         if prompt_id == "plan_page_steps":
             steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
-            return {"plan": {"ways_in": [{"steps": []}], "then": steps}, "problem": None}
-        return {"causes": [{"file": "server.py"}]}
+            return {"plan": {"ways_in": [{"label": "page", "steps": []}], "then": steps}, "problem": None}
+        return {"causes": [{"file": "server.py", "quote": "", "why": ""}]}
 
     monkeypatch.setattr("prompt_checks.run_checks.run_check_target", _fake_target)
     monkeypatch.setattr("prompt_checks.run_checks.get_model_by_spec", lambda spec: f"mock:{spec}")
@@ -334,8 +358,8 @@ def test_langsmith_sync_idempotency_and_checks_metadata(
                     "run": SimpleNamespace(error=None, start_time=t0, end_time=t1),
                     "evaluation_results": {
                         "results": [
-                            {"key": "pass", "score": 1.0, "comment": ""},
-                            {"key": "status_exact", "score": 1.0},
+                            EvaluationResult(key="pass", score=1.0, comment=""),
+                            EvaluationResult(key="status_exact", score=1.0),
                         ]
                     },
                 }
@@ -397,3 +421,132 @@ def test_every_file_in_the_demo_map_exists() -> None:
     demo = REPO_ROOT / "demo_app"
     named = re.findall(r"`([\w/]+\.(?:html|js|py))`", (demo / "feature_map.md").read_text(encoding="utf-8"))
     assert len(named) == 3 and all((demo / name).is_file() for name in named)
+
+
+def _answering(answers: dict[str, Any]) -> Any:
+    """A model that gives the saved answer for whichever schema a stage asks for."""
+    return SimpleNamespace(
+        with_structured_output=lambda schema, **_: SimpleNamespace(invoke=lambda _messages: answers[schema.__name__])
+    )
+
+
+def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check reads a stage's JSON by name. If a stage renames a field, this fails here and not as a wrong score."""
+    monkeypatch.setattr(
+        "src.orchestrator.investigate.create_repo_agent",
+        lambda *_a, **_k: SimpleNamespace(stream=lambda sent, **_: iter([{"messages": sent["messages"]}])),
+    )
+    step = {"action": "text", "name": "#total", "value": "$80.00"}
+    model = _answering({
+        "BugIntent": BugIntent(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
+        "PagePlan": PagePlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
+        "DiagnosticReport": DiagnosticReport(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
+        "CodeCause": CodeCause(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),
+    })
+    scored: dict[str, set[str]] = {}
+    for prompt_id in SUPPORTED_PROMPTS:
+        for case in load_dataset(prompt_id):
+            output = run_check_target(prompt_id, case.inputs, model=model)
+            scored.setdefault(prompt_id, set()).update(check_case(prompt_id, output, case.expected).scores)
+    assert scored == {
+        "extract_bug_intent": {
+            "is_bug_report_exact", "status_exact", "missing_info_match", "possible_failure_present",
+            "failing_step_not_guessed", "page_keyword_hit",
+        },
+        "plan_page_steps": {"can_run", "uses_the_feature", "checks_the_result", "says_it_cannot_test"},
+        "classify_bug_diagnosis": {"bug_proven_exact", "triage_tag_allowed", "proof_match_exact", "confidence_calibrated"},
+        "investigate_codebase": {"first_file_exact"},
+    }
+
+    # A step that passed is never judged. The check scores that as "no judgement" and does not fail on it.
+    passed_case = load_dataset("classify_bug_diagnosis", limit=1)[0]
+    inputs = passed_case.inputs | {"proof": passed_case.inputs["proof"] | {"outcome": "passed"}}
+    output = run_check_target("classify_bug_diagnosis", inputs, model=model)
+    assert output["diagnosis"] is None
+    unjudged = check_case("classify_bug_diagnosis", output, {"bug_proven": False, "allowed_tags": ["other"], "matches_report": False, "min_confidence": 0.1})
+    assert unjudged.scores == {"bug_proven_exact": 1.0, "triage_tag_allowed": 0.0, "proof_match_exact": 1.0, "confidence_calibrated": 0.0}
+
+
+def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> None:
+    intent = {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}
+    wanted = {"is_bug_report": True, "expected_status": "complete"}
+    assert check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted).passed is True
+    wrong_answers: list[tuple[PromptId, dict[str, Any], dict[str, Any]]] = [
+        ("extract_bug_intent", {"state": "complete", "intent": intent}, wanted),
+        ("extract_bug_intent", {"status": "complete", "intent": intent | {"missing_info": None}}, wanted),
+        ("plan_page_steps", {"plan": {"ways_in": [], "then": [], "cannot_test": "no"}}, {"expect_plan": False}),
+        ("classify_bug_diagnosis", {"bug_proven": False}, {"bug_proven": False}),
+        ("classify_bug_diagnosis", {"proven": False, "diagnosis": None}, {"bug_proven": False}),
+        ("investigate_codebase", {"causes": [{"path": "server.py"}]}, {"first_file": "server.py"}),
+        # An answer of another prompt
+        ("investigate_codebase", {"status": "complete", "intent": intent}, {"first_file": "server.py"}),
+    ]
+    for prompt_id, output, expected in wrong_answers:
+        with pytest.raises(ValidationError):
+            check_case(prompt_id, output, expected)
+    # Expectations of another prompt, or none at all
+    with pytest.raises(ValidationError):
+        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"bug_proven": True})
+    with pytest.raises(ValidationError):
+        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {})
+    with pytest.raises(ValidationError):
+        run_check_target("classify_bug_diagnosis", {"text": "the inputs of extract_bug_intent"})
+
+
+def _one_line(case: CheckCase, **changed: Any) -> str:
+    return json.dumps(case.model_dump() | changed)
+
+
+@pytest.mark.parametrize(
+    "prompt_id, part, change, named",
+    [
+        # A misspelt name used to mean "this check is not wanted", so the case passed without it.
+        ("extract_bug_intent", "expected", {"expect_mising_info": True}, "expect_mising_info"),
+        ("classify_bug_diagnosis", "expected", {"allowed_tag": ["ui_functional"]}, "allowed_tag"),
+        ("classify_bug_diagnosis", "expected", {"allowed_tags": ["ui_functionl"]}, "allowed_tags"),
+        ("extract_bug_intent", "expected", {"expected_status": "completed"}, "expected_status"),
+        ("extract_bug_intent", "expected", {"is_bug_report": "false"}, "is_bug_report"),
+        ("plan_page_steps", "expected", {"expect_plan": True, "must_use": None}, "must_use"),
+        ("plan_page_steps", "expected", {"expect_plan": False, "must_use": ["#total"]}, "must_use"),
+        ("plan_page_steps", "expected", {"must_chek": ["#total"]}, "must_chek"),
+        ("investigate_codebase", "expected", {"first_file": None}, "first_file"),
+        ("classify_bug_diagnosis", "inputs", {"featuremap": "A map"}, "featuremap"),
+        ("investigate_codebase", "inputs", {"steps": "click #apply-promo"}, "steps"),
+        ("extract_bug_intent", "inputs", {"report": "The inputs of another prompt"}, "report"),
+    ],
+)
+def test_a_wrong_saved_case_stops_the_dataset_from_loading(
+    tmp_path: Path, prompt_id: PromptId, part: str, change: dict[str, Any], named: str
+) -> None:
+    good = load_dataset(prompt_id)[0]
+    path = tmp_path / f"{prompt_id}.jsonl"
+    path.write_text(_one_line(good) + "\n", encoding="utf-8")
+    assert load_dataset(prompt_id, datasets_dir=tmp_path) == [good]
+
+    path.write_text(_one_line(good) + "\n" + _one_line(good, **{part: getattr(good, part) | change}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"{prompt_id}.jsonl: case '{good.id}' does not fit(?s:.*){named}"):
+        load_dataset(prompt_id, datasets_dir=tmp_path, limit=1)
+
+
+def test_a_misspelt_name_inside_a_saved_proof_or_case_stops_the_dataset_from_loading(tmp_path: Path) -> None:
+    good = load_dataset("classify_bug_diagnosis")[0]
+    path = tmp_path / "classify_bug_diagnosis.jsonl"
+    proof = good.inputs["proof"]
+    assert isinstance(proof, dict)
+    path.write_text(_one_line(good, inputs=good.inputs | {"proof": proof | {"page_evidnce": {}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="page_evidnce"):
+        load_dataset("classify_bug_diagnosis", datasets_dir=tmp_path)
+    path.write_text(json.dumps(good.model_dump() | {"tag": ["pair"]}), encoding="utf-8")
+    with pytest.raises(ValidationError, match="tag"):
+        load_dataset("classify_bug_diagnosis", datasets_dir=tmp_path)
+
+
+def test_every_place_that_lists_the_prompts_lists_the_same_four() -> None:
+    assert set(SUPPORTED_PROMPTS) == set(load_manifest()) == {path.stem for path in DATASETS_DIR.glob("*.jsonl")}
+    choices = next(action.choices for action in build_parser()._actions if action.dest == "prompt")
+    assert list(choices or []) == [*SUPPORTED_PROMPTS, "all"]
+    for name in SUPPORTED_PROMPTS:
+        assert known_prompt(name) == name
+    for call in (known_prompt, load_dataset, make_langsmith_checkers):
+        with pytest.raises(ValueError, match="Unsupported prompt_id 'plan_page_step'; expected one of: extract_bug_intent, "):
+            call("plan_page_step")
