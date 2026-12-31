@@ -29,7 +29,7 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
-from src.orchestrator.stage2_prompts import _format_page_evidence
+from src.orchestrator.stage2_prompts import _format_page_evidence, build_classify_diagnosis_messages
 from src.orchestrator.stage2_repro import run_stage2
 from src.sandbox import docker_runner
 from src.sandbox.runner_client import RunnerError
@@ -41,6 +41,7 @@ from src.orchestrator.stage2_schemas import (
     Step,
     TriageTag,
     WayIn,
+    WayResult,
 )
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
@@ -613,6 +614,26 @@ def test_format_page_evidence_filters_hidden_alerts() -> None:
     assert "HIDDEN_STALE_ERROR" not in formatted
     assert "VISIBLE_ACTIVE_ERROR" in formatted
     assert "IMPLICIT_VISIBLE_STATUS" in formatted
+
+
+def test_a_number_too_large_for_json_reaches_the_judge_as_null() -> None:
+    """A page can report 1e999. The judge's prompt must show null for it, as before, and never Infinity."""
+    huge = json.loads("1e999")
+    evidence = PageEvidence(
+        interactive_controls=[{"name": "Pay", "disabled": True, "width": huge}],
+        status_and_alerts=[{"role": "alert", "text": "Refused", "top": huge}],
+        failed_requests=[{"url": "/a", "size": huge}],
+        network_responses=[{"url": "/b", "status": 500, "length": huge}],
+    )
+    proof = ReproProof(
+        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a", page_evidence=evidence
+    )
+    way = WayResult(label="page", steps=["click pay"], failed_step=0, script="", proof=proof)
+    intent = BugIntent(is_bug_report=True, page="/", expected_behavior="", actual_behavior="", possible_failure="")
+    prompt = str(build_classify_diagnosis_messages("system", "report", intent, "", [], way)[1].content)
+    assert "Infinity" not in prompt
+    for line in ('"width": null', '"top": null', '"size": null', '"length": null'):
+        assert line in prompt
 
 
 class _LocalFakeProviderServer:
