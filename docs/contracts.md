@@ -24,7 +24,7 @@ Each arrow names the type that is handed over.
 ```mermaid
 flowchart TD
     report(["Bug report"]) -->|BugReportInput| read["Understand the report"]
-    read -->|BugIntent| plan["Plan the page steps"]
+    read -->|ReportSummary| plan["Plan the page steps"]
     plan -->|PagePlan| write["Write the check"]
     write -->|ValidatedScript| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
@@ -50,7 +50,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | Type | Made by | Checked by | When it is wrong |
 |---|---|---|---|
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
-| `BugIntent` | AI | `ask` | The command stops |
+| `ReportSummary` | AI | `ask` | The command stops |
 | `PagePlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
 | `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
@@ -66,7 +66,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 ```mermaid
 classDiagram
     direction LR
-    class BugIntent {
+    class ReportSummary {
         is_bug_report: bool
         page: text
         expected_behavior: text
@@ -217,7 +217,7 @@ flowchart TD
 
 | You change | Also change | What tells you |
 |---|---|---|
-| A field of `BugIntent` | The saved prompt cases | A test |
+| A field of `ReportSummary` | The saved prompt cases | A test |
 | A field description that the AI reads | Run the paid prompt checks | **Nothing** |
 | `StepAction` | `_code` in `page_steps.py` | mypy |
 | `StepAction` | `CHECKS`, `_NO_VALUE` and `_NAME_OPTIONAL` | **Nothing** |

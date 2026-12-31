@@ -23,7 +23,7 @@ A run goes through these files in order. The last column shows which steps are [
 | Step | File in `src/` | What it does | Deterministic |
 |---|---|---|---|
 | Start | `orchestrator/cli.py` | Reads the options, loads the keys, and prints the answer | Yes |
-| 1. Read the report | `orchestrator/stage1_intent.py` | AI turns the report into a `BugIntent` | No |
+| 1. Read the report | `orchestrator/stage1_intent.py` | AI turns the report into a `ReportSummary` | No |
 | Steps 2 to 5 | `orchestrator/stage2_repro.py` | Runs the steps below in order | The order is |
 | 2. Plan | `orchestrator/reproduce.py`, `page_steps.py` | AI plans the steps. Code compares them with the feature map and writes the check | The plan is not. The comparison and the writing are |
 | 3. Try the page | `sandbox/docker_runner.py`, then `runner_service.py` | Sends the check to the runner, which starts a locked-down browser | Yes, but a slow page can change the result |

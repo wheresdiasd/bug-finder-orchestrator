@@ -19,7 +19,7 @@ from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import RunResult
-from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
+from src.orchestrator.schemas import ReportSummary, BugReportInput, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     Attempt,
     CodeCause,
@@ -42,7 +42,7 @@ DOCKER_SOCKET = "/var/run/docker.sock"
 
 def _state() -> SharedState:
     state = create_initial_state(BugReportInput(text="Pay does nothing"), run_id="run-protect")
-    state["intent"] = BugIntent(
+    state["intent"] = ReportSummary(
         page="/", expected_behavior="Pays", actual_behavior="Nothing", possible_failure="Broken handler"
     )
     return state

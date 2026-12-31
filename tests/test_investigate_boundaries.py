@@ -5,7 +5,7 @@ from __future__ import annotations
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.orchestrator.investigate import _compact_messages_for_summary
-from src.orchestrator.schemas import BugIntent
+from src.orchestrator.schemas import ReportSummary
 from src.orchestrator.stage2_prompts import build_investigate_user_message
 from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.sandbox.results import AttemptOutcome, BrowserRecord
@@ -13,7 +13,7 @@ from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning() -> None:
     """Oversized ToolMessages are compacted while HumanMessage and AIMessage findings stay intact."""
-    intent_msg = HumanMessage(content="BugIntent: signup form fails on submit.")
+    intent_msg = HumanMessage(content="ReportSummary: signup form fails on submit.")
     ai_reasoning = AIMessage(
         content=(
             "Verified file src/pages/Signup.tsx selector button[data-testid='submit-signup'] "
@@ -55,7 +55,7 @@ def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning
 
 def test_the_search_is_told_what_failed_and_where_paths_start() -> None:
     """Models otherwise invent a root such as /workspace and run out of search turns."""
-    intent = BugIntent(page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown")
+    intent = ReportSummary(page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown")
     record = BrowserRecord(
         outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, error="Locator hidden", repro_script_path="r.py", artifacts_dir="a",
         console_errors=[{"type": "error", "text": "open is not a function"}],

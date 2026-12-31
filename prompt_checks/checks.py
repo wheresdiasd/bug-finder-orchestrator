@@ -18,7 +18,7 @@ from prompt_checks.datasets import (
     read_expected,
 )
 from src.orchestrator.page_steps import CHECKS
-from src.orchestrator.schemas import BugIntent, RunStatus
+from src.orchestrator.schemas import ReportSummary, RunStatus
 from src.orchestrator.stage2_schemas import CodeQuote, DiagnosticReport, PagePlan, ProofMatch
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ class CheckResult(BaseModel):
 class IntentAnswer(BaseModel):
     """What a check reads from a ReadingResult."""
 
-    intent: BugIntent
+    intent: ReportSummary
     status: RunStatus
 
 
@@ -77,7 +77,7 @@ def _build_result(scores: dict[str, float], extra_details: list[str] | None = No
 
 
 def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> CheckResult:
-    """Check Stage 1 BugIntent extraction and Gate 1 routing contract."""
+    """Check Stage 1 ReportSummary extraction and Gate 1 routing contract."""
     intent = answer.intent
     scores: dict[str, float] = {
         "is_bug_report_exact": 1.0 if intent.is_bug_report == expected.is_bug_report else 0.0,

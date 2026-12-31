@@ -7,7 +7,7 @@ import json
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.orchestrator.gates import RunResult
-from src.orchestrator.schemas import BugIntent
+from src.orchestrator.schemas import ReportSummary
 from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.sandbox.results import PageEvidence, is_visible
 
@@ -91,8 +91,8 @@ def _what_failed(shown: Attempt) -> str:
     return "\n\n".join(parts)
 
 
-def _report(report_text: str, intent: BugIntent) -> str:
-    return f"Bug report:\n{report_text}\n\nBugIntent:\n{intent.model_dump_json(indent=2)}"
+def _report(report_text: str, intent: ReportSummary) -> str:
+    return f"Bug report:\n{report_text}\n\nReportSummary:\n{intent.model_dump_json(indent=2)}"
 
 
 # Without this, models guess a folder such as /workspace and spend the search budget on it.
@@ -105,7 +105,7 @@ REPO_PATH_NOTE = (
 def build_page_plan_messages(
     system_prompt: str,
     report_text: str,
-    intent: BugIntent,
+    intent: ReportSummary,
     feature_map: str,
     *,
     rejected: RunResult | None = None,
@@ -128,11 +128,11 @@ def build_page_plan_messages(
 
 
 def build_investigate_user_message(
-    intent: BugIntent, shown: Attempt, opinion: DiagnosticReport, tried: list[str], *, max_turns: int
+    intent: ReportSummary, shown: Attempt, opinion: DiagnosticReport, tried: list[str], *, max_turns: int
 ) -> HumanMessage:
     """Tell the read-only search agent which step failed and what the page showed."""
     parts = [
-        f"BugIntent:\n{intent.model_dump_json(indent=2)}",
+        f"ReportSummary:\n{intent.model_dump_json(indent=2)}",
         "Every way into the feature that was tried in a real browser:\n" + "\n".join(tried),
         f"Find the code behind this failure:\n{_what_failed(shown)}",
         f"What the reviewer saw:\n{opinion.evidence_summary}",
@@ -143,7 +143,7 @@ def build_investigate_user_message(
 
 
 def build_classify_diagnosis_messages(
-    system_prompt: str, report_text: str, intent: BugIntent, feature_map: str, tried: list[str], shown: Attempt
+    system_prompt: str, report_text: str, intent: ReportSummary, feature_map: str, tried: list[str], shown: Attempt
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to judge whether the failed step is the reported bug."""
     parts = [

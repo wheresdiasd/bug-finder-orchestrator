@@ -28,7 +28,7 @@ from src.orchestrator import classify, cli, investigate, models, reproduce, stag
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import RunResult
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
-from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
+from src.orchestrator.schemas import ReportSummary, BugReportInput, RunStatus
 from src.orchestrator.stage2_prompts import _format_page_evidence, build_classify_diagnosis_messages
 from src.orchestrator.stage2_repro import run_stage2
 from src.sandbox import docker_runner
@@ -139,7 +139,7 @@ class _Run:
             PagePlan: answers.get("plans", []), DiagnosticReport: answers.get("judged", []), CodeCause: answers.get("found", []),
         })
         self.state: SharedState = create_initial_state(BugReportInput(text="Joining does not work"), run_id="run-1")
-        self.state["intent"] = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+        self.state["intent"] = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
         self.log = repo.parent / "log.jsonl"
 
     def browser(self, target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
@@ -632,7 +632,7 @@ def test_a_number_too_large_for_json_reaches_the_judge_as_null() -> None:
         outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a", page_evidence=evidence
     )
     way = Attempt(label="page", steps=["click pay"], failed_step=0, script="", record=record)
-    intent = BugIntent(is_bug_report=True, page="/", expected_behavior="", actual_behavior="", possible_failure="")
+    intent = ReportSummary(is_bug_report=True, page="/", expected_behavior="", actual_behavior="", possible_failure="")
     prompt = str(build_classify_diagnosis_messages("system", "report", intent, "", [], way)[1].content)
     assert "Infinity" not in prompt
     for line in ('"width": null', '"top": null', '"size": null', '"length": null'):
@@ -756,10 +756,10 @@ def test_cli_real_sdk_drop_and_timeout_preserve_seen_problem(
     server = _LocalFakeProviderServer(mode)
     try:
         run = _Run(repo, ["'join-dialog'"])
-        intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+        intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
         scripted = _FakeStage2Model(
             structured_outputs={
-                BugIntent: [intent],
+                ReportSummary: [intent],
                 PagePlan: [_plan("open-hero")],
                 DiagnosticReport: [_judge()],
             },
@@ -809,10 +809,10 @@ def test_cli_real_openai_empty_structured_output_preserves_seen_problem(
     server = _LocalFakeProviderServer("empty_openai_structured")
     try:
         run = _Run(repo, ["'join-dialog'"])
-        intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+        intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
         scripted = _FakeStage2Model(
             structured_outputs={
-                BugIntent: [intent],
+                ReportSummary: [intent],
                 PagePlan: [_plan("open-hero")],
                 DiagnosticReport: [_judge()],
             },
@@ -867,11 +867,11 @@ def test_cli_keeps_seen_problem_when_code_search_fails(
 ) -> None:
     monkeypatch.setenv("MADE_UP_API_KEY", "made-up-env-secret-999")
     run = _Run(repo, ["'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         tool_replies=list(search_reply),
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: list(summary_replies),
@@ -961,10 +961,10 @@ def test_cli_keeps_first_opinion_when_second_attempt_fails(
 ) -> None:
     monkeypatch.setenv("MADE_UP_PLAN_KEY", "made-up-plan-secret-123")
     run = _Run(repo, ["'join-email'", "'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero"), *second_plans],
             DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED"), *second_judged],
             CodeCause: [],
@@ -1023,10 +1023,10 @@ def test_cli_second_round_browser_env_error_keeps_first_opinion(
 ) -> None:
     monkeypatch.setenv("MADE_UP_RUNNER_KEY", "made-up-runner-secret-42")
     run = _Run(repo, ["'join-email'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero"), _plan("open-header")],
             DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED")],
             CodeCause: [],
@@ -1091,10 +1091,10 @@ def test_round2_seen_problem_code_search_failure_shows_both_rounds(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run = _Run(repo, ["'join-email'", "'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero"), _plan("open-header")],
             DiagnosticReport: [
                 _judge("different_failure", why="THE DRAWER WAS CLOSED"),
@@ -1251,9 +1251,9 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
 
     monkeypatch.setattr(investigate, "_compact_messages_for_summary", _buggy_compactor)
     run = _Run(repo, ["'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
-        structured_outputs={BugIntent: [intent], PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]},
+        structured_outputs={ReportSummary: [intent], PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]},
     )
     _wire_cli(monkeypatch, model, run.browser)
     log_path = repo.parent / "internal-bug.jsonl"
@@ -1347,10 +1347,10 @@ def test_cli_reporting_hazards_never_lose_result(
     hazard: str,
 ) -> None:
     run = _Run(repo, ["'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [TimeoutError("code search timed out")] if code_search_fails else [_cause()],
@@ -1417,10 +1417,10 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
             raise RuntimeError("str exploded")
 
     run = _Run(repo, ["'join-dialog'"])
-    intent = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
+    intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [_BadStrError()],
@@ -1445,7 +1445,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     run2 = _Run(repo, ["'join-dialog'"])
     model2 = _FakeStage2Model(
         structured_outputs={
-            BugIntent: [intent],
+            ReportSummary: [intent],
             PagePlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [RuntimeError("bad \ud800 char")],
@@ -1469,14 +1469,14 @@ def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
 ) -> None:
     from src.orchestrator.gates import ReadingResult
 
-    intent = BugIntent(
+    intent = ReportSummary(
         page="/café",
         expected_behavior="Öffnet Menü — sofort",
         actual_behavior="Nichts passiert (日本語)",
         possible_failure="Bouton cassé",
         missing_info=["Étape 1"],
     )
-    model = _FakeStage2Model(structured_outputs={BugIntent: [intent]})
+    model = _FakeStage2Model(structured_outputs={ReportSummary: [intent]})
     monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model)
 
     exit_code = cli.main(["--text", "Le bouton café est cassé"])
@@ -1484,13 +1484,13 @@ def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
     assert exit_code == 0
     assert out == ReadingResult(intent=intent).model_dump_json(indent=2) + "\n"
 
-    surrogate_intent = BugIntent(
+    surrogate_intent = ReportSummary(
         page="/café",
         expected_behavior="ok",
         actual_behavior="bad \ud800 text",
         possible_failure="x",
     )
-    model_surr = _FakeStage2Model(structured_outputs={BugIntent: [surrogate_intent]})
+    model_surr = _FakeStage2Model(structured_outputs={ReportSummary: [surrogate_intent]})
     monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model_surr)
     assert cli.main(["--text", "broken"]) == 0
     assert "/café" in capsys.readouterr().out

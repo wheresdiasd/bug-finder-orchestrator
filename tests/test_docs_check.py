@@ -51,7 +51,7 @@ def test_the_contract_diagrams_show_the_real_fields() -> None:
     }
     models = {name: next(m for m in (schemas, stage2_schemas, results) if hasattr(m, name)) for name in drawn}
     assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
-    assert {"BugIntent", "PagePlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
+    assert {"ReportSummary", "PagePlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
 
 
 def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:

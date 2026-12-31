@@ -20,7 +20,7 @@ from src.orchestrator.tracing import traced
 def build_parser() -> argparse.ArgumentParser:
     """Create the argument parser for the orchestrator CLI."""
     parser = argparse.ArgumentParser(
-        description="Run Stage 1 bug intent extraction and optional Stage 2 repro & classification."
+        description="Run Stage 1 bug report summary and optional Stage 2 repro & classification."
     )
     parser.add_argument("--text", required=True, help="Bug report description text.")
     parser.add_argument("--image", default=None, help="Optional screenshot file path.")

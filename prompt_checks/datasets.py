@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Never, NoReturn, get_args
 
 from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError, field_validator
 
-from src.orchestrator.schemas import BugIntent, RunStatus
+from src.orchestrator.schemas import ReportSummary, RunStatus
 from src.orchestrator.stage2_schemas import TriageTag
 from src.sandbox.results import BrowserRecord, JsonObject, PageEvidence
 
@@ -53,7 +53,7 @@ class IntentInputs(BaseModel):
 class _AfterStage1(BaseModel):
     """What every later stage needs: the Stage 1 answer, and the report when the case has one."""
 
-    intent: BugIntent
+    intent: ReportSummary
     report: str | None = None
 
     @property

@@ -27,7 +27,7 @@ from prompt_checks.run_checks import build_parser
 from prompt_checks.run_checks import main as checks_main
 from prompt_checks.targets import run_check_target
 from src.orchestrator.prompt_registry import load_manifest
-from src.orchestrator.schemas import BugIntent
+from src.orchestrator.schemas import ReportSummary
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
@@ -64,7 +64,7 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
 
         for case in cases:
             if prompt_id != "extract_bug_intent":
-                BugIntent.model_validate(case.inputs["intent"])
+                ReportSummary.model_validate(case.inputs["intent"])
             if prompt_id == "classify_bug_diagnosis":
                 BrowserRecord.model_validate(case.inputs["record"])
             if prompt_id in ("plan_page_steps", "investigate_codebase"):
@@ -180,7 +180,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
         encoding="utf-8",
     )
     for pid, stage, schema in [
-        ("extract_bug_intent", "extract_intent", "BugIntent"),
+        ("extract_bug_intent", "extract_intent", "ReportSummary"),
         ("plan_page_steps", "reproduce", "PagePlan"),
         ("classify_bug_diagnosis", "classify", "DiagnosticReport"),
         ("investigate_codebase", "investigate", "CodeCause"),
@@ -438,7 +438,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     )
     step = {"action": "text", "name": "#total", "value": "$80.00"}
     model = _answering({
-        "BugIntent": BugIntent(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
+        "ReportSummary": ReportSummary(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
         "PagePlan": PagePlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
         "DiagnosticReport": DiagnosticReport(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
         "CodeCause": CodeCause(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),

@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
-from src.orchestrator.schemas import BugIntent, RunStatus, StageName
+from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
 from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
@@ -56,7 +56,7 @@ class _GateResult(BaseModel):
 class ReadingResult(_GateResult):
     """Gate 1: only real bug reports go on to Stage 2."""
 
-    intent: BugIntent
+    intent: ReportSummary
 
     @computed_field
     @property

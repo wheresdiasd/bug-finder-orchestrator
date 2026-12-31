@@ -13,7 +13,7 @@ from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import STAGE_TIERS, get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import load_manifest
-from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
+from src.orchestrator.schemas import ReportSummary, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.state import create_initial_state
 
@@ -21,11 +21,11 @@ from src.orchestrator.state import create_initial_state
 class _FakeStructuredModel:
     """Test double recording structured invocations and returning a fixed intent."""
 
-    def __init__(self, intent: BugIntent, capture: dict[str, Any]) -> None:
+    def __init__(self, intent: ReportSummary, capture: dict[str, Any]) -> None:
         self._intent = intent
         self._capture = capture
 
-    def invoke(self, messages: list[Any]) -> BugIntent:
+    def invoke(self, messages: list[Any]) -> ReportSummary:
         self._capture["messages"] = messages
         return self._intent
 
@@ -33,12 +33,12 @@ class _FakeStructuredModel:
 class _FakeChatModel:
     """Test double mimicking ChatOpenAI.with_structured_output."""
 
-    def __init__(self, model: str, intent: BugIntent, capture: dict[str, Any]) -> None:
+    def __init__(self, model: str, intent: ReportSummary, capture: dict[str, Any]) -> None:
         self.model_name = model
         self._intent = intent
         self._capture = capture
 
-    def with_structured_output(self, schema: type[BugIntent]) -> _FakeStructuredModel:
+    def with_structured_output(self, schema: type[ReportSummary]) -> _FakeStructuredModel:
         self._capture["schema"] = schema
         return _FakeStructuredModel(self._intent, self._capture)
 
@@ -46,7 +46,7 @@ class _FakeChatModel:
 def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
     """Vague bug report enters details_missing with a hypothesis and proceeds."""
     capture: dict[str, Any] = {}
-    expected_intent = BugIntent(
+    expected_intent = ReportSummary(
         page="unknown",
         expected_behavior="Application works properly",
         actual_behavior="Something is broken",
@@ -65,7 +65,7 @@ def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
     assert len(result.intent.missing_info) == 2
     assert state["status"] == RunStatus.DETAILS_MISSING
     assert state["intent"] == expected_intent
-    assert capture["schema"] is BugIntent
+    assert capture["schema"] is ReportSummary
     assert isinstance(capture["messages"][0], SystemMessage)
     assert isinstance(capture["messages"][1], HumanMessage)
     assert capture["messages"][1].content == "it's broken"
@@ -85,7 +85,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
 
     # First run: vague report without image
     vague_capture: dict[str, Any] = {}
-    vague_intent = BugIntent(
+    vague_intent = ReportSummary(
         page="unknown",
         expected_behavior="Page loads",
         actual_behavior="Blank screen",
@@ -107,7 +107,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     image_file.write_bytes(image_bytes)
 
     vision_capture: dict[str, Any] = {}
-    complete_intent = BugIntent(
+    complete_intent = ReportSummary(
         page="/checkout",
         expected_behavior="Clicking Pay submits the order",
         actual_behavior="Button stays disabled after valid card entry",
@@ -290,7 +290,7 @@ def test_missing_image_file_raises_and_cli_runs(
     )
     dummy_model = _FakeChatModel(
         "gpt-4o",
-        BugIntent(
+        ReportSummary(
             page="/",
             expected_behavior="ok",
             actual_behavior="err",
@@ -302,7 +302,7 @@ def test_missing_image_file_raises_and_cli_runs(
     with pytest.raises(FileNotFoundError):
         run_stage1(missing_state, model=dummy_model)
 
-    intent = BugIntent(
+    intent = ReportSummary(
         page="/login",
         expected_behavior="Redirects to /dashboard",
         actual_behavior="Shows 500 error",
@@ -327,7 +327,7 @@ def test_missing_image_file_raises_and_cli_runs(
 def test_non_bug_report_halts_before_stage2(tmp_path: Path) -> None:
     """Greetings or feature requests return not_a_bug with proceed_to_stage2=False."""
     capture: dict[str, Any] = {}
-    non_bug_intent = BugIntent(
+    non_bug_intent = ReportSummary(
         is_bug_report=False,
         page="Logo",
         expected_behavior="Make the logo blue",

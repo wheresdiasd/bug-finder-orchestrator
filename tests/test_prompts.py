@@ -63,7 +63,7 @@ def test_prompt_diff_and_cli_compare_immutable_versions(
         "stage: extract_intent\n"
         "version: {version}\n"
         "domain: bug_intake\n"
-        "output_schema: BugIntent\n"
+        "output_schema: ReportSummary\n"
         "responsibility: Sample prompt.\n"
         "---\n\n"
         "# Role & Domain\n{role}\n"
@@ -102,7 +102,7 @@ def test_prompt_loader_rejects_missing_or_mismatched_metadata(tmp_path: Path) ->
     pdir.mkdir()
     (pdir / "v1.md").write_text(
         "---\nid: bad_prompt\nstage: extract_intent\nversion: v2\n"
-        "domain: x\noutput_schema: BugIntent\nresponsibility: x\n---\n\nBody\n",
+        "domain: x\noutput_schema: ReportSummary\nresponsibility: x\n---\n\nBody\n",
         encoding="utf-8",
     )
 

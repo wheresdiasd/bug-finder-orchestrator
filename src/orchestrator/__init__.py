@@ -8,9 +8,9 @@ from src.orchestrator.investigate import run_investigate
 from src.orchestrator.models import get_model, resolve_model_name
 from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.schemas import (
-    BugIntent,
     BugReportInput,
     EventType,
+    ReportSummary,
     RunStatus,
     StageName,
 )
@@ -26,7 +26,6 @@ __all__ = [
     "Attempt",
     "AttemptOutcome",
     "BrowserRecord",
-    "BugIntent",
     "BugReportInput",
     "CodeCause",
     "DiagnosticReport",
@@ -34,6 +33,7 @@ __all__ = [
     "EventType",
     "PagePlan",
     "ReadingResult",
+    "ReportSummary",
     "RunResult",
     "RunStatus",
     "SharedState",
