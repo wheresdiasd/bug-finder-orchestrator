@@ -18,9 +18,9 @@ from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_prompts import build_page_plan_messages
-from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan, ProofMatch, TriageTag, Attempt
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, PagePlan, ProofMatch, TriageTag
 from src.orchestrator.state import create_initial_state
-from src.sandbox.results import JsonObject, AttemptOutcome, BrowserRecord
+from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

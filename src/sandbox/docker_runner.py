@@ -21,7 +21,7 @@ from src.sandbox.launch import (
     _run_with_heartbeat,
     build_docker_command,
 )
-from src.sandbox.results import JsonObject, PageEvidence, AttemptOutcome, BrowserRecord
+from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject, PageEvidence
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
 from src.sandbox.script_validator import ValidatedScript

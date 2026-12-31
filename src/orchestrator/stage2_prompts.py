@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import DiagnosticReport, Attempt
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.sandbox.results import PageEvidence, is_visible
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (

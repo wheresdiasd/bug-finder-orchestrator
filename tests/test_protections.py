@@ -21,13 +21,13 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
+    Attempt,
     CodeCause,
     CodeQuote,
-    QuoteCheckedCode,
     DiagnosticReport,
+    QuoteCheckedCode,
     StageFailure,
     TriageTag,
-    Attempt,
 )
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.docker_runner import run_in_docker

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError,
 
 from src.orchestrator.schemas import BugIntent, RunStatus
 from src.orchestrator.stage2_schemas import TriageTag
-from src.sandbox.results import JsonObject, PageEvidence, BrowserRecord
+from src.sandbox.results import BrowserRecord, JsonObject, PageEvidence
 
 if TYPE_CHECKING:
     from langsmith import Client

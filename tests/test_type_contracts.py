@@ -18,8 +18,8 @@ from pydantic import BaseModel
 
 from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import StageName
-from src.orchestrator.stage2_schemas import CodeQuote, QuoteCheckedCode, StageFailure, Attempt
-from src.sandbox.results import SetupProblem, AttemptOutcome, BrowserRecord
+from src.orchestrator.stage2_schemas import Attempt, CodeQuote, QuoteCheckedCode, StageFailure
+from src.sandbox.results import AttemptOutcome, BrowserRecord, SetupProblem
 
 ROOT = Path(__file__).parent.parent
 MARK = re.compile(r"# rejected: ([a-z-]+)$")
@@ -28,7 +28,7 @@ FOUND = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<text>.*)\[(?P<co
 CASES: dict[str, str] = {
     "a_model_answer_is_not_quote_checked_code": """
 from src.orchestrator.gates import RunResult
-from src.orchestrator.stage2_schemas import CodeCause, QuoteCheckedCode, Attempt
+from src.orchestrator.stage2_schemas import Attempt, CodeCause, QuoteCheckedCode
 
 def wrong(ways: list[Attempt], answer: CodeCause) -> RunResult:
     return RunResult(ways=ways, suspected_code=answer)  # rejected: arg-type

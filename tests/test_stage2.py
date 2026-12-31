@@ -34,6 +34,7 @@ from src.orchestrator.stage2_repro import run_stage2
 from src.sandbox import docker_runner
 from src.sandbox.runner_client import RunnerError
 from src.orchestrator.stage2_schemas import (
+    Attempt,
     CodeCause,
     CodeQuote,
     DiagnosticReport,
@@ -41,10 +42,9 @@ from src.orchestrator.stage2_schemas import (
     Step,
     TriageTag,
     WayIn,
-    Attempt,
 )
 from src.orchestrator.state import SharedState, create_initial_state
-from src.sandbox.results import PageEvidence, AttemptOutcome, BrowserRecord
+from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 
 MAP = "| Hero | `open-hero` | `src/App.js` |\n| Header | `open-header` | `src/Nav.js` |\n`join-dialog` opens. `join-email`"
 QUOTE = "onClick={() => {}}"

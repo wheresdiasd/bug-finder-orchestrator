@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
 from src.orchestrator.schemas import BugIntent, RunStatus, StageName
-from src.orchestrator.stage2_schemas import QuoteCheckedCode, DiagnosticReport, ProofMatch, StageFailure, TriageTag, Attempt
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})

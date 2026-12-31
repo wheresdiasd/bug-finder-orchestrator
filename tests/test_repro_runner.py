@@ -23,7 +23,7 @@ from src.sandbox.container_entry import (
 from src.orchestrator.failure_sorting import find_setup_block
 from src.orchestrator.stage2_prompts import _format_page_evidence
 from src.sandbox.docker_runner import run_in_docker
-from src.sandbox.results import SetupProblem, PageEvidence, AttemptOutcome
+from src.sandbox.results import AttemptOutcome, PageEvidence, SetupProblem
 from src.sandbox.script_validator import ValidatedScript
 
 PROMO_REPRO_SCRIPT = """from playwright.sync_api import expect

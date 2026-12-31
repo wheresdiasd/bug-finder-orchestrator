@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from src.sandbox.results import SetupProblem, AttemptOutcome, BrowserRecord, is_visible
+from src.sandbox.results import AttemptOutcome, BrowserRecord, SetupProblem, is_visible
 
 _ENV_HINT_RE = re.compile(
     r"\b(?:not configured|unconfigured|missing (?:api )?key|missing credentials?|missing env(?:ironment)?(?: var(?:iable)?)?"

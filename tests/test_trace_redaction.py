@@ -53,7 +53,7 @@ from src.orchestrator.stage2_schemas import (
 from src.orchestrator.state import create_initial_state
 from src.orchestrator.tracing import IMAGE_HIDDEN
 from src.sandbox.docker_runner import run_in_docker
-from src.sandbox.results import PageEvidence, AttemptOutcome, BrowserRecord
+from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 from src.sandbox.script_validator import ValidatedScript
 
 FAKE_GH_TOKEN = "ghp_" + "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"

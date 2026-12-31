@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from src.orchestrator.failure_sorting import mark_setup_block
-from src.sandbox.results import SetupProblem, PageEvidence, AttemptOutcome, BrowserRecord
+from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence, SetupProblem
 
 SITE = "http://localhost:3000/"
 WAITING = "Timeout. waiting for element to be visible, enabled and stable. element is not enabled"

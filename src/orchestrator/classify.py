@@ -12,7 +12,7 @@ from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
-from src.orchestrator.stage2_schemas import DiagnosticReport, Attempt
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 from src.sandbox.results import AttemptOutcome

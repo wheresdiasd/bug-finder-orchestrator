@@ -18,7 +18,7 @@ from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.reproduce import RunnerFn, run_reproduce
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_schemas import StageFailure, Attempt
+from src.orchestrator.stage2_schemas import Attempt, StageFailure
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker

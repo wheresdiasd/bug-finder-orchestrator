@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from src.orchestrator.investigate import _compact_messages_for_summary
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_prompts import build_investigate_user_message
-from src.orchestrator.stage2_schemas import DiagnosticReport, Attempt
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 

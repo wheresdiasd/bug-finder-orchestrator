@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, QuoteCheckedCode, DiagnosticReport, Attempt
+from src.orchestrator.stage2_schemas import Attempt, CodeCause, CodeQuote, DiagnosticReport, QuoteCheckedCode
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
