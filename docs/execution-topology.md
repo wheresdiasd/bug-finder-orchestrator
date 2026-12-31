@@ -346,7 +346,7 @@ If other Python ever reached `repro.py`, the container limits would still hold. 
 - Call any port on the website copy, because the sandbox shares its network.
 - Lock its own result files, for example with `chmod 000`, so `bug-finder` reads nothing and the test ends as `env_error`.
 
-It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's.
+It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's. For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#6-known-boundary-gaps-and-hardening-direction).
 
 There are two ways to close the gap:
 
