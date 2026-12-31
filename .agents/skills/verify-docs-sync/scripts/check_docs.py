@@ -22,6 +22,7 @@ DEFAULT_DOCS: tuple[str, ...] = (
     "docs/feature_map.template.md",
     "demo_app/feature_map.md",
     "docs/vps-sandbox-design.md",
+    "docs/execution-topology.md",
     "docs/tech-stack.md",
     "docs/try-the-page-first.md",
 )

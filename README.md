@@ -93,3 +93,4 @@ You can also [run the bug finder without containers](https://github.com/wheresdi
 
 - The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) explains how the bug finder works, how to run it, and how we measure its answers.
 - The [technical notes](docs/README.md) show which file does what, and what each part of the code promises the next.
+- [How a browser test runs](docs/execution-topology.md) shows which container does each step, and where the test script is checked.
