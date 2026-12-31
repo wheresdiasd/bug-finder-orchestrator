@@ -8,7 +8,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 
 from prompt_checks.checks import PlanAnswer
-from prompt_checks.datasets import CodeInputs, OpinionInputs, SummaryInputs, PlanInputs, PromptId, read_inputs
+from prompt_checks.datasets import CodeInputs, OpinionInputs, PlanInputs, PromptId, SummaryInputs, read_inputs
 from src.orchestrator.classify import run_classify
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.models import ask, get_model

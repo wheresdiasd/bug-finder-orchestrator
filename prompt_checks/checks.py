@@ -9,11 +9,11 @@ from pydantic import BaseModel
 
 from prompt_checks.datasets import (
     CodeExpected,
-    OpinionExpected,
-    SummaryExpected,
     NoPlanExpected,
+    OpinionExpected,
     PlanExpected,
     PromptId,
+    SummaryExpected,
     known_prompt,
     read_expected,
 )

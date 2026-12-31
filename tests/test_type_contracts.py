@@ -283,7 +283,7 @@ def right(answer: SummaryAnswer, judged: OpinionAnswer) -> bool:
 """,
     "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
 from prompt_checks.checks import CheckResult, OpinionAnswer, SummaryAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
-from prompt_checks.datasets import OpinionExpected, SummaryExpected, PlanExpected
+from prompt_checks.datasets import OpinionExpected, PlanExpected, SummaryExpected
 
 def wrong(answer: SummaryAnswer, expected: OpinionExpected) -> CheckResult:
     return check_extract_bug_intent(answer, expected)  # rejected: arg-type
