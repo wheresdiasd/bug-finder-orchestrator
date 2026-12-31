@@ -39,8 +39,8 @@ from src.orchestrator.stage2_schemas import (
     TriageTag,
     WayIn,
 )
+from src.sandbox.check_spec import parse_check_spec
 from src.sandbox.results import BrowserRecord
-from src.sandbox.script_validator import ValidatedScript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -79,12 +79,17 @@ def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
     for good_id in good_ids:
         good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
         assert good["summary"] == bad["summary"]
-        assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
+        good_spec = parse_check_spec(json.loads(good["script"]))
+        bad_spec = parse_check_spec(json.loads(bad["script"]))
+        assert (good_spec.route, good_spec.phone_screen, good_spec.steps[:-1]) == (
+            bad_spec.route, bad_spec.phone_screen, bad_spec.steps[:-1]
+        )
+        assert good_spec.steps[-1] != bad_spec.steps[-1]
         differs = {k for k in good["record"] if good["record"][k] != bad["record"][k]}
         assert differs == {"error", "failing_statement"}
         for inputs in (good, bad):
-            assert inputs["script"].splitlines()[inputs["record"]["failing_line"] - 1].strip() == inputs["record"]["failing_statement"]
-            assert ValidatedScript(inputs["script"])
+            spec = parse_check_spec(json.loads(inputs["script"]))
+            assert spec.steps[inputs["record"]["failing_step"]].describe() == inputs["record"]["failing_statement"]
 
 
 def test_deterministic_checks_pass_and_fail_expected_cases() -> None:

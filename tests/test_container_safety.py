@@ -18,11 +18,19 @@ from typing import Any
 
 import pytest
 
-from src.sandbox import docker_runner, runner_client, runner_service, safe_results
+from src.sandbox import container_entry, docker_runner, runner_client, runner_service, safe_results
+from src.sandbox.check_spec import (
+    MAX_STEPS,
+    MAX_VALUE_CHARS,
+    CheckSpec,
+    CheckStep,
+    InvalidCheckSpecError,
+    StepAction,
+    check_spec_to_dict,
+)
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import ContainerResult, _run_with_heartbeat
 from src.sandbox.results import AttemptOutcome
-from src.sandbox.script_validator import ValidatedScript
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +39,8 @@ def _no_real_docker(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 REAL_RESET = runner_service.reset_website
-SCRIPT = ValidatedScript("def repro(page, target_url): pass\n")
+CHECK = CheckSpec(route="/", phone_screen=False, steps=(CheckStep(action=StepAction.SEE, name="#total"),))
+CHECK_DICT = check_spec_to_dict(CHECK)
 SETTINGS = {
     "BF_TARGET_URL": "http://127.0.0.1:5173/",
     "BF_SANDBOX_IMAGE": "sandbox:test",
@@ -44,7 +53,7 @@ def _free(count: int = 1) -> queue.SimpleQueue[str]:
 
 
 def _request(**changes: Any) -> bytes:
-    return json.dumps({"action": "run", "run_id": "0123456789ab", "attempt": 1, "script": SCRIPT, **changes}).encode()
+    return json.dumps({"action": "run", "run_id": "0123456789ab", "attempt": 1, "check": CHECK_DICT, **changes}).encode()
 
 
 @pytest.mark.parametrize("name", ["error.txt", "console.json", "page_evidence.json", "failure.png", "trace.zip"])
@@ -57,7 +66,7 @@ def test_linked_result_files_are_ignored(tmp_path: Path, name: str) -> None:
         (attempt / "artifacts" / name).symlink_to(secret)
         return SimpleNamespace(returncode=2, stdout="", stderr="plain error")
 
-    record = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack)
+    record = run_in_docker("http://demo/", attempt, CHECK, run_cmd=_attack)
     assert "FAKE-KEY" not in record.model_dump_json()
     assert record.failure_screenshot_path is None and record.trace_path is None
 
@@ -73,7 +82,7 @@ def test_linked_artifacts_folder_is_ignored(tmp_path: Path) -> None:
         (attempt / "artifacts").symlink_to(outside)
         return SimpleNamespace(returncode=2, stdout="", stderr="plain error")
 
-    assert run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack).error == "plain error"
+    assert run_in_docker("http://demo/", attempt, CHECK, run_cmd=_attack).error == "plain error"
 
 
 def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,15 +113,87 @@ def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.
         _request(attempt=True),
         _request(attempt=11),
         _request(attempt="1"),
-        _request(script=["x"]),
-        _request(script="\ud800"),
-        _request(script="x" * (runner_service.MAX_SCRIPT_BYTES + 1)),
+        _request(check=["x"]),
+        _request(check="def repro(page, target_url): pass"),
+        _request(check={"route": "/", "phone_screen": False, "steps": [{"action": "text", "name": "#x", "value": "\ud800"}]}),
+        _request(
+            check={
+                "route": "/",
+                "phone_screen": False,
+                "steps": [{"action": "type", "name": "#x", "value": "a" * MAX_VALUE_CHARS}] * 20
+                + [{"action": "see", "name": "#x", "value": ""}],
+            }
+        ),
+        json.dumps({"action": "run", "run_id": "0123456789ab", "attempt": 1, "script": "def repro(p, u): pass"}).encode(),
         b"x" * (runner_service.MAX_REQUEST_BYTES + 1),
     ],
 )
 def test_runner_refuses_anything_unexpected(raw: bytes) -> None:
     with pytest.raises(runner_service.Refused):
         runner_service.parse_request(raw)
+
+
+@pytest.mark.parametrize(
+    ("label", "payload"),
+    [
+        (
+            "getattr_builtins",
+            "getattr(__builtins__, '__import__')('os').system('id')",
+        ),
+        (
+            "subclasses_gadget",
+            {
+                "route": "/",
+                "phone_screen": False,
+                "steps": [{"action": "().__class__.__bases__[0].__subclasses__()", "name": "#x", "value": ""}],
+            },
+        ),
+        (
+            "urllib_urlopen",
+            {
+                "route": "https://attacker.example/exfil",
+                "phone_screen": False,
+                "steps": [{"action": "see", "name": "urllib.request.urlopen", "value": ""}],
+            },
+        ),
+        (
+            "page_evaluate",
+            {
+                "route": "/",
+                "phone_screen": False,
+                "steps": [{"action": "evaluate", "name": "", "value": "() => fetch('http://127.0.0.1:5173/')"}],
+            },
+        ),
+        (
+            "infinite_loop_payload",
+            {
+                "route": "/",
+                "phone_screen": False,
+                "steps": [{"action": "for _ in iter(int, 1): pass", "name": "#x", "value": ""}],
+            },
+        ),
+        (
+            "step_cap_51",
+            {
+                "route": "/",
+                "phone_screen": False,
+                "steps": [{"action": "see", "name": "#total", "value": ""}] * (MAX_STEPS + 1),
+            },
+        ),
+    ],
+)
+def test_both_seams_reject_all_legacy_validator_bypass_classes(
+    tmp_path: Path, label: str, payload: Any
+) -> None:
+    """Every bypass class documented against the old AST denylist is rejected at both runner and sandbox seams."""
+    raw_request = _request(check=payload)
+    with pytest.raises(runner_service.Refused):
+        runner_service.parse_request(raw_request)
+
+    check_file = tmp_path / f"{label}.json"
+    check_file.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(InvalidCheckSpecError):
+        container_entry._load_check_spec(check_file)
 
 
 def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,9 +208,10 @@ def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.M
     assert runner_service.handle_request(_request(), settings, _free())["exit_code"] == 0
     cmd = seen[0]
     assert "sandbox:test" in cmd
-    assert cmd[-3:] == ["http://127.0.0.1:5173/", "/work/repro.py", "/work/artifacts"]
+    assert cmd[-5:] == ["-m", "src.sandbox.container_entry", "http://127.0.0.1:5173/", "/work/check.json", "/work/artifacts"]
     assert cmd[cmd.index("--network") + 1] == "container:site-1"
     assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
+    assert (tmp_path / "0123456789ab" / "attempt_1" / "check.json").is_file()
     with pytest.raises(runner_service.Refused, match="already exists"):
         runner_service.handle_request(_request(), settings, _free())
 
@@ -167,7 +249,7 @@ def test_a_browser_test_is_marked_as_ours_and_stops_itself_after_the_runner_woul
 
 def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def _fake(cmd: list[str], artifacts: Path, *_: Any) -> ContainerResult:
-        (artifacts / "result.json").write_text('{"exit_code": 1, "failing_line": 3}', encoding="utf-8")
+        (artifacts / "result.json").write_text('{"exit_code": 1, "failing_step": 0}', encoding="utf-8")
         (artifacts / "error.txt").write_text("AssertionError: broken", encoding="utf-8")
         return ContainerResult(1, "", "", None)
 
@@ -182,15 +264,15 @@ def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv("BF_TARGET_URL", "http://127.0.0.1:5173/")
     run = runs / "0123456789ab"
     try:
-        record = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT)
-        assert (record.outcome, record.failing_line) == (AttemptOutcome.ASSERTION_FAILED, 3)
-        assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT).outcome == AttemptOutcome.ENV_ERROR
+        record = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", CHECK)
+        assert (record.outcome, record.failing_step) == (AttemptOutcome.ASSERTION_FAILED, 0)
+        assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", CHECK).outcome == AttemptOutcome.ENV_ERROR
         with pytest.raises(ValueError, match="only tests"):
-            run_in_docker("http://example.com/", run / "attempt_3", SCRIPT)
+            run_in_docker("http://example.com/", run / "attempt_3", CHECK)
     finally:
         server.shutdown()
         server.server_close()
-    assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", SCRIPT).outcome == AttemptOutcome.ENV_ERROR
+    assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", CHECK).outcome == AttemptOutcome.ENV_ERROR
 
 
 def test_tests_run_together_but_never_share_a_website_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,7 +319,7 @@ def test_a_missing_or_stuck_website_copy_is_named(monkeypatch: pytest.MonkeyPatc
 
 
 def test_oversized_output_is_stopped_and_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runner_service, "MAX_ATTEMPT_BYTES", 100)
+    monkeypatch.setattr(runner_service, "MAX_ATTEMPT_BYTES", 300)
 
     def _fake(cmd: list[str], artifacts: Path, *rest: Any) -> ContainerResult:
         assert rest[-1]() is None
@@ -298,12 +380,12 @@ def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
     attempt = tmp_path / "attempt_1"
 
     def _fake(cmd: list[str], **_: Any) -> Any:
-        body = f'{{"exit_code": 1, "failing_line": {value}, "failing_statement": "\\ud800{"y" * 5000}"}}'
+        body = f'{{"exit_code": 1, "failing_step": {value}, "failing_statement": "\\ud800{"y" * 5000}"}}'
         (attempt / "artifacts" / "result.json").write_text(body, encoding="utf-8")
         return SimpleNamespace(returncode=1, stdout="", stderr="e")
 
-    record = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_fake)
-    assert record.failing_line is None
+    record = run_in_docker("http://demo/", attempt, CHECK, run_cmd=_fake)
+    assert record.failing_step is None
     assert len(record.failing_statement or "") <= 2000
     record.model_dump_json()
 
@@ -351,7 +433,10 @@ def _talk(sock: Path, line: bytes) -> bytes:
 
 def test_the_two_ends_of_the_socket_agree_on_every_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each end is held to the same written-out line, so neither can rename or reorder a field alone."""
-    request_line = b'{"action": "run", "run_id": "0123456789ab", "attempt": 7, "script": "def repro(page, target_url): pass\\n"}\n'
+    request_line = (
+        b'{"action": "run", "run_id": "0123456789ab", "attempt": 7, '
+        b'"check": {"route": "/", "phone_screen": false, "steps": [{"action": "see", "name": "#total", "value": ""}]}}\n'
+    )
     reply_line = b'{"exit_code": 1, "stdout": "out", "stderr": "err", "timeout_error": null}\n'
     finished = ContainerResult(exit_code=1, stdout="out", stderr="err", timeout_error=None)
 
@@ -371,11 +456,11 @@ def test_the_two_ends_of_the_socket_agree_on_every_byte(tmp_path: Path, monkeypa
     answering = threading.Thread(target=_answer, daemon=True)
     answering.start()
     monkeypatch.setenv(runner_client.SOCKET_ENV, str(sock))
-    assert runner_client.request("run", tmp_path / "0123456789ab" / "attempt_7", SCRIPT) == finished
+    assert runner_client.request("run", tmp_path / "0123456789ab" / "attempt_7", CHECK) == finished
     answering.join(timeout=5)
     listener.close()
     assert seen == [request_line]
-    assert runner_service.parse_request(seen[0]) == ("0123456789ab", 7, SCRIPT)
+    assert runner_service.parse_request(seen[0]) == ("0123456789ab", 7, CHECK)
 
     # The runner's end, asked with the same request line.
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", lambda *_: finished)

@@ -48,7 +48,7 @@ With a screenshot, `VISION_MODEL` replaces `EXTRACT_INTENT_MODEL`. No task uses 
 - **`runner`:** `src/sandbox/runner_service.py` with `/var/run/docker.sock`, no keys, and `network_mode: none`. Manages a pool of `website` copies (`BF_COPIES`, default `5`) and starts one sandbox container per test.
 - **`website`:** Scaled target app copies with `network_mode: none`. Each sandbox container joins one copy's loopback network (`--network container:<website>`).
 
-Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). `src/sandbox/script_validator.py`, `launch.py`, `docker_runner.py`, `container_entry.py`, and `safe_results.py` enforce isolation, static AST checks, heartbeat timeouts, symlink-safe artifact reads, and strict exit codes (`0`..`4`). See [vps-sandbox-design.md](vps-sandbox-design.md) for the full contract.
+Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). `src/sandbox/check_spec.py`, `launch.py`, `docker_runner.py`, `container_entry.py`, and `safe_results.py` enforce isolation, structured JSON check validation at both the runner and sandbox seams, heartbeat timeouts, symlink-safe artifact reads, and strict exit codes (`0`..`4`). See [vps-sandbox-design.md](vps-sandbox-design.md) for the full contract.
 
 ## Observability
 

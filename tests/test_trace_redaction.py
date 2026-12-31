@@ -52,9 +52,9 @@ from src.orchestrator.stage2_schemas import (
 )
 from src.orchestrator.state import create_initial_state
 from src.orchestrator.tracing import IMAGE_HIDDEN
+from src.sandbox.check_spec import CheckSpec, CheckStep
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
-from src.sandbox.script_validator import ValidatedScript
 
 FAKE_GH_TOKEN = "ghp_" + "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"
 FAKE_OPENAI_KEY = "sk-" + "ZyXw9876VuTs5432RqPo1098NmLk7654"
@@ -439,12 +439,12 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
         ],
     )
 
-    def _fake_runner(target_url: str, attempt_dir: Path, script: ValidatedScript) -> BrowserRecord:
+    def _fake_runner(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         return BrowserRecord(
             outcome=AttemptOutcome.ASSERTION_FAILED,
             exit_code=1,
             error=f"AssertionError with {FAKE_GH_TOKEN}",
-            repro_script_path=str(attempt_dir / "repro.py"),
+            repro_script_path=str(attempt_dir / "check.json"),
             artifacts_dir=str(attempt_dir / "artifacts"),
             console_errors=[{"type": "error", "text": f"console leaked {FAKE_OWN_SECRET}"}],
             network_errors=[{"status": 500, "url": f"/api/pay?key={FAKE_OPENAI_KEY}"}],
@@ -459,8 +459,8 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
                 ],
                 aria_snapshot=f"- alert: token {FAKE_OPENAI_KEY}",
             ),
-            failing_line=len(str(script).splitlines()),
-            failing_statement='expect(page.locator("#status")).to_contain_text("Paid")',
+            failing_step=len(check.steps) - 1,
+            failing_statement="text #status 'Paid'",
         )
 
     state = create_initial_state(BugReportInput(text=f"Pay fails with {FAKE_GH_TOKEN}"))
@@ -1282,7 +1282,7 @@ def test_standalone_run_in_docker_emits_no_langsmith_traces(
     record = run_in_docker(
         "http://127.0.0.1:5173/",
         attempt_dir,
-        ValidatedScript("def repro(page, target_url):\n    pass\n"),
+        CheckSpec(route="/", phone_screen=False, steps=(CheckStep(action=StepAction.SEE, name="#status"),)),
         run_cmd=_fake_cmd,
     )
     assert record.outcome == AttemptOutcome.ASSERTION_FAILED

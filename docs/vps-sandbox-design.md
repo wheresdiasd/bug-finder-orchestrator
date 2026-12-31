@@ -22,10 +22,10 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 
 ## 2. Core Modules
 
-- [script_validator.py](../src/sandbox/script_validator.py): Parses each script with `ast` into a `ValidatedScript`. Requires `def repro(page, target_url)`, allows only `playwright`, `re`, `urllib`, and `__future__` imports, and rejects `assert`, `raise`, `while`, extra functions/classes, `eval`/`exec`/`compile`/`open`/`__import__`/`input`/`breakpoint`, `.wait_for_timeout()`, and `.sleep()`.
+- [check_spec.py](../src/sandbox/check_spec.py): Standard-library-only `CheckSpec` schema, `StepAction` enum, and `parse_check_spec()` validator copied into both the `runner` and `sandbox` images. Enforces exact keys, same-origin route, boolean `phone_screen`, 1..50 steps ending in a check action, ASCII element names, and a 64 KiB canonical JSON cap.
 - [launch.py](../src/sandbox/launch.py): Standard-library-only launcher that builds hardened `docker run` flags, strips the environment via `docker_environment()`, and monitors `.heartbeat` updates.
-- [docker_runner.py](../src/sandbox/docker_runner.py): Host wrapper (`run_in_docker`). Accepts only `ValidatedScript`, routes through [runner_client.py](../src/sandbox/runner_client.py) when `BF_RUNNER_SOCKET` is set or invokes `launch.py` directly otherwise, and parses results into a typed `BrowserRecord`.
-- [container_entry.py](../src/sandbox/container_entry.py): Runs inside `docker/playwright-sandbox/Dockerfile` (base image `mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). Captures browser telemetry, writes artifacts, and maps outcomes to strict exit codes.
+- [docker_runner.py](../src/sandbox/docker_runner.py): Host wrapper (`run_in_docker`). Accepts only `CheckSpec`, routes through [runner_client.py](../src/sandbox/runner_client.py) when `BF_RUNNER_SOCKET` is set or writes `check.json` and invokes `launch.py` directly otherwise, and parses results into a typed `BrowserRecord`.
+- [container_entry.py](../src/sandbox/container_entry.py): Runs inside `docker/playwright-sandbox/Dockerfile` (`python3 -m src.sandbox.container_entry`, base image `mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). Re-validates `/work/check.json` via `parse_check_spec()`, interprets the closed 9-action `StepAction` set directly in Playwright, captures browser telemetry, writes artifacts, and maps outcomes to strict exit codes.
 - [safe_results.py](../src/sandbox/safe_results.py): Reads artifact files using `O_NOFOLLOW`, rejecting symlinks, non-regular files, and text files over `2 MiB`.
 
 ## 3. Container Isolation Settings
@@ -38,10 +38,10 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | Resource limits | `--memory=2g --cpus=1 --pids-limit=512 --ulimit fsize=209715200` | Caps RAM, CPU, PIDs, and individual file size (`200 MiB`) |
 | Timeouts | `30s` idle (`.heartbeat`), `300s` max, `330s` in-container `timeout -s KILL` | Stops hung or orphaned browser containers and maps them to `env_error` |
 | Network | `--network container:<website>`, explicit bridge, or `none` | Never allows `--network=host`; blocks outbound internet by default |
-| Mount | `<attempt_dir>:/work:rw` only | Exposes `repro.py` and writable `artifacts/` inside `/work` |
+| Mount | `<attempt_dir>:/work:rw` only | Exposes `check.json` and writable `artifacts/` inside `/work` |
 | Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
 
-In `compose.yaml`, `runner` limits concurrency to the pool of test sites (`BF_COPIES`, default `5`) and restarts one before each check so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A check that never starts a browser leaves fewer files.
+In `compose.yaml`, `runner` limits concurrency to the pool of test sites (`BF_COPIES`, default `5`) and restarts one before each check so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `check.json` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A check that never starts a browser leaves fewer files.
 
 ## 4. Exit Code and Outcome Contract
 
@@ -53,7 +53,7 @@ This section lists the exit codes and the outcomes. For the request and the repl
 | --- | --- | --- |
 | `0` | `passed` | Every step and check passed |
 | `1` | `assertion_failed` | A check on the page failed |
-| `2` | `script_error` | Any other error in `repro.py`, such as a click that timed out or two elements with one name |
+| `2` | `script_error` | Invalid `check.json`, or another browser error such as a click that timed out or two elements with one name |
 | `3` | `env_error` | Launch failure, timeout, runner refusal, or missing/mismatched `result.json` |
 | `4` | `setup_blocked` | Reserved. `container_entry.py` never returns it today |
 
@@ -65,12 +65,12 @@ The exit code is not the final outcome. After the check, `src/orchestrator/repro
 
 ## 5. Pipeline Integration
 
-- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
+- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, builds a structured JSON `CheckSpec` for each way in, and runs it in the sandbox.
 - **Deterministic gating (`src/orchestrator/gates.py`):** `RunResult` gives no stop reason only when an `assertion_failed` outcome has a matching code-bug opinion and a quoted line that is in its file. [Why a run stops](contracts.md#why-a-run-stops) shows the decision.
 
 ## 6. Known Boundary Gaps and Hardening Direction
 
-The current split keeps keys away from Docker and blocks external network egress from `runner`, `website`, and `sandbox`. Two host-level gaps still widen the blast radius if `runner`, `website`, or `sandbox` is compromised. (For the separate gap in where `repro.py` is validated, see [Why the script check has a gap](execution-topology.md#why-the-script-check-has-a-gap).)
+The current split keeps keys away from Docker and blocks external network egress from `runner`, `website`, and `sandbox`. Two host-level gaps still widen the blast radius if `runner`, `website`, or `sandbox` is compromised. (For how structured JSON `CheckSpec` closes the cross-container check validation gap, see [How check validation stays closed across containers](execution-topology.md#how-check-validation-stays-closed-across-containers).)
 
 ### Gap 1: `runner` combines untrusted I/O with raw `/var/run/docker.sock`
 
@@ -123,7 +123,7 @@ Key properties of the broker design:
 That UID alignment creates two concrete problems today:
 
 1. **Host breakout lands as the operator:** Without user-namespace remapping, a process that escapes `website` or `sandbox` executes on the host kernel as UID `1000` with ambient authority over `~/.config/bug-finder-identity`, `./bf`, and host user files.
-2. **Writable `/work/repro.py` inside the sandbox:** Because `sandbox` and `runner` share UID `1000`, the browser process owns `/work` and `/work/repro.py`, so untrusted code in the sandbox can overwrite `/work/repro.py` or create files outside `/work/artifacts/`.
+2. **Writable `/work/check.json` inside the sandbox:** Because `sandbox` and `runner` share UID `1000`, the browser process owns `/work` and `/work/check.json`, so untrusted code in the sandbox can overwrite `/work/check.json` or create files outside `/work/artifacts/`.
 
 #### Why Rootless Docker does not fit cleanly here
 
@@ -134,7 +134,7 @@ Running Rootless Docker under host UID `1000` maps container UID `0` (root) dire
 
 #### Target direction: dedicated non-1000 UIDs plus VPS `userns-remap`
 
-1. **Move untrusted and broker containers off UID `1000` everywhere (dev, CI, and VPS):** Assign dedicated UIDs/GIDs such as `website` (`10100`), `sandbox` (`10101`), and `docker-gate` (`10102`), and have `launch.py` forbid host UID `1000` alongside `0`/`root` when invoked by `docker-gate`. Have `runner` set group ownership (`10101`) and `2775` permissions on `artifacts/` only, so `sandbox` can read `/work/repro.py` and write inside `/work/artifacts/` without being able to edit `/work/repro.py` or files beside `artifacts/`.
+1. **Move untrusted and broker containers off UID `1000` everywhere (dev, CI, and VPS):** Assign dedicated UIDs/GIDs such as `website` (`10100`), `sandbox` (`10101`), and `docker-gate` (`10102`), and have `launch.py` forbid host UID `1000` alongside `0`/`root` when invoked by `docker-gate`. Have `runner` set group ownership (`10101`) and `2775` permissions on `artifacts/` only, so `sandbox` can read `/work/check.json` and write inside `/work/artifacts/` without being able to edit `/work/check.json` or files beside `artifacts/`.
 2. **Enable rootful Docker `userns-remap` on the VPS:** Configure `{"userns-remap": "default"}` in `/etc/docker/daemon.json` so every container except the no-network, no-data `docker-gate` broker (`userns_mode: host`) shifts into an unprivileged subordinate host UID range (for example `165536+`). Keep `./bf` usable on laptops and CI by warning when `userns-remap` is off and enforcing it only when an operator sets a strict production flag (such as `BF_REQUIRE_USERNS=1`).
 
 ### Explicit boundary: shared host kernel

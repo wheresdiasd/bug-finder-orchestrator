@@ -14,21 +14,21 @@ from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_tex
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import RunResult
 from src.orchestrator.models import ask, get_model
-from src.orchestrator.page_steps import plan_problem, write_script
+from src.orchestrator.page_steps import build_check_spec, plan_problem
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_check_plan_messages
 from src.orchestrator.stage2_schemas import Attempt, CheckPlan, WayIn
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
+from src.sandbox.check_spec import CheckSpec, dump_check_spec
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import AttemptOutcome, BrowserRecord
 from src.sandbox.runner_client import runner_socket
-from src.sandbox.script_validator import ValidatedScript
 
 PROMPT_ID = "plan_page_steps"
-# What a browser runner is: the website address, the attempt folder and a checked script go in, a browser record comes out.
-RunnerFn = Callable[[str, Path, ValidatedScript], BrowserRecord]
+# What a browser runner is: the website address, the attempt folder and a checked spec go in, a browser record comes out.
+RunnerFn = Callable[[str, Path, CheckSpec], BrowserRecord]
 
 
 def make_plan(
@@ -56,12 +56,12 @@ def make_plan(
     return CheckPlan(cannot_test=f"The model gave two plans that can't run. The last problem: {problem}")
 
 
-def _sort_result(record: BrowserRecord, first_line: int, step_count: int, target_url: str) -> tuple[BrowserRecord, int | None]:
+def _sort_result(record: BrowserRecord, step_count: int, target_url: str) -> tuple[BrowserRecord, int | None]:
     """Return the record and the number of the step that failed, if one did."""
     if record.outcome == AttemptOutcome.PASSED:
         return record, None
-    index = (record.failing_line or 0) - first_line
-    if not 0 <= index < step_count:
+    index = record.failing_step
+    if index is None or not 0 <= index < step_count:
         # The page never got to a step, so this is not a bug and not a mistake in the plan.
         return mark_setup_block(record.with_outcome(AttemptOutcome.ENV_ERROR), target_url), None
     # A click that can't happen is a failed step too. Two elements with one name is a mistake in the plan.
@@ -74,22 +74,26 @@ def _sort_result(record: BrowserRecord, first_line: int, step_count: int, target
 def _run_sandbox(
     target_url: str,
     attempt_dir: Path,
-    repro_code: ValidatedScript,
+    check: CheckSpec,
     runner_fn: RunnerFn,
 ) -> BrowserRecord:
-    return runner_fn(target_url, attempt_dir, repro_code)
+    return runner_fn(target_url, attempt_dir, check)
 
 
 def try_way(
     plan: CheckPlan, way: WayIn, attempt: int, target_url: str, artifacts_dir: Path, runner_fn: RunnerFn
 ) -> Attempt:
     """Do the steps of one way in, on a fresh page."""
-    script, first_line = write_script(plan, way)
+    spec = build_check_spec(plan, way)
     steps = way.steps + plan.then
-    record = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", script, runner_fn).numbered(attempt)
-    record, failed = _sort_result(record, first_line, len(steps), target_url)
+    record = _run_sandbox(target_url, artifacts_dir / f"attempt_{attempt}", spec, runner_fn).numbered(attempt)
+    record, failed = _sort_result(record, len(steps), target_url)
     return Attempt(
-        label=way.label, steps=[step.describe() for step in steps], failed_step=failed, script=script, record=record
+        label=way.label,
+        steps=[step.describe() for step in steps],
+        failed_step=failed,
+        script=dump_check_spec(spec),
+        record=record,
     )
 
 

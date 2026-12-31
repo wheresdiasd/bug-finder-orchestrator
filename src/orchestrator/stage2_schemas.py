@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from src.orchestrator.event_logger import safe_error_text
 from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.schemas import StageName
+from src.sandbox.check_spec import StepAction as StepAction
 from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 _MAX_STAGE_ERROR_CHARS = 1000
@@ -22,20 +23,6 @@ class TriageTag(str, Enum):
     CONFIG_ENV = "config_env"
     INFRA_DEPENDENCY = "infra_dependency"
     OTHER = "other"
-
-
-class StepAction(str, Enum):
-    """Everything a page step can do. The first four act like a user, the others check the page."""
-
-    CLICK = "click"
-    TYPE = "type"
-    CHOOSE = "choose"
-    PRESS = "press"
-    SEE = "see"
-    NOT_SEE = "not_see"
-    TEXT = "text"
-    ADDRESS = "address"
-    ATTRIBUTE = "attribute"
 
 
 class Step(BaseModel):

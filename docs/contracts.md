@@ -25,8 +25,8 @@ Each arrow names the type that is handed over.
 flowchart TD
     report(["Bug report"]) -->|BugReportInput| read["Understand the report"]
     read -->|ReportSummary| plan["Plan the page steps"]
-    plan -->|CheckPlan| write["Write the check"]
-    write -->|ValidatedScript| run["Run it in the sandbox"]
+    plan -->|CheckPlan| write["Build the check spec"]
+    write -->|CheckSpec| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
     judge -->|FailureOpinion| search["Search the code"]
     search -->|SuspectedCode| quotes["Look up every quote in its file"]
@@ -52,7 +52,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
 | `ReportSummary` | AI | `ask` | The command stops |
 | `CheckPlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
-| `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
+| `CheckSpec` | [page_steps.py](../src/orchestrator/page_steps.py) | `parse_check_spec` in [check_spec.py](../src/sandbox/check_spec.py), checked again at both `runner` and `sandbox` | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
 | `FailureOpinion` | AI | `ask` | The stage fails |
 | `SuspectedCode` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
@@ -125,12 +125,12 @@ sequenceDiagram
     participant A as Bug finder
     participant R as Runner
     participant B as Browser container
-    A->>R: RunRequest (action, run_id, attempt, script)
+    A->>R: RunRequest (action, run_id, attempt, check)
     R->>R: parse_request checks all four
     alt a check fails
         R-->>A: refused, with the reason
     else all pass
-        R->>B: repro.py
+        R->>B: check.json
         B-->>A: result files, in the shared run folder
         B-->>R: exit code and output
         R-->>A: ContainerResult (exit_code, stdout, stderr, timeout_error)
@@ -163,7 +163,7 @@ classDiagram
         console_errors: list
         network_errors: list
         page_evidence: PageEvidence or none
-        failing_line: number or none
+        failing_step: number or none
         failing_statement: text or none
         setup_problem: SetupProblem or none
     }
@@ -219,8 +219,8 @@ flowchart TD
 |---|---|---|
 | A field of `ReportSummary` | The saved prompt cases | A test |
 | A field description that the AI reads | Run the paid prompt checks | **Nothing** |
-| `StepAction` | `_code` in `page_steps.py` | mypy |
-| `StepAction` | `CHECKS`, `_NO_VALUE` and `_NAME_OPTIONAL` | **Nothing** |
+| `StepAction` | `_run_step` in `container_entry.py` | mypy |
+| `StepAction` | `CHECKS`, `_NO_VALUE` and `_NAME_OPTIONAL` in `check_spec.py` and `page_steps.py` | **Nothing** |
 | `TriageTag` | `CODE_BUG_TAGS` or `SETUP_TAGS` | **Nothing** |
 | `StageName` | `_stage_error_reason` | mypy |
 | `StageName` | `STAGE_TIERS` | **Nothing** |

@@ -39,6 +39,7 @@ RETIRED_NAMES: tuple[str, ...] = (
     "different_failure", "DIFFERENT_FAILURE", "CodeCause",
     "IntentInputs", "IntentExpected", "IntentAnswer", "DiagnosisInputs", "DiagnosisExpected", "DiagnosisAnswer",
     "build_classify_diagnosis_messages", "build_page_plan_messages",
+    "ValidatedScript", "InvalidScriptError", "validate_repro_script", "write_script", "script_validator",
 )
 STALE_TERMS_RE = re.compile(
     r"\brunner\.py\b|repro_checkout\.py|srv2261724\.hstgr\.cloud|repro_exec\.py|STEP_HANDLERS|v1\.58\.0"

@@ -30,10 +30,10 @@ from src.orchestrator.stage2_schemas import (
     TriageTag,
 )
 from src.orchestrator.state import SharedState, create_initial_state
+from src.sandbox.check_spec import InvalidCheckSpecError, parse_check_spec
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import build_docker_command
 from src.sandbox.results import AttemptOutcome, BrowserRecord
-from src.sandbox.script_validator import InvalidScriptError, ValidatedScript
 
 ROOT = Path(__file__).parent.parent
 SERVICES: dict[str, Any] = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["services"]
@@ -331,14 +331,14 @@ def test_stage_failure_redacts_secrets_before_truncation(monkeypatch: pytest.Mon
     assert failure.error.endswith("...[truncated]")
 
 
-def test_sandbox_accepts_only_validated_scripts(tmp_path: Path) -> None:
+def test_sandbox_accepts_only_check_specs(tmp_path: Path) -> None:
     def _never(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Docker was called")
 
-    with pytest.raises(TypeError, match="ValidatedScript"):
+    with pytest.raises(TypeError, match="CheckSpec"):
         run_in_docker("http://demo/", tmp_path, "def repro(page, url): pass", run_cmd=_never)  # type: ignore[arg-type]
-    with pytest.raises(InvalidScriptError, match="os"):
-        ValidatedScript("import os\ndef repro(page, url): pass")
+    with pytest.raises(InvalidCheckSpecError):
+        parse_check_spec({"route": "https://evil.example/", "phone_screen": False, "steps": []})
 
 
 def test_sandbox_has_no_network_unless_one_is_chosen(tmp_path: Path) -> None:
@@ -384,18 +384,18 @@ def test_gate_2_gives_one_reason_to_stop(
 
 
 @pytest.mark.parametrize(
-    "body",
+    "raw_spec",
     [
-        "def repro(page, target_url):\n    assert False\n",
-        "def repro(page, target_url):\n    raise AssertionError('bug')\n",
-        "def check(page):\n    expect(page.locator('#x')).to_be_enabled()\ndef repro(page, target_url):\n    check(page)\n",
-        "def repro(page, target_url):\n    def check():\n        pass\n    check()\n",
-        "class Helper:\n    pass\ndef repro(page, target_url):\n    pass\n",
+        {"route": "/", "phone_screen": False, "steps": [{"action": "assert", "name": "#x", "value": "False"}]},
+        {"route": "/", "phone_screen": False, "steps": [{"action": "raise", "name": "#x", "value": "bug"}]},
+        {"route": "/", "phone_screen": False, "steps": [{"action": "evaluate", "name": "", "value": "1+1"}]},
+        {"route": "/", "phone_screen": False, "steps": [{"action": "click", "name": "#x", "value": ""}]},
+        {"route": "/", "phone_screen": False, "steps": []},
     ],
 )
-def test_scripts_cannot_fake_a_failure(body: str) -> None:
-    with pytest.raises(InvalidScriptError):
-        ValidatedScript(body)
+def test_check_specs_cannot_fake_a_failure(raw_spec: dict[str, Any]) -> None:
+    with pytest.raises(InvalidCheckSpecError):
+        parse_check_spec(raw_spec)
 
 
 def test_classifier_sees_the_script_that_failed() -> None:

@@ -15,7 +15,9 @@ SANDBOX_FILES = sorted((ROOT / "src" / "sandbox").glob("*.py"))
 SANDBOX_MODULES = ["src.sandbox" if f.stem == "__init__" else f"src.sandbox.{f.stem}" for f in SANDBOX_FILES]
 FORBIDDEN = "src.orchestrator"
 # The runner image holds Python and these files only: no installed package and no other part of src.
-RUNNER_FILES = ["launch.py", "runner_service.py"]
+RUNNER_FILES = ["check_spec.py", "launch.py", "runner_service.py"]
+# The Playwright sandbox image holds Python, playwright and these files only.
+SANDBOX_IMAGE_FILES = ["check_spec.py", "container_entry.py"]
 RUNNER_CLIENT = "runner_client.py"
 MISSING_EXIT = 3
 # Import one module first in a clean interpreter, and name the package when one is absent.
@@ -118,4 +120,28 @@ def test_the_runner_and_its_client_need_only_the_standard_library(name: str) -> 
 
 def test_the_runner_image_copies_the_files_the_runner_imports() -> None:
     copied = (ROOT / "docker" / "runner" / "Dockerfile").read_text(encoding="utf-8")
+    assert "src/sandbox/__init__.py" in copied
     assert all(f"src/sandbox/{name}" in copied for name in RUNNER_FILES)
+
+
+@pytest.mark.parametrize("name", SANDBOX_IMAGE_FILES)
+def test_the_sandbox_image_files_need_only_stdlib_and_playwright(name: str) -> None:
+    own = {f"src.sandbox.{Path(file).stem}" for file in SANDBOX_IMAGE_FILES}
+    source = (ROOT / "src" / "sandbox" / name).read_text(encoding="utf-8")
+    roots = {node.module or "" for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom)}
+    roots |= {alias.name for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
+    outside = sorted(
+        root
+        for root in roots
+        if root not in own
+        and root.split(".")[0] not in sys.stdlib_module_names
+        and root.split(".")[0] != "playwright"
+    )
+    assert not outside, f"{name} imports {outside}, which the sandbox image does not hold."
+
+
+def test_the_sandbox_image_copies_the_files_container_entry_imports() -> None:
+    copied = (ROOT / "docker" / "playwright-sandbox" / "Dockerfile").read_text(encoding="utf-8")
+    assert "src/sandbox/__init__.py" in copied
+    assert all(f"src/sandbox/{name}" in copied for name in SANDBOX_IMAGE_FILES)
+    assert 'ENTRYPOINT ["python3", "-m", "src.sandbox.container_entry"]' in copied

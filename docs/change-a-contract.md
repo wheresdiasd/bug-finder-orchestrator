@@ -80,16 +80,16 @@ Steps 2 to 4 are only for a field without a default.
 
 | # | Do | Where | If you forget |
 |---|---|---|---|
-| 1 | Add the member | `StepAction` | |
-| 2 | Write its line of Playwright, with the value in `repr()` | `_code`, in `page_steps.py` | mypy: `return` |
-| 3 | Does it check the page? Add it to `CHECKS` | `page_steps.py` | **Nothing** |
-| 4 | Does it take no value? Add it to `_NO_VALUE` | `page_steps.py` | **Nothing** |
-| 5 | Does it work without a name? Add it to `_NAME_OPTIONAL` | `page_steps.py` | **Nothing** |
+| 1 | Add the member | `StepAction`, in `check_spec.py` | |
+| 2 | Interpret it directly in Playwright | `_run_step`, in `container_entry.py` | mypy: `arg-type` |
+| 3 | Does it check the page? Add it to `CHECKS` | `check_spec.py` | **Nothing** |
+| 4 | Does it take no value? Add it to `_NO_VALUE` | `check_spec.py` and `page_steps.py` | **Nothing** |
+| 5 | Does it work without a name? Add it to `_NAME_OPTIONAL` | `check_spec.py` and `page_steps.py` | **Nothing** |
 | 6 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
-| 7 | Test it | `test_each_step_is_one_line_of_the_test` and `test_text_from_a_report_cannot_become_code` | **Nothing** |
-| 8 | Run the paid prompt checks | `plan_page_steps` | **Nothing** |
+| 7 | Test it | `test_each_step_becomes_a_check_spec_step` and `test_text_from_a_report_stays_data_in_check_spec` | **Nothing** |
+| 8 | Build both images and run the paid prompt checks | `./bf build`, `plan_page_steps` | **Nothing** |
 
-`repr()` in step 2 stops text from a bug report from becoming code.
+Steps stay structured JSON data all the way into `container_entry.py`, so report text is never turned into code.
 
 ## Add a stop reason
 

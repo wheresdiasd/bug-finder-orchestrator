@@ -37,7 +37,7 @@ class RunRequest(NamedTuple):
     action: str
     run_id: str
     attempt: int
-    script: str
+    check: dict[str, object]
 
 
 # The key of the runner's other reply, which gives the reason it ran nothing.
@@ -99,7 +99,7 @@ def build_docker_command(
     cmd.extend(["--network", docker_network or "none"])
     # If the program that started this test crashes, nothing else stops it, so it also stops itself.
     cmd.extend(["--entrypoint", "timeout", image, "-s", "KILL", str(SELF_STOP_SECONDS)])
-    cmd.extend(["python3", "/app/container_entry.py", target_url, "/work/repro.py", "/work/artifacts"])
+    cmd.extend(["python3", "-m", "src.sandbox.container_entry", target_url, "/work/check.json", "/work/artifacts"])
     return cmd
 
 
