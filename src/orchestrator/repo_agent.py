@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from deepagents import DeepAgentState, FilesystemPermission, FsToolName
+from deepagents import DeepAgentState, FilesystemPermission
 from deepagents.backends import FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -15,9 +16,17 @@ from deepagents.middleware.summarization import SummarizationMiddleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelRefusalMiddleware
+from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
+
+if TYPE_CHECKING:
+    from langchain.agents.middleware import InputAgentState
+    from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 DEFAULT_RECURSION_LIMIT = 22
-_REPO_FS_TOOLS: list[FsToolName] = [
+# deepagents also has "execute", which runs a shell. This type leaves it out, so the agent can't be given it.
+RepoToolName = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"]
+_REPO_FS_TOOLS: tuple[RepoToolName, ...] = (
     "ls",
     "read_file",
     "write_file",
@@ -25,7 +34,7 @@ _REPO_FS_TOOLS: list[FsToolName] = [
     "delete",
     "glob",
     "grep",
-]
+)
 
 DENIED_PATHS = [
     "/.env", "/**/.env", "/.env.*", "/**/.env.*",
@@ -176,24 +185,40 @@ def load_feature_map(repo_root: Path, max_chars: int = 40_000) -> str:
     return content
 
 
-def _anthropic_prompt_caching_middleware(llm: Any) -> AgentMiddleware[Any, Any, Any] | None:
+def _anthropic_prompt_caching_middleware(llm: str | BaseChatModel) -> AnthropicPromptCachingMiddleware | None:
     """Attach Anthropic prompt caching only when llm is an Anthropic chat model."""
     if isinstance(llm, str):
         if not llm.startswith("anthropic:"):
             return None
     else:
-        mod = sys.modules.get("langchain_anthropic")
-        chat_cls = getattr(mod, "ChatAnthropic", None) if mod is not None else None
-        if chat_cls is None or not isinstance(llm, chat_cls):
+        # A model can only be Anthropic's when its package is loaded, so other providers never import it.
+        if sys.modules.get("langchain_anthropic") is None:
+            return None
+        from langchain_anthropic import ChatAnthropic
+
+        if not isinstance(llm, ChatAnthropic):
             return None
     from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
     return AnthropicPromptCachingMiddleware(unsupported_model_behavior="ignore")
 
 
+class RepoAgent(Protocol):
+    """What the code search uses of the agent: one stream that gives the whole state after each step.
+
+    LangGraph types a streamed step as `Any`, and its shape depends on the stream mode. Here the mode
+    is fixed to the one that gives the whole state, and a step is an `object`, so the reader must
+    check it before use.
+    """
+
+    def stream(
+        self, input: InputAgentState, config: RunnableConfig | None = None, *, stream_mode: Literal["values"]
+    ) -> Iterator[object]: ...
+
+
 def create_repo_agent(
     repo_root: Path,
-    llm: Any,
+    llm: str | BaseChatModel,
     *,
     system_prompt: str,
     read_only: bool = True,
@@ -201,7 +226,7 @@ def create_repo_agent(
     summary_trigger_tokens: int = 40_000,
     summary_keep_messages: int = 6,
     recursion_limit: int = DEFAULT_RECURSION_LIMIT,
-) -> Any:
+) -> RepoAgent:
     """Create a single-agent repo inspector with virtual_mode, permissions, compaction, and no subagents."""
     backend = FilesystemBackend(root_dir=repo_root.resolve(), virtual_mode=True)
     perms = build_repo_permissions(read_only=read_only)
@@ -217,7 +242,8 @@ def create_repo_agent(
         trigger=("tokens", summary_trigger_tokens),
         keep=("messages", summary_keep_messages),
     )
-    middleware: list[AgentMiddleware[Any, Any, Any]] = [
+    # Each middleware names its own state type, and LangChain gives a list of them no common type but this one.
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [  # type: ignore[explicit-any]
         fs_middleware,
         summary_middleware,
         PatchToolCallsMiddleware(),
