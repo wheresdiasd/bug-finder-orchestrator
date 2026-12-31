@@ -391,6 +391,10 @@ def test_a_model_error_ends_the_run_as_failed(repo: Path) -> None:
         run.go()
     assert run.state["status"] == RunStatus.FAILED
     assert json.loads(run.log.read_text(encoding="utf-8").splitlines()[-1])["event"] == "stage_failed"
+    with pytest.raises(RuntimeError, match=r"^Reproduce stage returned no structured PagePlan\.$"):
+        _Run(repo, [], plans=[None]).go()
+    with pytest.raises(RuntimeError, match=r"^Classify stage returned no structured DiagnosticReport\.$"):
+        _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[None]).go()
     run.state["intent"] = None
     with pytest.raises(ValueError, match="intent"):
         run.go()
@@ -907,6 +911,8 @@ def test_cli_keeps_proven_bug_when_code_search_fails(
     assert stage2["stage_error"]["stage"] == "investigate"
     assert stage2["stage_error"]["error_type"] == expected_type
     assert stage2["stage_error"]["error"]
+    if summary_replies == [None]:
+        assert stage2["stage_error"]["error"] == "Investigate stage returned no structured CodeCause."
     if "made-up-env-secret-999" in str(search_reply or summary_replies):
         assert "[hidden]" in stage2["stage_error"]["error"]
 
