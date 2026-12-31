@@ -14,10 +14,11 @@ from src.orchestrator.prompt_registry import (
 )
 
 
-class _Args(argparse.Namespace):
+class _Args:
     """What `build_parser` stores. argparse gives no types, so they are stated once, here, beside the parser.
 
     `list` stores only the first two, `show` adds the next two, and `diff` stores all but `version`.
+    It is not an `argparse.Namespace`, because that type accepts every attribute name, also a misspelled one.
     """
 
     prompts_dir: Path
