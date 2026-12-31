@@ -43,7 +43,7 @@ RULES = [
     Rule("Gates and permissions", "This decides which runs continue and what the model can touch.",
          path=r"(^|/)(gates|repo_agent|page_steps)\.py$"),
     Rule("Safety checks", "This can weaken the checks applied to later changes.",
-         path=r"^\.github/|(^|/)CODEOWNERS$|^\.claude/|^\.agents/|^prompt_checks/"
+         path=r"^\.github/|^check$|(^|/)CODEOWNERS$|^\.claude/|^\.agents/|^prompt_checks/"
               r"|(^|/)(conftest|test_protections|test_container_safety)\.py$"),
     Rule("Safety checks", "This can weaken the checks applied to later changes.",
          line=r"pytest\.(mark\.)?(skip|xfail|importorskip)", signs="+", where="tests"),

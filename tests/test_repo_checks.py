@@ -84,3 +84,12 @@ def test_no_file_names_a_private_folder_or_server() -> None:
 )
 def test_the_private_details_check_finds_each_kind(text: str, hidden: bool) -> None:
     assert bool(_private_details(text)) is hidden
+
+
+@pytest.mark.parametrize("broken", ["ruff", "mypy", "pip-audit", "pytest", "export", "sync", None])
+def test_the_command_fails_when_any_check_fails(tmp_path: Path, broken: str | None) -> None:
+    fake = tmp_path / "uv"
+    fake.write_text(f'#!/bin/sh\ncase " $* " in *" {broken} "*) exit 1 ;; esac\n', encoding="utf-8")
+    fake.chmod(0o755)
+    done = subprocess.run([ROOT / "check"], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, timeout=10)
+    assert done.returncode == (1 if broken else 0)
