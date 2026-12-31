@@ -55,7 +55,7 @@ def _way(outcome: AttemptOutcome = AttemptOutcome.ASSERTION_FAILED, path: str = 
 
 
 def _judge(**changes: Any) -> FailureOpinion:
-    answer = {"proof_match": "same_failure", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
+    answer = {"problem_match": "same_problem", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
     return FailureOpinion(**answer | changes)
 
 
@@ -164,7 +164,7 @@ def test_launcher_refuses_root(tmp_path: Path) -> None:
 
 def test_missing_model_answers_never_pass_a_gate() -> None:
     fields = FailureOpinion.model_fields
-    assert all(fields[name].is_required() for name in ("confidence", "proof_match", "triage_tag"))
+    assert all(fields[name].is_required() for name in ("confidence", "problem_match", "triage_tag"))
 
 
 def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -367,8 +367,8 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         (AttemptOutcome.ASSERTION_FAILED, None, CHECKED_CODE, "not_judged"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="config_env"), CHECKED_CODE, "setup_problem"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="infra_dependency"), CHECKED_CODE, "setup_problem"),
-        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="different_failure"), CHECKED_CODE, "different_problem"),
-        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="unclear"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(problem_match="different_problem"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(problem_match="unclear"), CHECKED_CODE, "different_problem"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="other"), CHECKED_CODE, "not_a_code_bug"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(), None, "code_not_found"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(), CHECKED_CODE, None),

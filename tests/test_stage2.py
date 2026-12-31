@@ -110,8 +110,8 @@ def _plan(*names: str) -> CheckPlan:
     return CheckPlan(ways_in=[_way(name) for name in names], then=[Step(action="see", name="join-email")])
 
 
-def _judge(match: str = "same_failure", tag: TriageTag = TriageTag.UI_FUNCTIONAL, why: str = "Nothing opened") -> FailureOpinion:
-    return FailureOpinion(proof_match=match, triage_tag=tag, confidence=0.9, evidence_summary=why)
+def _judge(match: str = "same_problem", tag: TriageTag = TriageTag.UI_FUNCTIONAL, why: str = "Nothing opened") -> FailureOpinion:
+    return FailureOpinion(problem_match=match, triage_tag=tag, confidence=0.9, evidence_summary=why)
 
 
 def _cause(file: str = "src/App.js", quote: str = QUOTE) -> CodeCause:
@@ -278,12 +278,12 @@ def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
 
 @pytest.mark.parametrize(
     ("second_fails", "second_judge", "stop_reason"),
-    [(None, [], "problem_not_seen"), ("'join-dialog'", ["same_failure"], None), ("'join-dialog'", ["unclear"], "different_problem")],
+    [(None, [], "problem_not_seen"), ("'join-dialog'", ["same_problem"], None), ("'join-dialog'", ["unclear"], "different_problem")],
 )
 def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, second_judge: list[str], stop_reason: str | None) -> None:
     run = _Run(
         repo, ["'join-email'", second_fails], plans=[_plan("open-hero"), _plan("open-header")],
-        judged=[_judge("different_failure", why="THE DRAWER WAS CLOSED"), *map(_judge, second_judge)], found=[_cause()],
+        judged=[_judge("different_problem", why="THE DRAWER WAS CLOSED"), *map(_judge, second_judge)], found=[_cause()],
     )
     assert run.go().stop_reason == stop_reason
     assert run.attempts == ["attempt_1", "attempt_2"]
@@ -292,7 +292,7 @@ def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, se
 
 
 def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) -> None:
-    run = _Run(repo, [], plans=[_plan("open-hero", "open-header"), _plan("open-hero")], judged=[_judge("different_failure")])
+    run = _Run(repo, [], plans=[_plan("open-hero", "open-header"), _plan("open-hero")], judged=[_judge("different_problem")])
     errors = iter(["FIRST PAGE NEVER OPENED", "HEADER DID NOTHING", None])
     failed_at = {"FIRST PAGE NEVER OPENED": "page.goto", "HEADER DID NOTHING": "'join-email'", None: None}
 
@@ -309,7 +309,7 @@ def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) 
 
 @pytest.mark.parametrize("second", [[CheckPlan(cannot_test="Not in the map.")], [_plan("open-footer")] * 2])
 def test_a_correction_without_a_new_plan_keeps_the_first_result(repo: Path, second: list[CheckPlan]) -> None:
-    run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero"), *second], judged=[_judge("different_failure")])
+    run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero"), *second], judged=[_judge("different_problem")])
     result = run.go()
     assert result.stop_reason == "different_problem" and result.opinion is not None
     assert "FAILED at 'see join-email'" in result.tried[0]
@@ -787,7 +787,7 @@ def test_cli_real_sdk_drop_and_timeout_preserve_seen_problem(
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
     assert stage2["problem_seen"] is True
-    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["problem_match"] == "same_problem"
     assert stage2["opinion"]["evidence_summary"] == "Nothing opened"
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
     assert stage2["stop_reason"] == "code_search_failed"
@@ -836,7 +836,7 @@ def test_cli_real_openai_empty_structured_output_preserves_seen_problem(
     assert exit_code == 1
     stage2 = json.loads(stdout)["stage2"]
     assert stage2["problem_seen"] is True
-    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["problem_match"] == "same_problem"
     assert stage2["stop_reason"] == "code_search_failed"
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "investigate"
@@ -897,7 +897,7 @@ def test_cli_keeps_seen_problem_when_code_search_fails(
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
     assert stage2["problem_seen"] is True
-    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["problem_match"] == "same_problem"
     assert stage2["opinion"]["evidence_summary"] == "Nothing opened"
     assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
@@ -966,7 +966,7 @@ def test_cli_keeps_first_opinion_when_second_attempt_fails(
         structured_outputs={
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero"), *second_plans],
-            FailureOpinion: [_judge("different_failure", why="THE DRAWER WAS CLOSED"), *second_judged],
+            FailureOpinion: [_judge("different_problem", why="THE DRAWER WAS CLOSED"), *second_judged],
             CodeCause: [],
         },
     )
@@ -989,7 +989,7 @@ def test_cli_keeps_first_opinion_when_second_attempt_fails(
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
     assert stage2["problem_seen"] is False
-    assert stage2["opinion"]["proof_match"] == "different_failure"
+    assert stage2["opinion"]["problem_match"] == "different_problem"
     assert stage2["opinion"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
     assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-email'" in stage2["tried"][0]
@@ -1028,7 +1028,7 @@ def test_cli_second_round_browser_env_error_keeps_first_opinion(
         structured_outputs={
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero"), _plan("open-header")],
-            FailureOpinion: [_judge("different_failure", why="THE DRAWER WAS CLOSED")],
+            FailureOpinion: [_judge("different_problem", why="THE DRAWER WAS CLOSED")],
             CodeCause: [],
         },
     )
@@ -1065,7 +1065,7 @@ def test_cli_second_round_browser_env_error_keeps_first_opinion(
     assert "Stage reproduce failed:" in stderr
     stage2 = json.loads(stdout)["stage2"]
     assert stage2["problem_seen"] is False
-    assert stage2["opinion"]["proof_match"] == "different_failure"
+    assert stage2["opinion"]["problem_match"] == "different_problem"
     assert stage2["opinion"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
     assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-email'" in stage2["tried"][0]
@@ -1097,8 +1097,8 @@ def test_round2_seen_problem_code_search_failure_shows_both_rounds(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero"), _plan("open-header")],
             FailureOpinion: [
-                _judge("different_failure", why="THE DRAWER WAS CLOSED"),
-                _judge("same_failure", why="Dialog stayed closed"),
+                _judge("different_problem", why="THE DRAWER WAS CLOSED"),
+                _judge("same_problem", why="Dialog stayed closed"),
             ],
             CodeCause: [TimeoutError("code search timed out")],
         },
@@ -1118,7 +1118,7 @@ def test_round2_seen_problem_code_search_failure_shows_both_rounds(
     stage2 = json.loads(captured.out)["stage2"]
     assert stage2["problem_seen"] is True
     assert stage2["opinion_round"] == 2
-    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["problem_match"] == "same_problem"
     assert stage2["repro_script_path"] and "attempt_2" in stage2["repro_script_path"]
     assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
     assert "open-header: FAILED at 'see join-dialog'" in stage2["rounds_tried"]["round_2"][0]
@@ -1135,7 +1135,7 @@ def test_round2_cannot_test_keeps_opinion_round_1(repo: Path) -> None:
         repo,
         ["'join-email'"],
         plans=[_plan("open-hero"), CheckPlan(cannot_test="Not in the map.")],
-        judged=[_judge("different_failure")],
+        judged=[_judge("different_problem")],
     )
     result = run.go()
     assert result.opinion_round == 1
@@ -1230,7 +1230,7 @@ def test_keyboard_interrupt_and_system_exit_always_pass_through(
         run_inv.go()
 
     run_second = _Run(
-        repo, ["'join-email'"], plans=[_plan("open-hero"), exc_factory()], judged=[_judge("different_failure")]
+        repo, ["'join-email'"], plans=[_plan("open-hero"), exc_factory()], judged=[_judge("different_problem")]
     )
     with pytest.raises(expected_type):
         run_second.go()
@@ -1299,7 +1299,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
 
     monkeypatch.setattr(reproduce, "plan_problem", _buggy_second_plan_problem)
     run_group = _Run(
-        repo, ["'join-email'"], plans=[_plan("open-hero"), _plan("open-header")], judged=[_judge("different_failure")]
+        repo, ["'join-email'"], plans=[_plan("open-hero"), _plan("open-header")], judged=[_judge("different_problem")]
     )
     res_group = run_group.go()
     err_group = capsys.readouterr().err
@@ -1393,7 +1393,7 @@ def test_cli_reporting_hazards_never_lose_result(
     captured = capsys.readouterr()
     stage2 = json.loads(captured.out)["stage2"]
     assert stage2["problem_seen"] is True
-    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["problem_match"] == "same_problem"
     if code_search_fails:
         assert exit_code == 1
         assert stage2["stop_reason"] == "code_search_failed"

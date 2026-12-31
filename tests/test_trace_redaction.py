@@ -44,7 +44,7 @@ from src.orchestrator.stage2_schemas import (
     CodeQuote,
     FailureOpinion,
     CheckPlan,
-    ProofMatch,
+    ProblemMatch,
     Step,
     StepAction,
     TriageTag,
@@ -420,7 +420,7 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
             )
         if schema is FailureOpinion:
             return FailureOpinion(
-                proof_match=ProofMatch.SAME_FAILURE,
+                problem_match=ProblemMatch.SAME_PROBLEM,
                 triage_tag=TriageTag.UI_FUNCTIONAL,
                 confidence=0.95,
                 evidence_summary=f"API echoed {FAKE_OPENAI_KEY} and {FAKE_OWN_SECRET}",

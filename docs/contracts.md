@@ -15,7 +15,7 @@ What each part of the bug finder hands to the next. To change something here, us
 | Suspected code | The lines the AI thinks are wrong. Code only checks that the quoted lines exist |
 | Result | What a run tells the person at the end |
 
-We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `FailureOpinion` and `proof_match`.
+We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `FailureOpinion` and `problem_match`.
 
 ## One bug report, from start to result
 
@@ -75,7 +75,7 @@ classDiagram
         missing_info: list of text
     }
     class FailureOpinion {
-        proof_match: ProofMatch
+        problem_match: ProblemMatch
         triage_tag: TriageTag
         confidence: 0 to 1
         evidence_summary: text

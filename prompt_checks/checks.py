@@ -19,7 +19,7 @@ from prompt_checks.datasets import (
 )
 from src.orchestrator.page_steps import CHECKS
 from src.orchestrator.schemas import ReportSummary, RunStatus
-from src.orchestrator.stage2_schemas import CodeQuote, FailureOpinion, CheckPlan, ProofMatch
+from src.orchestrator.stage2_schemas import CodeQuote, FailureOpinion, CheckPlan, ProblemMatch
 
 if TYPE_CHECKING:
     from langsmith.schemas import Example, Run
@@ -110,8 +110,8 @@ def check_classify_bug_diagnosis(answer: DiagnosisAnswer, expected: DiagnosisExp
         allowed = opinion is not None and opinion.triage_tag in expected.allowed_tags
         scores["triage_tag_allowed"] = 1.0 if allowed else 0.0
     if expected.matches_report is not None:
-        matches = opinion is not None and opinion.proof_match == ProofMatch.SAME_FAILURE
-        scores["proof_match_exact"] = 1.0 if matches == expected.matches_report else 0.0
+        matches = opinion is not None and opinion.problem_match == ProblemMatch.SAME_PROBLEM
+        scores["problem_match_exact"] = 1.0 if matches == expected.matches_report else 0.0
     if expected.min_confidence is not None:
         clear = (opinion.confidence if opinion is not None else 0.0) >= expected.min_confidence
         scores["confidence_calibrated"] = 1.0 if clear else 0.0

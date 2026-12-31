@@ -112,18 +112,18 @@ class Attempt(BaseModel):
         return f"{failed}. {why}" if self.record.outcome == AttemptOutcome.SETUP_BLOCKED else failed
 
 
-class ProofMatch(str, Enum):
+class ProblemMatch(str, Enum):
     """Whether the failed check shows the bug the user reported."""
 
-    SAME_FAILURE = "same_failure"
-    DIFFERENT_FAILURE = "different_failure"
+    SAME_PROBLEM = "same_problem"
+    DIFFERENT_PROBLEM = "different_problem"
     UNCLEAR = "unclear"
 
 
 class FailureOpinion(BaseModel):
     """The model's judgement of a failed step. Facts that our own code knows do not belong here."""
 
-    proof_match: ProofMatch = Field(description="Does the failed step show the bug the user reported?")
+    problem_match: ProblemMatch = Field(description="Does the failed step show the bug the user reported?")
     triage_tag: TriageTag
     confidence: float = Field(ge=0.0, le=1.0)
     evidence_summary: str = Field(description="Which step failed and what the page showed, quoting the evidence.")

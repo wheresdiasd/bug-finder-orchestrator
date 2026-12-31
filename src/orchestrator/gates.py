@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
 from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
-from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, ProblemMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
@@ -177,7 +177,7 @@ class RunResult(_GateResult):
             return "not_judged"
         if self.opinion.triage_tag in SETUP_TAGS:
             return "setup_problem"
-        if self.opinion.proof_match != ProofMatch.SAME_FAILURE:
+        if self.opinion.problem_match != ProblemMatch.SAME_PROBLEM:
             return "different_problem"
         if self.opinion.triage_tag not in CODE_BUG_TAGS:
             return "not_a_code_bug"

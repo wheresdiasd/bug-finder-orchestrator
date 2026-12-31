@@ -61,7 +61,7 @@ def test_the_search_is_told_what_failed_and_where_paths_start() -> None:
         console_errors=[{"type": "error", "text": "open is not a function"}],
     )
     shown = Attempt(label="header", steps=["click menu", "see panel"], failed_step=1, script="", record=record)
-    judged = FailureOpinion(proof_match="same_failure", triage_tag="ui_functional", confidence=1, evidence_summary="PANEL HIDDEN")
+    judged = FailureOpinion(problem_match="same_problem", triage_tag="ui_functional", confidence=1, evidence_summary="PANEL HIDDEN")
     text = build_investigate_user_message(intent, shown, judged, [shown.describe()], max_turns=8).content
     for part in ("repository root, which is `/`", "FAILED at 'see panel'", "Locator hidden", "open is not a function", "PANEL HIDDEN"):
         assert part in text

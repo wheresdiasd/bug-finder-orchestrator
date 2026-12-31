@@ -33,7 +33,7 @@ from src.orchestrator.stage2_schemas import (
     CodeQuote,
     FailureOpinion,
     CheckPlan,
-    ProofMatch,
+    ProblemMatch,
     Step,
     StepAction,
     TriageTag,
@@ -141,11 +141,11 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert check_case("plan_page_steps", {"plan": plan, "problem": None}, {"expect_plan": False}).passed is False
 
     # 3. classify_bug_diagnosis
-    judged = {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+    judged = {"problem_seen": True, "opinion": {"problem_match": "same_problem", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
     wanted = {"problem_seen": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
     assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
     wrong = check_case("classify_bug_diagnosis", judged, {"problem_seen": False, "allowed_tags": ["config_env"], "matches_report": False})
-    assert wrong.scores == {"problem_seen_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
+    assert wrong.scores == {"problem_seen_exact": 0.0, "triage_tag_allowed": 0.0, "problem_match_exact": 0.0}
 
     # 4. investigate_codebase: the first file counts, because that is where a fix starts
     causes = {"causes": [{"file": "server.py", "quote": "", "why": ""}, {"file": "app.js", "quote": "", "why": ""}]}
@@ -227,7 +227,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            return {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+            return {"problem_seen": True, "opinion": {"problem_match": "same_problem", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
         if prompt_id == "plan_page_steps":
             steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
             return {"plan": {"ways_in": [{"label": "page", "steps": []}], "then": steps}, "problem": None}
@@ -407,7 +407,7 @@ def test_the_judge_gets_the_feature_map_of_a_saved_case() -> None:
         def with_structured_output(self, schema: Any, **_: Any) -> Any:
             def _invoke(messages: list[Any]) -> Any:
                 asked.append(messages[1].content)
-                return schema(proof_match="different_failure", triage_tag="other", confidence=1.0, evidence_summary="x")
+                return schema(problem_match="different_problem", triage_tag="other", confidence=1.0, evidence_summary="x")
 
             return SimpleNamespace(invoke=_invoke)
 
@@ -440,7 +440,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     model = _answering({
         "ReportSummary": ReportSummary(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
         "CheckPlan": CheckPlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
-        "FailureOpinion": FailureOpinion(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
+        "FailureOpinion": FailureOpinion(problem_match=ProblemMatch.SAME_PROBLEM, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
         "CodeCause": CodeCause(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),
     })
     scored: dict[str, set[str]] = {}
@@ -454,7 +454,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
             "failing_step_not_guessed", "page_keyword_hit",
         },
         "plan_page_steps": {"can_run", "uses_the_feature", "checks_the_result", "says_it_cannot_test"},
-        "classify_bug_diagnosis": {"problem_seen_exact", "triage_tag_allowed", "proof_match_exact", "confidence_calibrated"},
+        "classify_bug_diagnosis": {"problem_seen_exact", "triage_tag_allowed", "problem_match_exact", "confidence_calibrated"},
         "investigate_codebase": {"first_file_exact"},
     }
 
@@ -464,7 +464,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     output = run_check_target("classify_bug_diagnosis", inputs, model=model)
     assert output["opinion"] is None
     unjudged = check_case("classify_bug_diagnosis", output, {"problem_seen": False, "allowed_tags": ["other"], "matches_report": False, "min_confidence": 0.1})
-    assert unjudged.scores == {"problem_seen_exact": 1.0, "triage_tag_allowed": 0.0, "proof_match_exact": 1.0, "confidence_calibrated": 0.0}
+    assert unjudged.scores == {"problem_seen_exact": 1.0, "triage_tag_allowed": 0.0, "problem_match_exact": 1.0, "confidence_calibrated": 0.0}
 
 
 def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> None:
