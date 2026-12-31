@@ -6,12 +6,12 @@ from pathlib import Path
 import traceback
 from typing import Any
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
-from langsmith import traceable
 
-from src.orchestrator.event_logger import EventLogger, safe_error_text
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
+from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
@@ -26,15 +26,11 @@ from src.orchestrator.stage2_prompts import (
 )
 from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
+from src.orchestrator.tracing import traced
 
 PROMPT_ID = "investigate_codebase"
 # Shorter quotes, such as a closing bracket, are in every file and prove nothing.
 MIN_QUOTE_CHARS = 10
-
-
-def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
-    if logger is not None:
-        logger.log(run_id, StageName.INVESTIGATE, event, payload)
 
 
 def _message_content_text(content: Any) -> str:
@@ -97,8 +93,8 @@ def _compact_messages_for_summary(
     return compacted
 
 
-def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
-    summary = structured_output(llm, CodeCause).invoke(_compact_messages_for_summary(messages))
+def _summarize(llm: BaseChatModel, messages: list[Any]) -> CodeCause:
+    summary = ask(llm, CodeCause, _compact_messages_for_summary(messages))
     if summary is None:
         raise RuntimeError("Investigate stage returned no structured CodeCause.")
     return summary
@@ -163,7 +159,7 @@ def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
     return confirmed
 
 
-@traceable(name="stage2_investigate", run_type="chain")
+@traced("stage2_investigate", "chain")
 def run_investigate(
     state: SharedState,
     repo_root: str | Path,
@@ -171,22 +167,22 @@ def run_investigate(
     diagnosis: DiagnosticReport,
     tried: list[str],
     feature_map: str = "",
-    model: Any = None,
+    model: BaseChatModel | None = None,
     logger: EventLogger | None = None,
     max_turns: int = 8,
     prompt_version: str | None = None,
 ) -> CodeCause:
     """Find the code behind the failed step. Only places with a confirmed quote are returned."""
-    intent = state.get("intent")
+    intent = state["intent"]
     if intent is None:
         raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
 
     root = Path(repo_root).resolve()
-    run_id = state["run_id"]
+    run_id, stage = state["run_id"], StageName.INVESTIGATE
     recursion_limit = max(12, max_turns * 2 + 6)
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     arch_text, arch_path = load_architecture_doc_with_path(root)
-    _log(logger, run_id, EventType.STAGE_STARTED, {
+    log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {
         "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),
     })
 
@@ -207,7 +203,7 @@ def run_investigate(
             answers.append(_summarize(llm, messages))
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {
+        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
             "error_type": type(exc).__name__,
             "error": safe_error_text(exc),
             "traceback": "".join(traceback.format_exception(exc)),
@@ -215,7 +211,7 @@ def run_investigate(
         raise
 
     cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
+    log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
         **cause.model_dump(mode="json"),
         "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
         "cut_off": cut_off,

@@ -7,7 +7,7 @@ from typing import Any
 
 from src.orchestrator.classify import run_classify
 from src.orchestrator.investigate import run_investigate
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.models import ask, get_model
 from src.orchestrator.page_steps import plan_problem
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import load_feature_map
@@ -45,9 +45,13 @@ def run_check_target(
         feature_map = load_feature_map((repo_root_base / inputs["repo_path"]).resolve())
         prompt = load_prompt(prompt_id, version=prompt_version)
         stamp_prompt_metadata(prompt)
-        plan = structured_output(model or get_model(StageName.REPRODUCE), PagePlan).invoke(
-            build_page_plan_messages(prompt.body, state["report"].text, intent, feature_map)
+        plan = ask(
+            model or get_model(StageName.REPRODUCE),
+            PagePlan,
+            build_page_plan_messages(prompt.body, state["report"].text, intent, feature_map),
         )
+        if plan is None:
+            raise RuntimeError("Reproduce stage returned no structured PagePlan.")
         problem = plan_problem(plan, feature_map) if plan.ways_in else None
         return {"plan": plan.model_dump(mode="json"), "problem": problem}
 

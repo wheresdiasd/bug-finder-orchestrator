@@ -22,13 +22,13 @@ import json
 import os
 import re
 import threading
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, Literal, ParamSpec, TypeVar
 
 import langsmith
 from langsmith import client as ls_client
 from langsmith import run_trees as ls_run_trees
-from langsmith import tracing_context
+from langsmith import traceable, tracing_context
 from langsmith._internal import _operations as ls_operations
 from langsmith._internal import _orjson as ls_orjson
 from langsmith._internal import _serde as ls_serde
@@ -52,6 +52,24 @@ _DATA_IMAGE_URI_BYTES = re.compile(_DATA_IMAGE_URI_PAT.encode("ascii"), re.IGNOR
 _TESTED_LANGSMITH_RANGE = ((0, 18, 0), (0, 18, 3))
 _IMAGE_MEDIA_KEYS = ("mime_type", "media_type", "content_type")
 _IMAGE_DATA_KEYS = ("base64", "data")
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def traced(name: str, run_type: Literal["chain", "tool"]) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Record each call of a function as a LangSmith run, and keep the function's own signature.
+
+    Every stage uses this and not `traceable` itself. LangSmith declares the function that
+    `traceable` returns as `(*args: Any, **kwargs: Any)`, so a call with wrong arguments passes the
+    checker. The one ignore below gives the function its own signature back. Nothing changes when it runs.
+    """
+
+    def _wrap(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+        return traceable(name=name, run_type=run_type)(fn)  # type: ignore[return-value]
+
+    return _wrap
+
 
 _INSTALL_LOCK = threading.Lock()
 _INSTALLED = False

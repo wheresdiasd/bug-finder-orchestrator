@@ -18,7 +18,7 @@ from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import Stage2Result
-from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
+from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
@@ -284,7 +284,7 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("SOME_API_KEY", "unusual/key+format")
     log = tmp_path / "events.jsonl"
     text = "used unusual/key+format and sk-" + "a1b2" * 6
-    EventLogger(log).log("run", "stage", "event", {"error": text, "nested": [{"x": text}]})
+    EventLogger(log).log("run", StageName.REPRODUCE, EventType.STAGE_FAILED, {"error": text, "nested": [{"x": text}]})
     line = log.read_text(encoding="utf-8")
     assert "unusual/key" not in line and "sk-a1b2" not in line
     assert json.loads(line)["payload"]["error"] == "used [hidden] and [hidden]"

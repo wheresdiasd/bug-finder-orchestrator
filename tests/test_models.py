@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -111,3 +112,18 @@ def test_model_presets_and_env_example_hygiene() -> None:
     assert re.search(r"^\s*#?\s*PLAYWRIGHT_SANDBOX_IMAGE\s*=", env_example_text, re.MULTILINE)
     assert re.search(r"^\s*#?\s*PLAYWRIGHT_DOCKER_NETWORK\s*=", env_example_text, re.MULTILINE)
     assert "config/models.env" in env_example_text
+
+
+def test_ask_parses_the_answer_and_passes_none_on() -> None:
+    """ask() returns the schema's own type: an instance as it is, a dict parsed, and None as None."""
+    intent = BugIntent(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
+    answers: list[Any] = [intent, intent.model_dump(), None]
+
+    class _Model:
+        def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(invoke=lambda messages: answers.pop(0))
+
+    model: Any = _Model()
+    assert models.ask(model, BugIntent, []) is intent
+    assert models.ask(model, BugIntent, []) == intent
+    assert models.ask(model, BugIntent, []) is None

@@ -1,9 +1,10 @@
 """Result types the sandbox produces from a containerized Playwright attempt."""
 
 from enum import Enum
-from typing import Any
+from pydantic import BaseModel, Field, JsonValue
 
-from pydantic import BaseModel, Field
+# One entry of evidence, as the browser test wrote it. Nothing about its keys or values is promised.
+JsonObject = dict[str, JsonValue]
 
 
 class BoundaryType(str, Enum):
@@ -31,10 +32,15 @@ class PageEvidence(BaseModel):
     page_url: str | None = None
     page_title: str | None = None
     aria_snapshot: str | None = None
-    interactive_controls: list[dict[str, Any]] = Field(default_factory=list)
-    status_and_alerts: list[dict[str, Any]] = Field(default_factory=list)
-    failed_requests: list[dict[str, Any]] = Field(default_factory=list)
-    network_responses: list[dict[str, Any]] = Field(default_factory=list)
+    interactive_controls: list[JsonObject] = Field(default_factory=list)
+    status_and_alerts: list[JsonObject] = Field(default_factory=list)
+    failed_requests: list[JsonObject] = Field(default_factory=list)
+    network_responses: list[JsonObject] = Field(default_factory=list)
+
+
+def is_visible(entry: JsonObject) -> bool:
+    """Return True unless the entry says it is hidden."""
+    return entry.get("visible", True) is True
 
 
 class ReproProof(BaseModel):
@@ -48,8 +54,8 @@ class ReproProof(BaseModel):
     artifacts_dir: str
     failure_screenshot_path: str | None = None
     trace_path: str | None = None
-    console_errors: list[dict[str, Any]] = Field(default_factory=list)
-    network_errors: list[dict[str, Any]] = Field(default_factory=list)
+    console_errors: list[JsonObject] = Field(default_factory=list)
+    network_errors: list[JsonObject] = Field(default_factory=list)
     page_evidence: PageEvidence | None = None
     failing_line: int | None = None
     failing_statement: str | None = None

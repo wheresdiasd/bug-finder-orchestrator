@@ -7,7 +7,7 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.orchestrator.event_logger import safe_error_text
-from src.orchestrator.redaction import hide_secrets
+from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.schemas import StageName
 from src.sandbox.results import ReproOutcome, ReproProof
 
@@ -98,7 +98,7 @@ class WayResult(BaseModel):
         if self.proof.outcome == ReproOutcome.PASSED:
             return f"{self.label}: every step worked ({'; '.join(self.steps)})"
         raw_why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")
-        why = str(hide_secrets(raw_why))[:200]
+        why = hide_secrets_in_text(raw_why)[:200]
         if self.failed_step is None:
             return f"{self.label}: could not be tried ({why})"
         worked = "; ".join(self.steps[: self.failed_step]) or "none"
@@ -153,7 +153,7 @@ class StageFailure(BaseModel):
     @field_validator("error", mode="after")
     @classmethod
     def _redact_error(cls, value: str) -> str:
-        text = str(hide_secrets(value)).strip()
+        text = hide_secrets_in_text(value).strip()
         if len(text) > _MAX_STAGE_ERROR_CHARS:
             return f"{text[:_MAX_STAGE_ERROR_CHARS]}...[truncated]"
         return text

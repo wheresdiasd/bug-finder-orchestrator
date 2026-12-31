@@ -6,7 +6,7 @@ so a result can never say "stop" and "continue" at the same time.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
@@ -17,6 +17,15 @@ from src.sandbox.results import ReproOutcome
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
 # A missing server, setting or outside service needs a person to fix the setup, not the code.
 SETUP_TAGS = frozenset({TriageTag.CONFIG_ENV, TriageTag.INFRA_DEPENDENCY})
+NoBugReason = Literal[
+    "nothing_was_run",
+    "not_reproduced",
+    "setup_problem",
+    "could_not_test",
+    "not_judged",
+    "proof_does_not_match_report",
+    "not_a_code_bug",
+]
 _STAGE_ERROR_REASONS: dict[StageName, str] = {
     StageName.REPRODUCE: "reproduce_failed",
     StageName.CLASSIFY: "classify_failed",
@@ -33,13 +42,13 @@ class Stage1Result(_GateResult):
 
     intent: BugIntent
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def proceed_to_stage2(self) -> bool:
         """Return True when the report describes a bug."""
         return self.intent.is_bug_report
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def status(self) -> RunStatus:
         """Return not_a_bug, exploratory_fallback when details are missing, or complete."""
@@ -66,8 +75,9 @@ class Stage2Result(_GateResult):
     stage_error: StageFailure | None = None
 
     @model_serializer(mode="wrap")
-    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        # Only keys are removed here. The values are whatever pydantic wrote, and are never read.
+        data: dict[str, object] = handler(self)
         if self.stage_error is None:
             data.pop("stage_error", None)
             data.pop("rounds_tried", None)
@@ -79,6 +89,28 @@ class Stage2Result(_GateResult):
                 data.pop("diagnosis_round", None)
         return data
 
+    # A copy with a changed field is only made through the methods below, where the checker sees the
+    # field's name and type. model_copy(update=...) takes any name and any value.
+    def with_other_round(self, ways: list[WayResult]) -> Stage2Result:
+        """Return this result with the other round's browser results kept beside it."""
+        return self.model_copy(update={"other_round_ways": ways})
+
+    def judged_in_round(self, round_num: int) -> Stage2Result:
+        """Return this result with the round its judgement belongs to."""
+        return self.model_copy(update={"diagnosis_round": round_num})
+
+    def with_cause(self, cause: CodeCause) -> Stage2Result:
+        """Return this result with the confirmed code behind the failure."""
+        return self.model_copy(update={"cause": cause})
+
+    def not_tested(self, because: str) -> Stage2Result:
+        """Return this result with the reason a later round could not test the page."""
+        return self.model_copy(update={"not_tested_because": because})
+
+    def stopped_by(self, failure: StageFailure, other_round_ways: list[WayResult]) -> Stage2Result:
+        """Return this result with the stage failure that ended the run."""
+        return self.model_copy(update={"other_round_ways": other_round_ways, "stage_error": failure})
+
     @property
     def shown(self) -> WayResult | None:
         """Return the result that decides the run: a failed step first, then a setup problem."""
@@ -87,13 +119,13 @@ class Stage2Result(_GateResult):
         found += [way for way in self.ways if way.proof.outcome != ReproOutcome.PASSED]
         return next(iter(found + self.ways), None)
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def tried(self) -> list[str]:
         """Return every way in with its result, in plain words."""
         return [way.describe() for way in self.ways]
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def rounds_tried(self) -> dict[str, list[str]]:
         """Return both rounds' browser results when two rounds ran before a partial failure."""
@@ -104,19 +136,19 @@ class Stage2Result(_GateResult):
             return {"round_1": other, "round_2": self.tried}
         return {"round_1": self.tried, "round_2": other}
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def repro_script_path(self) -> str | None:
         """Return the script that ran. It comes from the sandbox, never from the model."""
         return self.shown.proof.repro_script_path if self.shown else None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def guilty_files(self) -> list[str]:
         """Return the files with a confirmed quote, most likely first."""
         return list(dict.fromkeys(place.file for place in self.cause.causes)) if self.cause else []
 
-    def _reason_without_bug(self) -> str | None:
+    def _reason_without_bug(self) -> NoBugReason | None:
         if self.shown is None:
             return "nothing_was_run"
         outcome = self.shown.proof.outcome
@@ -136,13 +168,13 @@ class Stage2Result(_GateResult):
             return "not_a_code_bug"
         return None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def bug_proven(self) -> bool:
         """Return True when a user can't get past a step, and that is what was reported."""
         return self._reason_without_bug() is None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def stop_reason(self) -> str | None:
         """Return the first reason to stop, or None when the run may continue."""
@@ -161,13 +193,13 @@ class Stage2Result(_GateResult):
             return self.diagnosis.evidence_summary
         return None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def proceed_to_stage3(self) -> bool:
         """Return True when the bug was proven and its code was found."""
         return self.stop_reason is None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def status(self) -> RunStatus:
         """Return complete, failed when a stage errored, or escalated when a human must take over."""

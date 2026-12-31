@@ -11,12 +11,13 @@ import pytest
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.redaction import hide_secrets
+from src.orchestrator.schemas import EventType, StageName
 
 
 def _write(tmp_path: Path, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Log one event and return the file's raw text and its parsed payload."""
     log = tmp_path / "events.jsonl"
-    EventLogger(log).log("run", "stage", "event", payload)
+    EventLogger(log).log("run", StageName.REPRODUCE, EventType.STAGE_FAILED, payload)
     raw = log.read_text(encoding="utf-8")
     return raw, json.loads(raw)["payload"]
 
@@ -103,7 +104,7 @@ def test_ordinary_values_are_unchanged(tmp_path: Path, monkeypatch: pytest.Monke
 def test_log_returns_the_record_it_was_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MADE_UP_API_KEY", "made-up-returned-key")
     payload = {"error": "used made-up-returned-key"}
-    record = EventLogger(tmp_path / "events.jsonl").log("run", "stage", "event", payload)
+    record = EventLogger(tmp_path / "events.jsonl").log("run", StageName.REPRODUCE, EventType.STAGE_FAILED, payload)
     assert record["payload"] == payload
     assert payload == {"error": "used made-up-returned-key"}
 
