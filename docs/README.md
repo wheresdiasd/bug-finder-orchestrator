@@ -15,6 +15,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
 | How a check is locked down, its exit codes, and the Docker socket and UID boundaries | [vps-sandbox-design.md](vps-sandbox-design.md) |
 | How a browser test is planned, sent and run, and where its script is checked | [execution-topology.md](execution-topology.md) |
+| Why the app tries the page before it reads the code | [try-the-page-first.md](try-the-page-first.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
 
 ## Find your way in the code
@@ -46,10 +47,6 @@ The other folders:
 | `config/models.env` | The models that the containers use |
 | `demo_app/` | A small shop with a planted bug, used by the tests |
 | `.agents/skills/`, `.claude/skills/` | Checks and instructions for AI coding agents |
-
-## Why the app tries the page first
-
-[try-the-page-first.md](try-the-page-first.md) keeps the reasons and the measurements from December 2026. It is an old document, so do not use it to learn how the app works today.
 
 ## When you change the code
 
