@@ -14,6 +14,9 @@ ROOT = Path(__file__).parent.parent
 SANDBOX_FILES = sorted((ROOT / "src" / "sandbox").glob("*.py"))
 SANDBOX_MODULES = ["src.sandbox" if f.stem == "__init__" else f"src.sandbox.{f.stem}" for f in SANDBOX_FILES]
 FORBIDDEN = "src.orchestrator"
+# The runner image holds Python and these files only: no installed package and no other part of src.
+RUNNER_FILES = ["launch.py", "runner_service.py"]
+RUNNER_CLIENT = "runner_client.py"
 MISSING_EXIT = 3
 # Import one module first in a clean interpreter, and name the package when one is absent.
 IMPORT_CODE = (
@@ -95,3 +98,24 @@ def test_sandbox_module_imports_first_in_a_fresh_process(
         if missing != "src" and importlib.util.find_spec(missing) is None:
             pytest.skip(f"{module} needs '{missing}', which is not installed on this host.")
     assert process.returncode == 0, f"import {module} failed in a fresh process:\n{stdout}{stderr}"
+
+
+@pytest.mark.parametrize("name", [*RUNNER_FILES, RUNNER_CLIENT])
+def test_the_runner_and_its_client_need_only_the_standard_library(name: str) -> None:
+    """The socket's wire types live in launch.py because it is the one file that both images hold."""
+    own = {f"src.sandbox.{Path(file).stem}" for file in RUNNER_FILES}
+    source = (ROOT / "src" / "sandbox" / name).read_text(encoding="utf-8")
+    roots = {node.module or "" for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom)}
+    roots |= {alias.name for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
+    outside = sorted(root for root in roots if root not in own and root.split(".")[0] not in sys.stdlib_module_names)
+    assert not outside, f"{name} imports {outside}, which the runner image does not hold."
+    # -S leaves out site-packages, so an installed package can't be found even by accident.
+    done = subprocess.run(
+        [sys.executable, "-S", "-c", f"import src.sandbox.{Path(name).stem}"], cwd=ROOT, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_runner_image_copies_the_files_the_runner_imports() -> None:
+    copied = (ROOT / "docker" / "runner" / "Dockerfile").read_text(encoding="utf-8")
+    assert all(f"src/sandbox/{name}" in copied for name in RUNNER_FILES)

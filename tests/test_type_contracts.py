@@ -143,6 +143,66 @@ def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
 def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
+    "a_runner_reply_is_read_by_its_field_names": """
+from pathlib import Path
+from src.sandbox.launch import ContainerResult
+from src.sandbox.runner_client import request
+
+def wrong(folder: Path, script: str) -> bool:
+    return request("run", folder, script)["exit_cod"] == 0  # rejected: call-overload
+
+def wrong_name(done: ContainerResult) -> str:
+    return done.std_err or done.stdout  # rejected: attr-defined
+
+def wrong_count(code: int, output: str, errors: str) -> ContainerResult:
+    return ContainerResult(exit_code=code, stdout=output, stderr=errors)  # rejected: call-arg
+
+def right(folder: Path, script: str) -> ContainerResult:
+    done = request("run", folder, script)
+    return ContainerResult(exit_code=done.exit_code, stdout=done.stdout, stderr=done.stderr, timeout_error=None)
+""",
+    "the_runner_reads_only_a_setting_that_main_loads": """
+import queue
+from src.sandbox.runner_service import Settings, handle_request
+
+def wrong(raw: bytes, free: queue.SimpleQueue[str]) -> None:
+    handle_request(raw, {"BF_RUNS_DIR": "/runs", "BF_TARGET_URL": "http://site/", "BF_SANDBOX_IMAGE": "image"}, free)  # rejected: typeddict-item
+
+def wrong_name(settings: Settings) -> str:
+    return settings["BF_IMAGE"]  # rejected: typeddict-item
+
+def right(raw: bytes, free: queue.SimpleQueue[str], settings: Settings) -> str:
+    handle_request(raw, {"BF_RUNS_DIR": "/runs", "BF_TARGET_URL": "http://site/", "BF_SANDBOX_IMAGE": "image", "BF_WEBSITE": "site"}, free)
+    return settings["BF_SANDBOX_IMAGE"]
+""",
+    "only_a_checked_run_id_names_a_folder": """
+from pathlib import Path
+from src.sandbox.runner_service import parse_request, prepare_attempt
+
+def wrong(runs: Path, unchecked: str, script: str) -> Path:
+    return prepare_attempt(runs, unchecked, 1, script)  # rejected: arg-type
+
+def swapped(runs: Path, raw: bytes) -> Path:
+    run_id, attempt, script = parse_request(raw)
+    return prepare_attempt(runs, script, attempt, run_id)  # rejected: arg-type
+
+def right(runs: Path, raw: bytes) -> Path:
+    run_id, attempt, script = parse_request(raw)
+    return prepare_attempt(runs, run_id, attempt, script)
+""",
+    "a_playwright_call_in_the_browser_container_is_checked": """
+from pathlib import Path
+from playwright.sync_api import Page, Playwright
+from src.sandbox.container_entry import _launch_browser, _load_repro_fn
+
+def wrong(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+    _launch_browser(playwright).new_contxt()  # rejected: attr-defined
+    _load_repro_fn(script)(target_url, page)  # rejected: arg-type
+
+def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+    _launch_browser(playwright).new_context()
+    _load_repro_fn(script)(page, target_url)
+""",
 }
 
 
