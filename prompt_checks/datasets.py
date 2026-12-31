@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Never, NoReturn, get_args
 
-from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError, field_validator
 
 from src.orchestrator.schemas import BugIntent, RunStatus
 from src.orchestrator.stage2_schemas import TriageTag
@@ -92,7 +92,18 @@ CaseInputs = IntentInputs | PlanInputs | DiagnosisInputs | CodeInputs
 
 # In every expectation below, a field without a default is always scored. A field left out of a case
 # adds no score, so a misspelt name must not pass as "left out": load_dataset refuses unknown names.
-class IntentExpected(BaseModel):
+class _ExpectedAnswer(BaseModel):
+    """Refuses a field that is given as null, so that null can't switch a score off without a word."""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _null_is_not_left_out(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("leave the name out instead of giving null")
+        return value
+
+
+class IntentExpected(_ExpectedAnswer):
     """The right Stage 1 answer for a case."""
 
     is_bug_report: StrictBool
@@ -117,7 +128,7 @@ class NoPlanExpected(BaseModel):
     expect_plan: Literal[False]
 
 
-class DiagnosisExpected(BaseModel):
+class DiagnosisExpected(_ExpectedAnswer):
     """The right judgement of a failed step."""
 
     bug_proven: StrictBool

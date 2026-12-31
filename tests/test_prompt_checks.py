@@ -484,6 +484,9 @@ def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> N
     for prompt_id, output, expected in wrong_answers:
         with pytest.raises(ValidationError):
             check_case(prompt_id, output, expected)
+    # An optional expectation given as null, which is not the same as one left out
+    with pytest.raises(ValidationError, match="leave the name out"):
+        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted | {"failing_step_known": None})
     # Expectations of another prompt, or none at all
     with pytest.raises(ValidationError):
         check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"bug_proven": True})
@@ -506,6 +509,8 @@ def _one_line(case: CheckCase, **changed: Any) -> str:
         ("classify_bug_diagnosis", "expected", {"allowed_tags": ["ui_functionl"]}, "allowed_tags"),
         ("extract_bug_intent", "expected", {"expected_status": "completed"}, "expected_status"),
         ("extract_bug_intent", "expected", {"is_bug_report": "false"}, "is_bug_report"),
+        ("extract_bug_intent", "expected", {"expect_missing_info": None}, "expect_missing_info"),
+        ("classify_bug_diagnosis", "expected", {"min_confidence": None}, "min_confidence"),
         ("plan_page_steps", "expected", {"expect_plan": True, "must_use": None}, "must_use"),
         ("plan_page_steps", "expected", {"expect_plan": False, "must_use": ["#total"]}, "must_use"),
         ("plan_page_steps", "expected", {"must_chek": ["#total"]}, "must_chek"),
