@@ -261,11 +261,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [known_prompt(args.prompt)]
+    # Every prompt and every case is loaded before the first run, so a wrong file stops the command before a model is paid.
+    loaded = [
+        (
+            prompt_id,
+            load_prompt(prompt_id, version=args.version, prompts_dir=args.prompts_dir),
+            load_dataset(prompt_id, datasets_dir=args.datasets_dir, limit=args.limit),
+        )
+        for prompt_id in prompt_ids
+    ]
     summaries: list[CheckSummary] = []
     reports: list[str] = []
-    for prompt_id in prompt_ids:
-        spec = load_prompt(prompt_id, version=args.version, prompts_dir=args.prompts_dir)
-        cases = load_dataset(prompt_id, datasets_dir=args.datasets_dir, limit=args.limit)
+    for prompt_id, spec, cases in loaded:
         model_label = args.model or resolve_model_name(StageName(spec.stage))
         summary = runner(prompt_id, spec, cases, model_obj, model_label)
         summaries.append(summary)

@@ -213,6 +213,17 @@ def test_repo_agent_exposes_no_delegation_or_execution_tools(tmp_path: Path) -> 
     assert "execute" not in registered_tools
 
 
+@pytest.mark.parametrize("failed_step", [-1, 2])
+def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> None:
+    """`describe` and the judge's prompt name the failed step by this position, so one outside the list is refused."""
+    way = _way()
+    steps = ["open page", "click pay"]
+    for inside in (None, 0, 1):
+        assert WayResult(label="page", steps=steps, failed_step=inside, script="", proof=way.proof).failed_step == inside
+    with pytest.raises(ValidationError, match="failed_step must be the position of one of the steps"):
+        WayResult(label="page", steps=steps, failed_step=failed_step, script="", proof=way.proof)
+
+
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """The fixer will rerun this script as proof, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
@@ -235,7 +246,12 @@ def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[i
         else:
             continue
         allowed.update(id(inner) for note in notes if note is not None for inner in ast.walk(note))
-    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "ConfirmedCause" and id(n) not in allowed]
+    names = [
+        n
+        for n in ast.walk(tree)
+        if (isinstance(n, ast.Name) and n.id == "ConfirmedCause" or isinstance(n, ast.Attribute) and n.attr == "ConfirmedCause")
+        and id(n) not in allowed
+    ]
     renamed = [n for n in ast.walk(tree) if isinstance(n, ast.alias) and n.name == "ConfirmedCause" and n.asname]
     return sorted(node.lineno for node in names + renamed)
 
@@ -258,6 +274,8 @@ def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
         "x = ConfirmedCause.model_validate(answer)",
         "x = ConfirmedCause.model_construct(causes=[])",
         "make = ConfirmedCause",
+        "from src.orchestrator import stage2_schemas as sc\nx = sc.ConfirmedCause(causes=[])",
+        "import src.orchestrator.stage2_schemas\nmake = src.orchestrator.stage2_schemas.ConfirmedCause",
         "from src.orchestrator.stage2_schemas import ConfirmedCause as C",
         "class Mine(ConfirmedCause): ...",
         "def f() -> ConfirmedCause:\n    return ConfirmedCause()",
@@ -266,6 +284,7 @@ def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
 def test_the_confirmed_cause_check_catches_every_form(source: str) -> None:
     assert _unchecked_cause_uses(source)
     assert not _unchecked_cause_uses("def f(c: ConfirmedCause) -> ConfirmedCause | None:\n    x: ConfirmedCause = c\n    return x")
+    assert not _unchecked_cause_uses("def f(c: sc.ConfirmedCause) -> sc.ConfirmedCause | None:\n    x: sc.ConfirmedCause = c\n    return x")
 
 
 @pytest.mark.parametrize(

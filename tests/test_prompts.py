@@ -127,6 +127,18 @@ def _prompt_folder(folder: Path, manifest: str) -> Path:
     return folder
 
 
+@pytest.mark.parametrize("name", ["body", "path", "content_hash"])
+def test_a_header_line_named_as_a_field_the_loader_sets_is_refused(tmp_path: Path, name: str) -> None:
+    """The loader sets these three fields itself, so a header line with one of their names would have no effect."""
+    file = _prompt_folder(tmp_path, '{"sample_prompt": "v1"}') / "sample_prompt" / "v1.md"
+    assert load_prompt("sample_prompt", prompts_dir=tmp_path).body == "Body."
+    file.write_text(file.read_text(encoding="utf-8").replace("id: sample_prompt\n", f"id: sample_prompt\n{name}: x\n"), encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"v1\.md has a frontmatter line named '{name}'"):
+        load_prompt("sample_prompt", prompts_dir=tmp_path)
+    file.write_text(file.read_text(encoding="utf-8").replace(f"{name}: x\n", "note: x\n"), encoding="utf-8")
+    assert load_prompt("sample_prompt", prompts_dir=tmp_path).body == "Body."
+
+
 @pytest.mark.parametrize(
     ("manifest", "problem"),
     [

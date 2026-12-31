@@ -33,7 +33,7 @@ The model answers are `BugIntent`, `PagePlan`, `DiagnosticReport`, and `CodeCaus
 
 1. Write the key in `src/sandbox/container_entry.py`.
 2. Add the field to `PageEvidence` or `ReproProof` in `src/sandbox/results.py`, with a default, because the file can be missing. For a key of `result.json`, also read the key in `_read_result_metadata` in `src/sandbox/docker_runner.py`.
-3. Run `uv run pytest -q tests/test_repro_runner.py`. While only one side has the key, `test_the_reader_takes_everything_the_browser_container_writes` fails and names the key. For a key of `result.json`, add the key to the comparison in that test.
+3. Run `uv run pytest -q tests/test_repro_runner.py`. While only one side has the key, `test_the_reader_takes_everything_the_browser_container_writes` fails and names the key. For a key of `result.json`, add the key to the comparison in that test. For a key inside an evidence entry, add the key to the list of keys in that test.
 4. To show the value to the model, add it in `_format_page_evidence` or `_what_failed` in `src/orchestrator/stage2_prompts.py`. No error reports a value that the model never sees.
 5. Run `./bf build`, because the browser image holds its own copy of `container_entry.py`.
 
@@ -49,7 +49,7 @@ The model answers are `BugIntent`, `PagePlan`, `DiagnosticReport`, and `CodeCaus
 
 1. Add the field to `Stage2Result` in `src/orchestrator/gates.py`. A stored field holds evidence. Write a decision as a `@computed_field`, so that nobody can pass it in.
 2. To set the field on an existing result, add a named method beside `with_cause`. Do not call `model_copy(update=...)` anywhere else: `test_a_changed_copy_is_only_made_inside_the_model` fails.
-3. Add one line for the method to `COPIES` in `tests/test_type_contracts.py`. The test then fails on a misspelled field name inside the method: `the copy holds a name that is not a field`.
+3. Add an entry for the method to `COPIES` in `tests/test_type_contracts.py`, with the key `Stage2Result.<method>`. Until you do, `test_every_copy_method_is_in_copies` fails and names the method. With the entry, `test_a_copy_method_changes_only_the_fields_it_names` fails on a misspelled field name inside the method: `the copy holds a name that is not a field`.
 4. Run the tests. `test_successful_output_matches_base_keys` in `tests/test_stage2.py` lists the keys of the printed result. Add the key there if the result must print it.
 5. If a prompt check must read the key, add it to the answer type in `prompt_checks/checks.py`.
 
