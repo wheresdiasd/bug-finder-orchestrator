@@ -42,7 +42,7 @@ The model answers are `BugIntent`, `PagePlan`, `DiagnosticReport`, and `CodeCaus
 1. Add the field to `RunRequest` or `ContainerResult` in `src/sandbox/launch.py`.
 2. Run mypy. It names each place that builds the type: `Missing positional argument "<field>" in call to "<type>"  [call-arg]`. Add the field there.
 3. For a reply field, read the new key in `parse_reply` in `src/sandbox/runner_client.py`. For a request field, check the new value in `parse_request` in `src/sandbox/runner_service.py`, and add it to the line that unpacks the four values. mypy does not report either step. The tests in `tests/test_container_safety.py` fail until both are done.
-4. Change the two written-out lines in `test_the_two_ends_of_the_socket_agree_on_every_byte`.
+4. Change the two written-out lines in `test_the_two_ends_of_the_socket_agree_on_every_byte`. For a reply field without a default, also add the value to the sample reply `GOOD` and to every `ContainerResult(...)` in `tests/`. Find them with `grep -rn "ContainerResult(" tests`. Some are in the test parameters, so `tests/test_container_safety.py` does not load until they are correct. Then run all the tests, because stand-ins in other test files also build a reply.
 5. Run `./bf build`, then `./bf start <website-branch>` again, because the runner image holds its own copy of the code.
 
 ### To a gate result
@@ -61,7 +61,7 @@ The model answers are `BugIntent`, `PagePlan`, `DiagnosticReport`, and `CodeCaus
 	- Add it to `CHECKS` if it checks the page. A plan must end with a check.
 	- Add it to `_NO_VALUE` if it takes no value. Otherwise `plan_problem` refuses every plan that uses it without a value: `'<action>' needs a value`.
 	- Add it to `_NAME_OPTIONAL` if it can work without an element name.
-4. Add the action to the `description` of `Step.action`, and correct the docstring of `StepAction`. The model reads both.
+4. Add the action to the `description` of `Step.action`, and correct the docstring of `StepAction`. If the action takes no value, also add it to the `description` of `Step.value`. The model reads all three, and no error reports a missing one.
 5. Add the action to the lists in `test_each_step_is_one_line_of_the_test` and, if it takes a value, `test_text_from_a_report_cannot_become_code` in `tests/test_page_steps.py`.
 6. If the prompt must explain the action, [add a version of the prompt](#add-a-prompt) `plan_page_steps`, and run its paid prompt checks.
 

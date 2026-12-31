@@ -78,7 +78,7 @@ flowchart TD
 - **When wrong or missing.** No answer, or an answer that does not fit the schema, fails Stage 1 as for a wrong report. A Stage 2 function that finds `state["intent"]` empty raises `ValueError`. mypy does not hold that promise. See [What the types do not promise](#what-the-types-do-not-promise).
 - **Change together.** The model receives the field names, the types, and the `description` texts of `BugIntent` as its instructions for the answer. A changed description is a changed prompt, and only the paid [prompt checks](testing.md#scoring-the-ai) show the effect. A renamed field also breaks every saved case that stores an intent. `test_all_check_datasets_load_with_unique_ids_and_valid_schemas` fails then.
 
-The same holds for the three other model answers: `PagePlan`, `DiagnosticReport`, and `CodeCause`.
+The three other model answers, `PagePlan`, `DiagnosticReport`, and `CodeCause`, enter through `ask` too, and their descriptions are also instructions to the model. No saved case stores one of these three answers, so the test of the saved cases does not report a renamed field.
 
 ### Plan
 
@@ -267,7 +267,7 @@ To list the lines again, run `grep -rn "type: ignore" src prompt_checks` and rea
 - **A `ConfirmedCause` built by hand.** mypy accepts `ConfirmedCause(causes=...)` anywhere. A test refuses the name in `src/` and `prompt_checks/`, also after a module name, as in `stage2_schemas.ConfirmedCause`. The test does not look in `tests/`. It does not find a `ConfirmedCause` that pydantic builds from plain data, as in `Stage2Result.model_validate({"cause": {...}})`. Inside `_confirmed`, nothing checks that each quote went through the quote check.
 - **That a confirmed quote is the cause.** The quote check proves that the line is in the file. It does not prove that the line causes the failure.
 - **A `RunId` built by hand.** mypy stops plain text, but any code can write `RunId("x")`. Only `parse_request` should.
-- **The keys of a log payload, and the keys of the runner's reply** in `parse_reply`. Both are text. A test holds the reply's keys. Nothing holds a payload's keys.
+- **The keys of a log payload, and the keys of the runner's reply** in `parse_reply`. Both are text. A test holds the reply's keys. The tests read only a few payload keys, such as `traceback`, so most misspelled payload keys go unreported.
 - **The sets that sort an enum.** mypy does not report a new `StepAction` that is missing from `CHECKS`, a new `TriageTag` that is missing from `CODE_BUG_TAGS`, or a new `StageName` that is missing from `STAGE_TIERS`.
 - **The effect of a schema change on a model.** The types hold that the code and the schema agree. Only the paid prompt checks show whether the model still answers well.
 - **Anything in `tests/`.** mypy does not check the tests, so a stand-in there can keep an old shape after the code changes. The test then fails at run time, or passes for the wrong reason.
