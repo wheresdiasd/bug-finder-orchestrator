@@ -56,7 +56,7 @@ The other folders:
 - Update the page that describes it in the same pull request. The wiki is a separate repository, so change it when the pull request is merged.
 - Give each fact one home and link to it from other pages.
 - When you change a type that two parts of the code share, follow [change-a-contract.md](change-a-contract.md).
-- Run the docs check. It finds broken links between files, and names of files that no longer exist. In the two contract pages, it also finds names of types and tests that no longer exist:
+- Run the docs check. The tests run it too. In every page, it finds broken links and names that are no longer in the code:
 
   ```bash
   python3 .agents/skills/verify-docs-sync/scripts/check_docs.py

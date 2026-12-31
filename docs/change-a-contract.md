@@ -140,7 +140,7 @@ def right(way: Attempt) -> str:
 """,
 ```
 
-Run it with `uv run pytest -q tests/test_type_contracts.py -k an_attempt`.
+Run it with `uv run pytest -q tests/test_type_contracts.py -k <name of the case>`.
 
 ## When mypy complains
 

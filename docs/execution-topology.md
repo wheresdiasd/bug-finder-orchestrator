@@ -17,7 +17,7 @@ A browser test passes through three containers, and it tests a fourth: one copy 
 ```mermaid
 flowchart LR
   subgraph BF["bug-finder container: keys and internet, no Docker"]
-    plan["Plan: the AI lists steps (PagePlan)"]
+    plan["Plan: the AI lists steps (CheckPlan)"]
     write["Write: page_steps.py writes repro.py"]
     record["Record: docker_runner.py reads the results"]
   end
@@ -39,7 +39,7 @@ flowchart LR
 
 ## Plan the steps
 
-An AI reads the bug report and the website's [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps), a file that lists each feature, how to reach it and the names of its elements. It returns a `PagePlan`, defined in [stage2_schemas.py](../src/orchestrator/stage2_schemas.py). The plan is data. The AI never writes code.
+An AI reads the bug report and the website's [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps), a file that lists each feature, how to reach it and the names of its elements. It returns a `CheckPlan`, defined in [stage2_schemas.py](../src/orchestrator/stage2_schemas.py). The plan is data. The AI never writes code.
 
 | Field | What it holds |
 |---|---|

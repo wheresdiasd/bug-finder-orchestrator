@@ -1,9 +1,11 @@
-"""Tests for the verify-docs-sync skill's checks of the links, retired names and code names in the docs."""
+"""Tests for the verify-docs-sync skill's checks of the links and code names in the docs."""
 
 import importlib.util
 import re
 from pathlib import Path
 from typing import get_args
+
+import pytest
 
 from src.orchestrator import schemas, stage2_schemas
 from src.orchestrator.gates import NoBugReason
@@ -16,41 +18,31 @@ check_docs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_docs)
 
 
-def test_no_page_has_a_broken_link() -> None:
-    pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
-    assert check_docs.check_links_and_anchors(pages, ROOT)["findings"] == []
+def test_every_page_passes_the_docs_check(capsys: pytest.CaptureFixture[str]) -> None:
+    passed = check_docs.main(["--repo-root", str(ROOT)]) == 0
+    assert passed, capsys.readouterr().out
 
 
-def test_no_page_has_a_retired_name() -> None:
-    pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
-    assert check_docs.check_stale_terms(pages, ROOT)["findings"] == []
-
-
-def test_the_contract_pages_name_only_types_and_tests_that_exist() -> None:
-    pages = [ROOT / page for page in check_docs.CODE_NAME_DOCS]
-    assert check_docs.check_code_names(pages, ROOT)["findings"] == []
-    named = {name for page in pages for name in check_docs.TYPE_NAME_RE.findall(page.read_text(encoding="utf-8"))}
-    assert {"BrowserRecord", "QuoteCheckedCode", "RunResult"} <= named, "the check must find the names it compares"
+def test_every_page_is_checked_without_a_list() -> None:
+    pages = {str(page.relative_to(ROOT)) for page in check_docs.tracked_pages(ROOT)}
+    assert {"AGENTS.md", "README.md", "docs/execution-topology.md", ".agents/skills/verify-docs-sync/SKILL.md"} <= pages
+    assert not any("/prompts/" in page for page in pages), "an old prompt version keeps the names of its time"
 
 
 def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
-    # Written in two parts, because the check counts every word in tests/ as a test that exists.
-    gone_test = "test_no_" + "such_test"
     page = tmp_path / "page.md"
     page.write_text(
-        "`BrowserRecord` and `Step.action` exist, and so does `test_event_log_hides_keys`.\n"
-        f"`ReproProff` and `{gone_test}` do not.\n"
-        "```python\nx = `OnlyInAnExample`\n```\n"
-        "`BF_RUNS_DIR`, `stop_reason` and `Field required` are not type names.\n",
+        "`BrowserRecord` and `Step.action` exist, and so do `test_event_log_hides_keys` and BF_COPIES.\n"
+        "`PagePlan`, bug_proven and `ReproProof.outcome` do not.\n"
+        "```mermaid\nplan[\"Plan (PagePlan)\"]\n```\n"
+        "```python\nx = OnlyInAnExample\n```\n"
+        "Up to 500 MiB in `30s`. See https://example.com/NotAName.\n",
         encoding="utf-8",
     )
-    result = check_docs.check_code_names([page], ROOT)
-    assert result["passed"] is False
-    assert [finding.split(": ", 1)[1] for finding in result["findings"]] == [
-        "`ReproProff` is not in the code",
-        f"`{gone_test}` is not in the code",
+    findings = check_docs.check_code_names([page], ROOT)["findings"]
+    assert [finding.split("page.md:")[1].split(" is not")[0] for finding in findings] == [
+        "2: `PagePlan`", "2: `bug_proven`", "2: `ReproProof`", "4: `PagePlan`",
     ]
-    assert all(":2: " in finding for finding in result["findings"])
 
 
 def test_the_contract_diagrams_show_the_real_fields() -> None:
