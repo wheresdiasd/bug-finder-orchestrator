@@ -11,8 +11,6 @@ class StageName(str, Enum):
     INVESTIGATE = "investigate"
     REPRODUCE = "reproduce"
     CLASSIFY = "classify"
-    PLAN_FIX = "plan_fix"
-    FIX_VERIFY = "fix_verify"
 
 
 class RunStatus(str, Enum):

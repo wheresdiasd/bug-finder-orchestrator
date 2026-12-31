@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, get_model_by_spec, resolve_model_name
+from src.orchestrator.models import STAGE_TIERS, get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
@@ -180,15 +180,17 @@ def test_get_model_tiers_defaults_and_env_overrides(
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
     for var in (
         "VISION_MODEL", "TRIAGE_MODEL", "CODING_MODEL",
-        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL",
+        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL", "INVESTIGATE_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 
     vision_default = get_model(StageName.EXTRACT_INTENT, has_image=True)
     triage_default = get_model(StageName.EXTRACT_INTENT, has_image=False)
     repro_default = get_model("classify", has_image=False)
-    plan_default = get_model(StageName.PLAN_FIX, has_image=False)
-    verify_default = get_model("fix_verify", has_image=False)
+    # No stage uses the coding tier today, so the test puts one on it.
+    monkeypatch.setitem(STAGE_TIERS, StageName.INVESTIGATE, "coding")
+    coding_default = get_model(StageName.INVESTIGATE, has_image=False)
+    coding_by_text = get_model("investigate", has_image=False)
 
     assert isinstance(vision_default, ChatOpenAI)
     assert vision_default.model_name == "gpt-6-luna"
@@ -196,9 +198,9 @@ def test_get_model_tiers_defaults_and_env_overrides(
     assert vision_default.max_retries == 2
     assert triage_default.model_name == "gpt-6-luna"
     assert repro_default.model_name == "gpt-6-luna"
-    assert plan_default.model_name == "gpt-6.1-terra"
-    assert plan_default.request_timeout == 120.0
-    assert verify_default.model_name == "gpt-6.1-terra"
+    assert coding_default.model_name == "gpt-6.1-terra"
+    assert coding_default.request_timeout == 120.0
+    assert coding_by_text.model_name == "gpt-6.1-terra"
 
     monkeypatch.setenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
     monkeypatch.setenv("OPENAI_TRIAGE_MODEL", "gpt-6-luna")
@@ -206,13 +208,13 @@ def test_get_model_tiers_defaults_and_env_overrides(
 
     assert get_model(StageName.EXTRACT_INTENT, has_image=True).model_name == "gpt-6.1-terra"
     assert get_model(StageName.CLASSIFY).model_name == "gpt-6-luna"
-    assert get_model("plan_fix").model_name == "gpt-6.2-sol"
-    assert get_model(StageName.FIX_VERIFY).model_name == "gpt-6.2-sol"
+    assert get_model("investigate").model_name == "gpt-6.2-sol"
+    assert get_model(StageName.INVESTIGATE).model_name == "gpt-6.2-sol"
 
     monkeypatch.setenv("CODING_MODEL", "anthropic:claude-sonnet-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
-    assert resolve_model_name(StageName.PLAN_FIX) == "anthropic:claude-sonnet-5-5"
-    anthropic_model = get_model(StageName.PLAN_FIX)
+    assert resolve_model_name(StageName.INVESTIGATE) == "anthropic:claude-sonnet-5-5"
+    anthropic_model = get_model(StageName.INVESTIGATE)
     assert anthropic_model.model == "claude-sonnet-5-5"
 
     monkeypatch.setenv("TRIAGE_MODEL", "google_genai:gemini-3.8-flash")

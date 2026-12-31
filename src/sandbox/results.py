@@ -11,8 +11,6 @@ JsonObject = dict[str, object]
 class BoundaryType(str, Enum):
     """Architectural boundaries crossed along a reported bug's execution path."""
 
-    UI_TO_CLIENT = "ui_to_client"
-    CLIENT_TO_BACKEND = "client_to_backend"
     APP_TO_THIRD_PARTY = "app_to_third_party"
     APP_TO_ENVIRONMENT = "app_to_environment"
 

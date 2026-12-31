@@ -33,8 +33,6 @@ StopReason = Literal[
     "code_search_failed",
     "reproduce_failed",
     "classify_failed",
-    "plan_fix_failed",
-    "fix_verify_failed",
 ]
 
 
@@ -49,10 +47,6 @@ def _stage_error_reason(stage: StageName) -> StopReason:
             return "reproduce_failed"
         case StageName.CLASSIFY:
             return "classify_failed"
-        case StageName.PLAN_FIX:
-            return "plan_fix_failed"
-        case StageName.FIX_VERIFY:
-            return "fix_verify_failed"
 
 
 class _GateResult(BaseModel):
@@ -216,14 +210,8 @@ class Stage2Result(_GateResult):
 
     @computed_field
     @property
-    def proceed_to_stage3(self) -> bool:
-        """Return True when the bug was proven and its code was found."""
-        return self.stop_reason is None
-
-    @computed_field
-    @property
     def status(self) -> RunStatus:
         """Return complete, failed when a stage errored, or escalated when a human must take over."""
         if self.stage_error is not None:
             return RunStatus.FAILED
-        return RunStatus.COMPLETE if self.proceed_to_stage3 else RunStatus.ESCALATED
+        return RunStatus.COMPLETE if self.stop_reason is None else RunStatus.ESCALATED

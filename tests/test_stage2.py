@@ -354,7 +354,6 @@ def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: 
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=bad)
     result = run.go()
     assert (result.bug_proven, result.guilty_files, result.stop_reason) == (True, [], "code_not_found")
-    assert result.proceed_to_stage3 is False
     assert run.asked().count("CodeCause") == 2, "asked again once, never more"
     sent = run.model.capture["structured_calls"][-1][1][-1].content
     assert file in sent and quote in sent and problem in sent
@@ -792,7 +791,6 @@ def test_cli_real_sdk_drop_and_timeout_preserve_proven_bug(
     assert stage2["diagnosis"]["evidence_summary"] == "Nothing opened"
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
     assert stage2["stop_reason"] == "code_search_failed"
-    assert stage2["proceed_to_stage3"] is False
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "investigate"
     assert stage2["stage_error"]["error_type"]
@@ -840,7 +838,6 @@ def test_cli_real_openai_empty_structured_output_preserves_proven_bug(
     assert stage2["bug_proven"] is True
     assert stage2["diagnosis"]["proof_match"] == "same_failure"
     assert stage2["stop_reason"] == "code_search_failed"
-    assert stage2["proceed_to_stage3"] is False
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "investigate"
     assert stage2["stage_error"]["error_type"] == "ValueError"
@@ -906,7 +903,6 @@ def test_cli_keeps_proven_bug_when_code_search_fails(
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
     assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
     assert stage2["stop_reason"] == "code_search_failed"
-    assert stage2["proceed_to_stage3"] is False
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "investigate"
     assert stage2["stage_error"]["error_type"] == expected_type
@@ -999,7 +995,6 @@ def test_cli_keeps_first_diagnosis_when_second_attempt_fails(
     assert "FAILED at 'see join-email'" in stage2["tried"][0]
     assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
     assert stage2["stop_reason"] == expected_reason
-    assert stage2["proceed_to_stage3"] is False
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == expected_stage
     assert stage2["stage_error"]["error"]
@@ -1078,7 +1073,6 @@ def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
     assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
     assert "open-header: could not be tried" in stage2["rounds_tried"]["round_2"][0]
     assert stage2["stop_reason"] == "reproduce_failed"
-    assert stage2["proceed_to_stage3"] is False
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "reproduce"
     assert stage2["stage_error"]["error"]
@@ -1135,7 +1129,7 @@ def test_round2_proven_bug_code_search_failure_shows_both_rounds(
 def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
     base_keys = {
         "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
-        "guilty_files", "bug_proven", "stop_reason", "proceed_to_stage3", "status",
+        "guilty_files", "bug_proven", "stop_reason", "status",
     }
     run = _Run(
         repo,
@@ -1200,7 +1194,7 @@ def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path
 def test_successful_output_matches_base_keys(repo: Path) -> None:
     base_keys = {
         "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
-        "guilty_files", "bug_proven", "stop_reason", "proceed_to_stage3", "status",
+        "guilty_files", "bug_proven", "stop_reason", "status",
     }
     ok_run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
     ok_data = ok_run.go().model_dump(mode="json")

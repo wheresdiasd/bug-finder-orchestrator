@@ -480,7 +480,7 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
         model=model,
         runner_fn=_fake_runner,
     )
-    assert result.proceed_to_stage3 is True
+    assert result.stop_reason is None
 
     runs = langsmith_wire.all_runs()
     names = {r.get("name") for r in runs}

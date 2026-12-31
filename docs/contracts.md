@@ -188,7 +188,7 @@ flowchart TD
     g -->|no| g1["not_a_code_bug"]
     g -->|yes| h["Bug proven. Was a quote confirmed?"]
     h -->|no| h1["code_not_found"]
-    h -->|yes| ok(["proceed_to_stage3"])
+    h -->|yes| ok(["no stop reason"])
 
     classDef stop fill:#b91c1c,stroke:#7f1d1d,color:#ffffff
     classDef good fill:#047857,stroke:#064e3b,color:#ffffff

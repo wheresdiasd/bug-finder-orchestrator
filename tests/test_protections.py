@@ -228,8 +228,8 @@ def test_only_the_sandbox_says_which_script_ran() -> None:
     """The fixer will rerun this script as proof, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
     result = Stage2Result(ways=[_way(ReproOutcome.PASSED, "ok.py"), _way(path="real.py")], diagnosis=_judge(), cause=CAUSE)
-    assert result.repro_script_path == "real.py" and result.proceed_to_stage3 is True
-    assert Stage2Result(diagnosis=_judge(), cause=CAUSE).proceed_to_stage3 is False, "no proof, no fix"
+    assert result.repro_script_path == "real.py" and result.stop_reason is None
+    assert Stage2Result(diagnosis=_judge(), cause=CAUSE).stop_reason == "nothing_was_run", "no proof, no fix"
 
 
 def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[int]:
@@ -290,7 +290,6 @@ def test_the_confirmed_cause_check_catches_every_form(source: str) -> None:
 @pytest.mark.parametrize(
     "decision",
     [
-        {"proceed_to_stage3": True},
         {"status": "complete"},
         {"bug_proven": True},
         {"guilty_files": ["a.js"]},
@@ -317,7 +316,6 @@ def test_stage_error_never_looks_like_full_success(
     failure = StageFailure(stage=stage, error_type="ModelRateLimitError", error="429")
     result = Stage2Result(ways=[_way()], diagnosis=_judge(), cause=CAUSE, stage_error=failure)
     assert result.stop_reason == expected_reason
-    assert result.proceed_to_stage3 is False
     assert result.status == RunStatus.FAILED
     assert result.wrong_steps_because is None
 
@@ -381,7 +379,7 @@ def test_gate_2_gives_one_reason_to_stop(
 ) -> None:
     result = Stage2Result(ways=[_way(outcome)] if outcome else [], diagnosis=judged, cause=cause)
     assert result.stop_reason == reason
-    assert result.proceed_to_stage3 is (reason is None)
+    assert (result.status == RunStatus.COMPLETE) is (reason is None)
     assert result.bug_proven is (reason in (None, "code_not_found"))
 
 
