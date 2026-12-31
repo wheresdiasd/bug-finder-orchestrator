@@ -20,7 +20,10 @@ NOT_PAGES = "src/orchestrator/prompts/"
 # Skill pages also name the shell variables and scratch files of their own examples.
 SKILL_FOLDERS = (".agents/", ".claude/")
 
-# These two pages promise real names only. Other pages also name parts of Docker, libraries and plans.
+# A page says which of its names belong to another tool or to a plan: <!-- Not in our code: HostConfig, run_sandbox -->
+OUTSIDE_NAMES_RE = re.compile(r"<!-- Not in our code: ([^>]*) -->")
+
+# In these two pages a single plain word in code font must be a real name too.
 CONTRACT_PAGES = ("docs/contracts.md", "docs/change-a-contract.md")
 
 # Words that can only be a name from the code: `BrowserRecord`, `problem_seen`, `_code`, `BF_COPIES`.
@@ -175,28 +178,8 @@ def tracked_pages(repo_root: Path) -> list[Path]:
 
 
 def _is_code(name: str) -> bool:
-    # This file and its test name things that are gone.
+    # This file and its test name things that are not in the code.
     return not name.endswith((".md", ".lock", "check_docs.py", "test_docs_check.py"))
-
-
-def _words_that_left_the_code(repo_root: Path) -> set[str]:
-    """Every word in a line that a commit removed from the code. Git keeps this list, so nobody has to."""
-    log = ["git", "-C", str(repo_root), "log", "--no-merges", "--no-ext-diff", "--no-color", "--no-renames",
-           "--unified=0", "--format=", "-p", "HEAD"]
-    done = subprocess.run(log, capture_output=True, text=True, errors="replace", check=True)
-    words: set[str] = set()
-    counts = False
-    for line in done.stdout.splitlines():
-        if line.startswith("diff --git "):
-            counts = _is_code(line)
-        elif counts and line.startswith("-"):
-            words.update(re.findall(r"\w+", line))
-    return words
-
-
-def _is_shallow(repo_root: Path) -> bool:
-    command = ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"]
-    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip() == "true"
 
 
 def _code_words(repo_root: Path) -> set[str]:
@@ -214,11 +197,8 @@ def _code_words(repo_root: Path) -> set[str]:
 
 
 def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
-    """No page may use a name that left the code, in a sentence or a diagram. A contract page may use only real names."""
-    if _is_shallow(repo_root):
-        return _result("code_names", False, ["this clone has no history to compare with. Run: git fetch --unshallow"])
+    """A page may use only names that are in the code now, or that it says are not ours, in a sentence or a diagram."""
     known = _code_words(repo_root) | NOT_CODE_NAMES | set(dir(builtins))
-    gone = _words_that_left_the_code(repo_root)
     findings: list[str] = []
     for doc in doc_paths:
         lines = _read_lines(doc)
@@ -232,12 +212,17 @@ def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
         if label.startswith(SKILL_FOLDERS):
             continue
 
+        outside = {name for line in lines for names in OUTSIDE_NAMES_RE.findall(line) for name in re.findall(r"\w+", names)}
+        findings += [f"{label}: `{name}` is in the code now. Take it out of the page's list" for name in sorted(outside & known)]
         for lineno, line in _strip_code_blocks(lines, keep_diagrams=True):
-            text = URL_RE.sub("", line)
-            strict = label in CONTRACT_PAGES
-            for name in dict.fromkeys(CODE_NAME_RE.findall(text) + (WORD_SPAN_RE.findall(text) if strict else [])):
-                if name not in known and (strict or name in gone):
-                    findings.append(f"{label}:{lineno}: `{name}` is not in the code. Use the name that replaced it")
+            text = URL_RE.sub("", OUTSIDE_NAMES_RE.sub("", line))
+            plain_words = WORD_SPAN_RE.findall(text) if label in CONTRACT_PAGES else []
+            for name in dict.fromkeys(CODE_NAME_RE.findall(text) + plain_words):
+                if name not in known | outside:
+                    findings.append(
+                        f"{label}:{lineno}: `{name}` is not in the code. Use the name that replaced it. If it belongs to "
+                        f"another tool or a plan, add this to the page: <!-- Not in our code: {name} -->"
+                    )
 
     return _result("code_names", not findings, findings)
 

@@ -4,11 +4,14 @@ import importlib.util
 import ipaddress
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import yaml
+
+from tests.exceptions import HOW, is_allowed
 
 ROOT = Path(__file__).parent.parent
 MODEL_CHECK = ".agents/skills/verify-model-presets/scripts/verify_model_presets.py"
@@ -43,7 +46,8 @@ def test_every_skill_script_is_run_by_a_test() -> None:
 
 
 # A home folder, a server's name at our host, or an address on the internet. The parts keep this file from matching itself.
-PRIVATE = re.compile(r"/(?:home|Users)/\w[\w.-]*/|[\w-]+\.hstgr\.(?:cloud|io)|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+# `pwuser` and `runner` are the users of Playwright's image and of GitHub's machines, not people.
+PRIVATE = re.compile(r"(?<![\w.])/(?:home|Users)/(?!(?:pwuser|runner)\b)\w[\w.-]*|[\w-]+\.hstgr\.(?:cloud|io)|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 
 
 def _private_details(text: str) -> list[str]:
@@ -67,8 +71,9 @@ def test_no_file_names_a_private_folder_or_server() -> None:
         if not path.is_file() or name == "uv.lock":
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            findings += [f"{name}:{number}: {item}" for item in _private_details(line)]
-    assert not findings, "use $HOME or a path from the repository's root, and leave out servers:\n" + "\n".join(findings)
+            if not is_allowed(line):
+                findings += [f"{name}:{number}: {item}" for item in _private_details(line)]
+    assert not findings, f"use $HOME or a path from the repository's root, and leave out servers. {HOW}:\n" + "\n".join(findings)
 
 
 @pytest.mark.parametrize(
@@ -76,6 +81,9 @@ def test_no_file_names_a_private_folder_or_server() -> None:
     [
         ("saved in /" + "home/dev/.local/share", True),
         ("open /" + "Users/someone/notes", True),
+        ("the folder /" + "home/dev", True),
+        ("the image runs in /" + "home/pwuser/work", False),
+        ("the page at https://example.com/home/products", False),
         ("runs on srv1." + "hstgr.cloud", True),
         ("ssh to 8.8." + "8.8 first", True),
         ("saved in $HOME/.local/share", False),
@@ -93,3 +101,18 @@ def test_the_command_fails_when_any_check_fails(tmp_path: Path, broken: str | No
     fake.chmod(0o755)
     done = subprocess.run([ROOT / "check"], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, timeout=10)
     assert done.returncode == (1 if broken else 0)
+
+
+@pytest.mark.parametrize(
+    ("line", "allowed"),
+    [
+        ("x()  # allowed: the vendor's tool prints it; until 2027-01-31; approved by Diego", True),
+        ("x()  # allowed: the vendor's tool prints it; until 2026-12-30; approved by Diego", False),
+        ("x()  # allowed: the vendor's tool prints it; until 2027-01-31", False),
+        ("x()  # allowed: the vendor's tool prints it; approved by Diego", False),
+        ("x()  # allowed: ; until 2027-01-31; approved by Diego", False),
+        ("x()  # noqa", False),
+    ],
+)
+def test_an_exception_needs_a_reason_an_end_date_and_an_approval(line: str, allowed: bool) -> None:
+    assert is_allowed(line, today=date(2026, 12, 31)) is allowed

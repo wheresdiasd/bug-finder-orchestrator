@@ -18,7 +18,7 @@ Read the [product goals](docs/product.md) before you plan. They say what we buil
 
 | Rule | What enforces it |
 |---|---|
-| Pages use only names that are in the code | `tests/test_docs_check.py` |
+| Pages use only names that are in the code, or say which ones are not ours | `tests/test_docs_check.py` |
 | Run `./check` before you push. GitHub runs the same file | `tests/test_repo_checks.py` |
 | A check runs in a test, not only when a skill is used | `tests/test_repo_checks.py` |
 | No home folders or servers in this public repo | `tests/test_repo_checks.py` |
@@ -28,5 +28,7 @@ Read the [product goals](docs/product.md) before you plan. They say what we buil
 | Raw pass and fail numbers come before what you think they mean | Review |
 
 When the developer corrects you, fix the mistake and add its rule here. If the rule was already here with only a review behind it, make a type or a test hold it in the same change. Remove a rule once the mistake can't happen.
+
+To break a rule on one line, ask the developer first. Then write the reason, the end date and their name on that line, as [exceptions.py](tests/exceptions.py) shows.
 
 The [technical notes](docs/README.md) lead to everything else.

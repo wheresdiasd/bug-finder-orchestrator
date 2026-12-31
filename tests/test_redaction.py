@@ -15,6 +15,7 @@ import pytest
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.redaction import hide_secrets
+from tests.exceptions import HOW, is_allowed
 
 ROOT = Path(__file__).parent.parent
 
@@ -165,15 +166,35 @@ def test_a_crash_after_the_keys_load_prints_no_key() -> None:
     assert "made-up-crash-secret" not in done.stdout + done.stderr
 
 
+# Each of these can print or format an error without hiding the keys in it.
+_ERROR_MODULES = {"traceback", "logging", "warnings"}
+_ERROR_STREAMS = {"stderr", "__stderr__"}
+
+
 def _own_ways_out(source: str) -> list[int]:
-    """Lines that reach the terminal's error output, or log a failed stage, without the shared function."""
-    lines: list[int] = []
+    """Lines that print or format an error without the shared functions."""
+    found: list[int] = []
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Attribute) and node.attr in ("stderr", "__stderr__", "print_exc", "print_exception", "format_exc", "format_exception"):
-            lines.append(node.lineno)
-        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and any(a.name == "stderr" for a in node.names):
-            lines.append(node.lineno)
-    return lines
+        match node:
+            case ast.Import(names=names) if any(a.name.split(".")[0] in _ERROR_MODULES for a in names):
+                found.append(node.lineno)
+            case ast.ImportFrom(module=str(module)) if module.split(".")[0] in _ERROR_MODULES:
+                found.append(node.lineno)
+            case ast.ImportFrom(module="sys", names=names) if any(a.name in _ERROR_STREAMS for a in names):
+                found.append(node.lineno)
+            case ast.Attribute(attr=attr) if attr in _ERROR_STREAMS:
+                found.append(node.lineno)
+            case ast.Attribute(value=ast.Name(id="os"), attr="write"):
+                found.append(node.lineno)
+            case ast.ExceptHandler(name=str(error)):
+                found += [call.lineno for call in ast.walk(node) if _prints(call, error)]
+    lines = source.splitlines()
+    return [number for number in found if not is_allowed(lines[number - 1])]
+
+
+def _prints(node: ast.AST, name: str) -> bool:
+    is_print = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"
+    return is_print and any(isinstance(part, ast.Name) and part.id == name for part in ast.walk(node))
 
 
 def test_only_the_event_logger_prints_and_formats_errors() -> None:
@@ -185,7 +206,7 @@ def test_only_the_event_logger_prints_and_formats_errors() -> None:
             lines = _own_ways_out(path.read_text(encoding="utf-8"))
             assert not lines, (
                 f"{path}: lines {lines} write or format an error. "
-                "Use write_stderr, traceback_text or failure_logged from src/orchestrator/event_logger.py"
+                f"Use write_stderr, traceback_text or failure_logged from src/orchestrator/event_logger.py. {HOW}"
             )
 
 
@@ -196,9 +217,18 @@ def test_only_the_event_logger_prints_and_formats_errors() -> None:
         "import sys\nsys.stderr.write('x')",
         "from sys import stderr",
         "import traceback\ntraceback.print_exc()",
-        "import traceback\nx = ''.join(traceback.format_exception(exc))",
+        "from traceback import format_exc\nprint(format_exc())",
+        "import logging\nlogging.exception('x')",
+        "from logging import getLogger",
+        "import warnings\nwarnings.warn('x')",
+        "import os\nos.write(2, b'x')",
+        "try:\n    x()\nexcept ValueError as exc:\n    print(f'failed: {exc}')",
     ],
 )
 def test_the_error_output_check_catches_every_form(source: str) -> None:
     assert _own_ways_out(source)
+
+
+def test_the_error_output_check_lets_normal_code_pass() -> None:
     assert not _own_ways_out("write_stderr(traceback_text(exc))\nprint('answer')")
+    assert not _own_ways_out("import logging  # allowed: a library needs its logger; until 9999-12-31; approved by Diego")

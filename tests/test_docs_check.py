@@ -29,20 +29,28 @@ def test_every_page_is_checked_without_a_list() -> None:
     assert not any("/prompts/" in page for page in pages), "an old prompt version keeps the names of its time"
 
 
-def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
+def _findings(tmp_path: Path, text: str) -> list[str]:
     page = tmp_path / "page.md"
-    page.write_text(
+    page.write_text(text, encoding="utf-8")
+    return [f.split("page.md:")[1].split(" is ")[0] for f in check_docs.check_code_names([page], ROOT)["findings"]]
+
+
+def test_a_name_that_is_not_in_the_code_is_reported(tmp_path: Path) -> None:
+    text = (
         "`BrowserRecord` and `Step.action` exist, and so do `test_event_log_hides_keys` and BF_COPIES.\n"
-        "`PagePlan`, bug_proven and `ReproProof.outcome` do not.\n"
+        "`PagePlan`, bug_proven and `ReproProof.outcome` left the code. `BrowserRecrod` was never in it.\n"
         "```mermaid\nplan[\"Plan (PagePlan)\"]\n```\n"
         "```python\nx = OnlyInAnExample\n```\n"
-        "Up to 500 MiB in `30s`. Docker calls it `HostConfig`. See https://example.com/NotAName.\n",
-        encoding="utf-8",
+        "Up to 500 MiB in `30s`. See https://example.com/NotAName.\n"
     )
-    findings = check_docs.check_code_names([page], ROOT)["findings"]
-    assert [finding.split("page.md:")[1].split(" is not")[0] for finding in findings] == [
-        "2: `PagePlan`", "2: `bug_proven`", "2: `ReproProof`", "4: `PagePlan`",
+    assert _findings(tmp_path, text) == [
+        "2: `PagePlan`", "2: `bug_proven`", "2: `ReproProof`", "2: `BrowserRecrod`", "4: `PagePlan`",
     ]
+
+
+def test_a_page_says_which_names_are_not_ours(tmp_path: Path) -> None:
+    text = "<!-- Not in our code: HostConfig, BrowserRecord -->\nDocker calls it `HostConfig`.\n"
+    assert _findings(tmp_path, text) == [" `BrowserRecord`"], "a listed name that is in the code must leave the list"
 
 
 def test_the_contract_diagrams_show_the_real_fields() -> None:
@@ -62,10 +70,8 @@ def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:
     assert [reason for reason in get_args(NoBugReason) if f'"{reason}"' not in diagram] == []
 
 
-def test_a_contract_page_names_only_things_in_the_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Built from two parts, because this name must not look like one that a commit removed.
-    page = tmp_path / "page.md"
-    page.write_text("`Browser" + "Recrod` is a typing mistake.\n", encoding="utf-8")
-    assert check_docs.check_code_names([page], ROOT)["passed"]
-    monkeypatch.setattr(check_docs, "CONTRACT_PAGES", (str(page),))
-    assert not check_docs.check_code_names([page], ROOT)["passed"]
+def test_a_plain_word_in_a_contract_page_is_a_real_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "The outcome is `pased`.\n"
+    assert _findings(tmp_path, text) == []
+    monkeypatch.setattr(check_docs, "CONTRACT_PAGES", (str(tmp_path / "page.md"),))
+    assert _findings(tmp_path, text) == ["1: `pased`"]
