@@ -1,7 +1,13 @@
 """Tests for the verify-docs-sync skill's check of the code names that the contract pages use."""
 
 import importlib.util
+import re
 from pathlib import Path
+from typing import get_args
+
+from src.orchestrator import schemas, stage2_schemas
+from src.orchestrator.gates import NoBugReason
+from src.sandbox import results
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / ".agents/skills/verify-docs-sync/scripts/check_docs.py"
@@ -35,3 +41,20 @@ def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
         f"`{gone_test}` is not in the code",
     ]
     assert all(":2: " in finding for finding in result["findings"])
+
+
+def test_the_contract_diagrams_show_the_real_fields() -> None:
+    page = (ROOT / "docs/contracts.md").read_text(encoding="utf-8")
+    drawn = {
+        name: re.findall(r"^\s+(\w+):", body, re.MULTILINE)
+        for name, body in re.findall(r"^    class (\w+) \{\n(.*?)^    \}", page, re.MULTILINE | re.DOTALL)
+    }
+    models = {name: next(m for m in (schemas, stage2_schemas, results) if hasattr(m, name)) for name in drawn}
+    assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
+    assert {"BugIntent", "PagePlan", "ReproProof", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
+
+
+def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:
+    page = (ROOT / "docs/contracts.md").read_text(encoding="utf-8")
+    diagram = page.split("## Why a run stops")[1].split("\n## ")[0]
+    assert [reason for reason in get_args(NoBugReason) if f'"{reason}"' not in diagram] == []

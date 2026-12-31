@@ -53,7 +53,7 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 ## Observability
 
 - **LangSmith:** `@traced` (`@traceable` with the function's own signature kept, in `src/orchestrator/tracing.py`) wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and each browser test that `reproduce` starts. `compose.yaml` enables tracing by default.
-- **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL events outside the sandbox after passing each line through `src/orchestrator/redaction.py`. [Event log and printed result](contracts.md#event-log-and-printed-result) describes a line.
+- **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL events outside the sandbox after passing each line through `src/orchestrator/redaction.py`. [Around a run](contracts.md#around-a-run) says what checks it.
 
 ## Settings
 
