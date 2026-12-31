@@ -122,23 +122,6 @@ disallow_any_explicit = false
 module = ["src.sandbox.runner_service"]
 disallow_any_explicit = false
 
-[[tool.mypy.overrides]]
-module = ["prompt_checks.checks"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.datasets"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.run_checks"]
-disallow_any_explicit = false
-disallow_any_decorated = false
-
-[[tool.mypy.overrides]]
-module = ["prompt_checks.targets"]
-disallow_any_explicit = false
-
 [tool.uv]
 package = false
 

@@ -143,6 +143,75 @@ def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
 def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
+    "a_check_reads_only_names_that_its_stage_writes": """
+from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
+
+def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+    guessed = answer.intent.possible_failures.strip()  # rejected: attr-defined
+    return bool(guessed) and judged.diagnosis.confidence >= 0.6  # rejected: union-attr
+
+def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+    guessed = answer.intent.possible_failure.strip()
+    return bool(guessed) and judged.diagnosis is not None and judged.diagnosis.confidence >= 0.6
+""",
+    "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
+from prompt_checks.checks import CheckResult, DiagnosisAnswer, IntentAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
+from prompt_checks.datasets import DiagnosisExpected, IntentExpected, PlanExpected
+
+def wrong(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+    return check_extract_bug_intent(answer, expected)  # rejected: arg-type
+
+def wrong_answer(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+    return check_classify_bug_diagnosis(answer, expected)  # rejected: arg-type
+
+def wrong_expectation(expected: PlanExpected) -> bool:
+    return "#total" in expected.must_chek  # rejected: attr-defined
+
+def right(answer: IntentAnswer, judged: DiagnosisAnswer, intent: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
+    return check_extract_bug_intent(answer, intent).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
+""",
+    "a_prompt_name_is_one_of_the_listed_names_and_each_has_a_branch": """
+from prompt_checks.checks import CheckResult, check_case
+from prompt_checks.datasets import CheckCase, PromptId, load_dataset, unsupported
+
+def wrong() -> list[CheckCase]:
+    return load_dataset("plan_page_step")  # rejected: arg-type
+
+def wrong_check(case: CheckCase) -> CheckResult:
+    return check_case("classify_bug_diagnoses", {}, case.expected)  # rejected: arg-type
+
+def wrong_branches(prompt_id: PromptId) -> str:
+    match prompt_id:
+        case "extract_bug_intent" | "plan_page_steps" | "classify_bug_diagnosis":
+            return "has a stage"
+        case _:
+            unsupported(prompt_id)  # rejected: arg-type
+
+def right(prompt_id: PromptId) -> str:
+    load_dataset("plan_page_steps")
+    match prompt_id:
+        case "extract_bug_intent" | "plan_page_steps" | "classify_bug_diagnosis" | "investigate_codebase":
+            return "has a stage"
+        case _:
+            unsupported(prompt_id)
+""",
+    "a_langsmith_row_is_read_by_the_names_langsmith_declares": """
+from langsmith.evaluation._runner import ExperimentResultRow
+
+def wrong(row: ExperimentResultRow) -> str | None:
+    return row["run"].err  # rejected: attr-defined
+
+def wrong_time(row: ExperimentResultRow) -> float:
+    return (row["run"].end_time - row["run"].start_time).total_seconds()  # rejected: operator
+
+def wrong_score(row: ExperimentResultRow) -> list[float]:
+    return [float(item.score) for item in row["evaluation_result"]["results"]]  # rejected: typeddict-item
+
+def right(row: ExperimentResultRow) -> tuple[str | None, float, list[float]]:
+    run = row["run"]
+    seconds = (run.end_time - run.start_time).total_seconds() if run.end_time is not None else 0.0
+    return run.error, seconds, [float(item.score) for item in row["evaluation_results"]["results"] if item.score is not None]
+""",
 }
 
 
