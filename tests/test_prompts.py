@@ -115,6 +115,17 @@ def test_prompt_loader_rejects_missing_or_mismatched_metadata(tmp_path: Path) ->
         load_prompt("bad_prompt", version="v1", prompts_dir=tmp_path)
 
 
+def _prompt_folder(folder: Path, manifest: str) -> Path:
+    """Write a manifest and one sound prompt, sample_prompt@v1."""
+    (folder / "manifest.json").write_text(manifest, encoding="utf-8")
+    header = "".join(f"{key}: x\n" for key in ("stage", "domain", "output_schema", "responsibility"))
+    (folder / "sample_prompt").mkdir()
+    (folder / "sample_prompt" / "v1.md").write_text(
+        f"---\nid: sample_prompt\nversion: v1\n{header}---\nBody.\n", encoding="utf-8"
+    )
+    return folder
+
+
 @pytest.mark.parametrize(
     ("manifest", "problem"),
     [
@@ -124,17 +135,23 @@ def test_prompt_loader_rejects_missing_or_mismatched_metadata(tmp_path: Path) ->
         ('{"sample_prompt": null}', "the active version of 'sample_prompt' must be text"),
     ],
 )
-def test_a_manifest_of_the_wrong_shape_is_refused_where_it_is_read(
-    tmp_path: Path, manifest: str, problem: str
-) -> None:
+def test_a_manifest_of_the_wrong_shape_is_refused_by_name(tmp_path: Path, manifest: str, problem: str) -> None:
     """A version that is not text must not travel on and fail later as a missing file named `1.md`."""
-    (tmp_path / "manifest.json").write_text(manifest, encoding="utf-8")
-    (tmp_path / "sample_prompt").mkdir()
+    folder = _prompt_folder(tmp_path, manifest)
     for call in (
-        lambda: load_manifest(tmp_path),
-        lambda: load_prompt("sample_prompt", prompts_dir=tmp_path),
-        lambda: prompt_cli_main(["--prompts-dir", str(tmp_path), "list"]),
+        lambda: load_prompt("sample_prompt", prompts_dir=folder),
+        lambda: prompt_cli_main(["--prompts-dir", str(folder), "list"]),
     ):
         with pytest.raises(ValueError, match=problem) as refused:
             call()
         assert "manifest.json" in str(refused.value)
+    assert load_prompt("sample_prompt", version="v1", prompts_dir=folder).body == "Body."
+
+
+def test_a_broken_manifest_entry_does_not_stop_the_other_prompts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = _prompt_folder(tmp_path, '{"sample_prompt": "v1", "has_no_folder": 2}')
+    assert load_prompt("sample_prompt", prompts_dir=folder).version == "v1"
+    assert prompt_cli_main(["--prompts-dir", str(folder), "list"]) == 0
+    assert "active=v1" in capsys.readouterr().out

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from src.orchestrator.prompt_registry import (
     PROMPTS_DIR,
+    active_version,
     diff_prompts,
     list_prompts,
     load_manifest,
@@ -60,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         manifest = load_manifest(prompts_dir)
         for prompt_id, versions in list_prompts(prompts_dir).items():
-            active = manifest.get(prompt_id, "-")
+            found = active_version(manifest, prompt_id)
+            active = "-" if found is None else found
             spec = load_prompt(prompt_id, active if active != "-" else versions[-1], prompts_dir=prompts_dir)
             print(
                 f"{prompt_id:24} active={active:<4} versions={','.join(versions):<10} "
