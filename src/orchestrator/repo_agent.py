@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from deepagents import DeepAgentState, FilesystemPermission
+from deepagents import DeepAgentState, FilesystemPermission, FsToolName
 from deepagents.backends import FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -24,9 +24,7 @@ if TYPE_CHECKING:
     from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 DEFAULT_RECURSION_LIMIT = 22
-# deepagents also has "execute", which runs a shell. This type leaves it out, so the agent can't be given it.
-RepoToolName = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"]
-_REPO_FS_TOOLS: tuple[RepoToolName, ...] = (
+_REPO_FS_TOOLS: list[FsToolName] = [
     "ls",
     "read_file",
     "write_file",
@@ -34,7 +32,7 @@ _REPO_FS_TOOLS: tuple[RepoToolName, ...] = (
     "delete",
     "glob",
     "grep",
-)
+]
 
 DENIED_PATHS = [
     "/.env", "/**/.env", "/.env.*", "/**/.env.*",
