@@ -1,7 +1,9 @@
 """Shared pipeline state passed across orchestrator stages."""
 
-from typing import Any, TypedDict
+from typing import TypedDict
 from uuid import uuid4
+
+from pydantic import JsonValue
 
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
 
@@ -12,7 +14,7 @@ class SharedState(TypedDict):
     run_id: str
     report: BugReportInput
     intent: BugIntent | None
-    repro_history: list[dict[str, Any]]
+    repro_history: list[dict[str, JsonValue]]
     status: RunStatus
 
 

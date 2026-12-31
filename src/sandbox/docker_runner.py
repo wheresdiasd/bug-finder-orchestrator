@@ -8,7 +8,7 @@ import os
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Protocol
 
 from pydantic import ValidationError
 
@@ -20,7 +20,7 @@ from src.sandbox.launch import (
     _run_with_heartbeat,
     build_docker_command,
 )
-from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.results import JsonObject, PageEvidence, ReproOutcome, ReproProof
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
 from src.sandbox.script_validator import ValidatedScript
@@ -41,31 +41,52 @@ EXIT_CODE_TO_OUTCOME: dict[int, ReproOutcome] = {
 }
 
 
-def _clean(value: Any) -> Any:
+class RunCommand(Protocol):
+    """A stand-in for subprocess.run, so a test can replace Docker."""
+
+    def __call__(
+        self, cmd: list[str], *, capture_output: bool, text: bool, timeout: float, check: bool
+    ) -> subprocess.CompletedProcess[str]: ...
+
+
+def _clean_text(text: str) -> str:
+    limit = 8000 if len(text) > MAX_FIELD_CHARS and "\n" in text else MAX_FIELD_CHARS
+    return text[:limit].encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _clean(value: object) -> object:
     """Trim untrusted JSON and drop characters that can't be stored, so it can't crash or flood a run."""
     if isinstance(value, str):
-        limit = 8000 if len(value) > MAX_FIELD_CHARS and "\n" in value else MAX_FIELD_CHARS
-        return value[:limit].encode("utf-8", errors="replace").decode("utf-8")
+        return _clean_text(value)
     if isinstance(value, list):
         return [_clean(item) for item in value[:MAX_FIELD_ITEMS]]
     if isinstance(value, dict):
-        return {_clean(key): _clean(item) for key, item in list(value.items())[:MAX_FIELD_ITEMS]}
+        return {_clean_text(key): _clean(item) for key, item in list(value.items())[:MAX_FIELD_ITEMS]}
     return value
 
 
-def _load_json(artifacts_dir: Path, name: str) -> Any:
+def _load_json(artifacts_dir: Path, name: str) -> object:
+    """Return what an evidence file holds, or None when it is missing, too large or not JSON.
+
+    Every evidence file enters here. Nothing is known about the value, so callers must check its shape.
+    """
     text = read_result_text(artifacts_dir, name)
     if text is None:
         return None
     try:
-        return _clean(json.loads(text, parse_constant=lambda _: None))
+        loaded: object = json.loads(text, parse_constant=lambda _: None)
+        return _clean(loaded)
     except (ValueError, RecursionError):
         return None
 
 
-def _read_json_list(artifacts_dir: Path, name: str) -> list[dict[str, Any]]:
+def _read_json_list(artifacts_dir: Path, name: str) -> list[JsonObject]:
     data = _load_json(artifacts_dir, name)
     return [item for item in data if isinstance(item, dict)][:MAX_LOG_ITEMS] if isinstance(data, list) else []
+
+
+def _small_int(value: object) -> int | None:
+    return value if type(value) is int and abs(value) < 1_000_000 else None
 
 
 def _read_result_metadata(artifacts_dir: Path) -> tuple[int | None, int | None, str | None]:
@@ -74,17 +95,9 @@ def _read_result_metadata(artifacts_dir: Path) -> tuple[int | None, int | None, 
     if not isinstance(data, dict):
         return None, None, None
 
-    exit_code, failing_line = (
-        value if type(value := data.get(key)) is int and abs(value) < 1_000_000 else None
-        for key in ("exit_code", "failing_line")
-    )
     raw_stmt = data.get("failing_statement")
     failing_statement = raw_stmt.strip() or None if isinstance(raw_stmt, str) else None
-    return exit_code, failing_line, failing_statement
-
-
-def _read_sentinel_exit_code(artifacts_dir: Path) -> int | None:
-    return _read_result_metadata(artifacts_dir)[0]
+    return _small_int(data.get("exit_code")), _small_int(data.get("failing_line")), failing_statement
 
 
 def _read_page_evidence(artifacts_dir: Path) -> PageEvidence | None:
@@ -110,12 +123,7 @@ def run_in_docker(
     attempt_dir: str | Path,
     repro_code: ValidatedScript,
     *,
-    image: str | None = None,
-    idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
-    max_timeout_seconds: float = DEFAULT_MAX_TIMEOUT_SECONDS,
-    poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
-    docker_network: str | None = None,
-    run_cmd: Callable[..., Any] | None = None,
+    run_cmd: RunCommand | None = None,
 ) -> ReproProof:
     """Write repro.py into attempt_dir, execute inside Docker, and return ReproProof."""
     if not isinstance(repro_code, ValidatedScript):
@@ -136,8 +144,8 @@ def run_in_docker(
         cmd = build_docker_command(
             target_url,
             base,
-            image=image or os.getenv("PLAYWRIGHT_SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE,
-            docker_network=docker_network or os.getenv("PLAYWRIGHT_DOCKER_NETWORK") or None,
+            image=os.getenv("PLAYWRIGHT_SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE,
+            docker_network=os.getenv("PLAYWRIGHT_DOCKER_NETWORK") or None,
             container_name=container_name,
         )
 
@@ -149,7 +157,7 @@ def run_in_docker(
             exit_code = int(reply["exit_code"])
             stdout, stderr, timeout_error = reply["stdout"], reply["stderr"], reply["timeout_error"]
         elif run_cmd is not None:
-            proc = run_cmd(cmd, capture_output=True, text=True, timeout=max_timeout_seconds, check=False)
+            proc = run_cmd(cmd, capture_output=True, text=True, timeout=DEFAULT_MAX_TIMEOUT_SECONDS, check=False)
             exit_code = int(proc.returncode)
             stdout, stderr, timeout_error = proc.stdout or "", proc.stderr or "", None
         else:
@@ -157,9 +165,9 @@ def run_in_docker(
                 cmd,
                 artifacts,
                 container_name,
-                idle_timeout_seconds,
-                max_timeout_seconds,
-                poll_interval_seconds,
+                DEFAULT_IDLE_TIMEOUT_SECONDS,
+                DEFAULT_MAX_TIMEOUT_SECONDS,
+                POLL_INTERVAL_SECONDS,
             )
 
         if timeout_error is not None:
@@ -175,7 +183,7 @@ def run_in_docker(
     except subprocess.TimeoutExpired:
         exit_code = 3
         outcome = ReproOutcome.ENV_ERROR
-        stderr_fallback = f"Playwright container timed out after {max_timeout_seconds}s."
+        stderr_fallback = f"Playwright container timed out after {DEFAULT_MAX_TIMEOUT_SECONDS}s."
     except RunnerError as exc:
         exit_code = 3
         outcome = ReproOutcome.ENV_ERROR

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.orchestrator.gates import Stage2Result
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
-from src.sandbox.results import PageEvidence
+from src.sandbox.results import PageEvidence, is_visible
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
     "Give the code behind the failed step as CodeCause. Copy each quote exactly from a file you opened. "
@@ -28,25 +27,19 @@ def _truncate(text: str, limit: int) -> str:
     return f"{text[:limit]}\n...[truncated {len(text) - limit} chars]"
 
 
-def _is_visible(entry: dict[str, Any]) -> bool:
-    return entry.get("visible", True) is True
-
-
-def _format_page_evidence(
-    evidence: PageEvidence | None,
-    *,
-    aria_limit: int = _MAX_ARIA_CHARS,
-) -> str:
+def _format_page_evidence(evidence: PageEvidence | None) -> str:
     if not evidence:
         return ""
-    data = evidence.model_dump(mode="json")
+    # The prompt shows entries as JSON text. A JSON-mode dump first turns a value that JSON can't hold,
+    # such as a number too large to store, into null. Reading it back keeps the fields typed.
+    evidence = PageEvidence.model_validate(evidence.model_dump(mode="json"))
     lines: list[str] = []
-    if data.get("page_url"):
-        lines.append(f"url: {data['page_url']}")
-    if data.get("page_title"):
-        lines.append(f"title: {data['page_title']}")
+    if evidence.page_url:
+        lines.append(f"url: {evidence.page_url}")
+    if evidence.page_title:
+        lines.append(f"title: {evidence.page_title}")
 
-    controls = [c for c in (data.get("interactive_controls") or []) if _is_visible(c)]
+    controls = [c for c in evidence.interactive_controls if is_visible(c)]
     flagged = [
         c
         for c in controls
@@ -61,30 +54,27 @@ def _format_page_evidence(
     elif controls:
         lines.append(f"interactive_controls_count: {len(controls)}")
 
-    alerts = [alert for alert in (data.get("status_and_alerts") or []) if _is_visible(alert)]
+    alerts = [alert for alert in evidence.status_and_alerts if is_visible(alert)]
     if alerts:
         lines.append("status_and_alerts:")
         for alert in alerts[:10]:
             lines.append(f"  - {json.dumps(alert, ensure_ascii=False)}")
 
-    failed_reqs = data.get("failed_requests") or []
-    if failed_reqs:
+    if evidence.failed_requests:
         lines.append("failed_requests:")
-        for req in failed_reqs[:10]:
+        for req in evidence.failed_requests[:10]:
             lines.append(f"  - {json.dumps(req, ensure_ascii=False)}")
 
-    responses = data.get("network_responses") or []
-    if responses:
+    if evidence.network_responses:
         lines.append("network_responses:")
-        for resp in responses[:10]:
+        for resp in evidence.network_responses[:10]:
             entry = dict(resp)
-            if isinstance(entry.get("body_snippet"), str):
-                entry["body_snippet"] = _truncate(entry["body_snippet"], _MAX_SNIPPET_CHARS)
+            if isinstance(snippet := entry.get("body_snippet"), str):
+                entry["body_snippet"] = _truncate(snippet, _MAX_SNIPPET_CHARS)
             lines.append(f"  - {json.dumps(entry, ensure_ascii=False)}")
 
-    aria = data.get("aria_snapshot")
-    if aria:
-        lines.append(f"aria_snapshot:\n{_truncate(str(aria), aria_limit)}")
+    if evidence.aria_snapshot:
+        lines.append(f"aria_snapshot:\n{_truncate(evidence.aria_snapshot, _MAX_ARIA_CHARS)}")
 
     return "\n".join(lines)
 

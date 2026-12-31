@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof
+from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof, is_visible
 
 _ENV_HINT_RE = re.compile(
     r"\b(?:not configured|unconfigured|missing (?:api )?key|missing credentials?|missing env(?:ironment)?(?: var(?:iable)?)?"
@@ -20,7 +20,7 @@ _THIRD_PARTY_HINT_RE = re.compile(
 )
 
 
-def _origin(url: str | None) -> tuple[str, str, int] | None:
+def _origin(url: object) -> tuple[str, str, int] | None:
     if not url or not isinstance(url, str):
         return None
     try:
@@ -33,16 +33,12 @@ def _origin(url: str | None) -> tuple[str, str, int] | None:
     return (parsed.scheme.lower(), parsed.hostname.lower(), port)
 
 
-def _is_visible(entry: dict[str, object]) -> bool:
-    return entry.get("visible", True) is True
-
-
 def find_setup_block(proof: ReproProof, target_url: str) -> tuple[BoundaryType, str] | None:
     """Return what the page waits for when a missing setting or outside service stops it, else None."""
     evidence = proof.page_evidence
     if evidence is None:
         return None
-    alerts = [text for a in evidence.status_and_alerts if _is_visible(a) and (text := str(a.get("text") or "").strip())]
+    alerts = [text for a in evidence.status_and_alerts if is_visible(a) and (text := str(a.get("text") or "").strip())]
     setting = next((text for text in alerts if _ENV_HINT_RE.search(text)), None)
     if setting:
         return BoundaryType.APP_TO_ENVIRONMENT, f"the page says {setting[:160]!r}"
@@ -50,9 +46,9 @@ def find_setup_block(proof: ReproProof, target_url: str) -> tuple[BoundaryType, 
     site = _origin(target_url)
     calls = [(call.get("url"), call.get("failure")) for call in evidence.failed_requests]
     calls += [
-        (call.get("url"), call.get("status"))
+        (call.get("url"), status)
         for call in evidence.network_responses
-        if isinstance(call.get("status"), int) and call["status"] >= 400
+        if isinstance(status := call.get("status"), int) and status >= 400
     ]
     outside = next((f"{url} ({why})" for url, why in calls if site and _origin(url) not in (None, site)), None)
     service = next((text for text in alerts if _THIRD_PARTY_HINT_RE.search(text)), None)
@@ -69,10 +65,6 @@ def mark_setup_block(proof: ReproProof, target_url: str) -> ReproProof:
     if proof.outcome == ReproOutcome.PASSED or (found := find_setup_block(proof, target_url)) is None:
         return proof
     boundary, reason = found
-    return proof.model_copy(
-        update={
-            "outcome": ReproOutcome.BOUNDARY_BLOCKED,
-            "blocking_boundary": boundary,
-            "error": f"Setup problem ({boundary.value}): {reason}. Original: {proof.error or ''}".strip(),
-        }
+    return proof.blocked_at(
+        boundary, f"Setup problem ({boundary.value}): {reason}. Original: {proof.error or ''}".strip()
     )

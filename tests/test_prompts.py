@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from src.orchestrator.prompt_cli import _Args, build_parser
 from src.orchestrator.prompt_cli import main as prompt_cli_main
 from src.orchestrator.prompt_registry import (
     diff_prompts,
@@ -113,3 +114,53 @@ def test_prompt_loader_rejects_missing_or_mismatched_metadata(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="metadata mismatch"):
         load_prompt("bad_prompt", version="v1", prompts_dir=tmp_path)
+
+
+def _prompt_folder(folder: Path, manifest: str) -> Path:
+    """Write a manifest and one sound prompt, sample_prompt@v1."""
+    (folder / "manifest.json").write_text(manifest, encoding="utf-8")
+    header = "".join(f"{key}: x\n" for key in ("stage", "domain", "output_schema", "responsibility"))
+    (folder / "sample_prompt").mkdir()
+    (folder / "sample_prompt" / "v1.md").write_text(
+        f"---\nid: sample_prompt\nversion: v1\n{header}---\nBody.\n", encoding="utf-8"
+    )
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("manifest", "problem"),
+    [
+        ('["sample_prompt"]', "must hold a JSON object"),
+        ('"sample_prompt"', "must hold a JSON object"),
+        ('{"sample_prompt": 1}', "the active version of 'sample_prompt' must be text"),
+        ('{"sample_prompt": null}', "the active version of 'sample_prompt' must be text"),
+    ],
+)
+def test_a_manifest_of_the_wrong_shape_is_refused_by_name(tmp_path: Path, manifest: str, problem: str) -> None:
+    """A version that is not text must not travel on and fail later as a missing file named `1.md`."""
+    folder = _prompt_folder(tmp_path, manifest)
+    for call in (
+        lambda: load_prompt("sample_prompt", prompts_dir=folder),
+        lambda: prompt_cli_main(["--prompts-dir", str(folder), "list"]),
+    ):
+        with pytest.raises(ValueError, match=problem) as refused:
+            call()
+        assert "manifest.json" in str(refused.value)
+    assert load_prompt("sample_prompt", version="v1", prompts_dir=folder).body == "Body."
+
+
+def test_a_broken_manifest_entry_does_not_stop_the_other_prompts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = _prompt_folder(tmp_path, '{"sample_prompt": "v1", "has_no_folder": 2}')
+    assert load_prompt("sample_prompt", prompts_dir=folder).version == "v1"
+    assert prompt_cli_main(["--prompts-dir", str(folder), "list"]) == 0
+    assert "active=v1" in capsys.readouterr().out
+
+
+def test_the_prompt_commands_store_exactly_the_arguments_they_declare() -> None:
+    """argparse has no types, so `_Args` states them. A renamed option must not leave an old name there."""
+    stored: set[str] = set()
+    for argv in (["list"], ["show", "p"], ["diff", "p", "v1", "v2"]):
+        stored |= vars(build_parser().parse_args(argv, namespace=_Args())).keys()
+    assert stored == set(_Args.__annotations__)

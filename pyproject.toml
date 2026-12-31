@@ -47,18 +47,71 @@ dev = [
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "B"]
+select = ["E4", "E7", "E9", "F", "B", "TID251"]
 # Pre-existing on main (avoid unrelated churn): B905 in src/sandbox/launch.py:114,
 # E702 in tests/test_pr_human_review.py:82,86,89.
 ignore = ["B905", "E702"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Parse or narrow the value. A cast only tells the checker to stop looking."
 
 [tool.mypy]
 python_version = "3.11"
 files = ["src", "prompt_checks"]
 explicit_package_bases = true
-check_untyped_defs = true
-warn_redundant_casts = true
-warn_unused_ignores = true
+strict = true
+plugins = ["pydantic.mypy"]
+disallow_any_explicit = true
+disallow_any_decorated = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "possibly-undefined", "redundant-expr", "truthy-bool"]
+
+# Without these two, the plugin stops checking the arguments of a model's constructor.
+[tool.pydantic-mypy]
+init_typed = true
+init_forbid_extra = true
+
+# mypy rejects any decorator above @property, and pydantic's @computed_field must go there.
+# The gates are the only module that uses it, so the one exception is here and not on each line.
+[[tool.mypy.overrides]]
+module = ["src.orchestrator.gates"]
+disable_error_code = ["prop-decorator"]
+
+# LangSmith imports the names it offers without marking them as offered again.
+[[tool.mypy.overrides]]
+module = ["langsmith.*"]
+implicit_reexport = true
+
+# Not converted yet: one entry for each module. Delete a module's entry when it passes without it.
+[[tool.mypy.overrides]]
+module = ["src.sandbox.container_entry"]
+disallow_any_explicit = false
+disable_error_code = ["possibly-undefined"]
+
+[[tool.mypy.overrides]]
+module = ["src.sandbox.runner_client"]
+disallow_any_explicit = false
+
+[[tool.mypy.overrides]]
+module = ["src.sandbox.runner_service"]
+disallow_any_explicit = false
+
+[[tool.mypy.overrides]]
+module = ["prompt_checks.checks"]
+disallow_any_explicit = false
+
+[[tool.mypy.overrides]]
+module = ["prompt_checks.datasets"]
+disallow_any_explicit = false
+
+[[tool.mypy.overrides]]
+module = ["prompt_checks.run_checks"]
+disallow_any_explicit = false
+disallow_any_decorated = false
+
+[[tool.mypy.overrides]]
+module = ["prompt_checks.targets"]
+disallow_any_explicit = false
 
 [tool.uv]
 package = false

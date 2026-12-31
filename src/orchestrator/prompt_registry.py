@@ -71,9 +71,32 @@ def _parse_frontmatter(raw: str, path: Path) -> tuple[dict[str, str], str]:
     return meta, body
 
 
-def load_manifest(prompts_dir: Path = PROMPTS_DIR) -> dict[str, str]:
-    """Load active prompt version pointers from manifest.json."""
+def _read_manifest(prompts_dir: Path) -> object:
     return json.loads((prompts_dir / "manifest.json").read_text(encoding="utf-8"))
+
+
+def load_manifest(prompts_dir: Path = PROMPTS_DIR) -> dict[str, object]:
+    """Load manifest.json, which maps each prompt ID to its active version.
+
+    The versions are not checked here, so one broken entry does not stop the other prompts.
+    Read a version with `active_version`.
+    """
+    manifest = _read_manifest(prompts_dir)
+    if not isinstance(manifest, dict):
+        raise ValueError(
+            f"{prompts_dir / 'manifest.json'} must hold a JSON object that maps each prompt ID to its active version."
+        )
+    return manifest
+
+
+def active_version(manifest: dict[str, object], prompt_id: str) -> str | None:
+    """Return a prompt's active version, or None when the manifest does not name the prompt."""
+    if prompt_id not in manifest:
+        return None
+    version = manifest[prompt_id]
+    if not isinstance(version, str):
+        raise ValueError(f"manifest.json: the active version of {prompt_id!r} must be text such as \"v1\".")
+    return version
 
 
 def list_prompts(prompts_dir: Path = PROMPTS_DIR) -> dict[str, list[str]]:
@@ -91,11 +114,13 @@ def load_prompt(
     prompt_id: str, version: str | None = None, prompts_dir: Path = PROMPTS_DIR
 ) -> PromptSpec:
     """Load and validate an immutable prompt file (defaults to manifest active version)."""
-    manifest = load_manifest(prompts_dir)
     if version is None:
-        if prompt_id not in manifest:
+        version = active_version(load_manifest(prompts_dir), prompt_id)
+        if version is None:
             raise KeyError(f"Prompt {prompt_id!r} not found in manifest.json")
-        version = manifest[prompt_id]
+    else:
+        # As on every load, a manifest that is missing or is not JSON stops here. Its shape is not used.
+        _read_manifest(prompts_dir)
 
     path = prompts_dir / prompt_id / f"{version}.md"
     if not path.is_file():
@@ -108,7 +133,17 @@ def load_prompt(
             f"got {meta['id']}@{meta['version']}"
         )
     content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
-    return PromptSpec(**meta, content_hash=content_hash, body=body, path=str(path))
+    return PromptSpec(
+        id=meta["id"],
+        stage=meta["stage"],
+        version=meta["version"],
+        domain=meta["domain"],
+        output_schema=meta["output_schema"],
+        responsibility=meta["responsibility"],
+        content_hash=content_hash,
+        body=body,
+        path=str(path),
+    )
 
 
 def diff_prompts(

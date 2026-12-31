@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -22,6 +23,7 @@ from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, Stage
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
+    ConfirmedCause,
     DiagnosticReport,
     StageFailure,
     TriageTag,
@@ -57,7 +59,7 @@ def _judge(**changes: Any) -> DiagnosticReport:
     return DiagnosticReport(**answer | changes)
 
 
-CAUSE = CodeCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
+CAUSE = ConfirmedCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 
 
 @pytest.mark.parametrize("name", ["bug-finder", "runner", "website"])
@@ -217,6 +219,53 @@ def test_only_the_sandbox_says_which_script_ran() -> None:
     result = Stage2Result(ways=[_way(ReproOutcome.PASSED, "ok.py"), _way(path="real.py")], diagnosis=_judge(), cause=CAUSE)
     assert result.repro_script_path == "real.py" and result.proceed_to_stage3 is True
     assert Stage2Result(diagnosis=_judge(), cause=CAUSE).proceed_to_stage3 is False, "no proof, no fix"
+
+
+def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[int]:
+    """Lines that use ConfirmedCause as more than a type. Inside the function `quote_check` it may be built."""
+    tree = ast.parse(source)
+    allowed: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            notes = [arg.annotation for arg in ast.walk(node.args) if isinstance(arg, ast.arg)] + [node.returns]
+            if node.name == quote_check:
+                notes += node.body
+        elif isinstance(node, ast.AnnAssign):
+            notes = [node.annotation]
+        else:
+            continue
+        allowed.update(id(inner) for note in notes if note is not None for inner in ast.walk(note))
+    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "ConfirmedCause" and id(n) not in allowed]
+    renamed = [n for n in ast.walk(tree) if isinstance(n, ast.alias) and n.name == "ConfirmedCause" and n.asname]
+    return sorted(node.lineno for node in names + renamed)
+
+
+def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
+    """Gate 2 names guilty files from a ConfirmedCause, so a model's own answer must never become one."""
+    for folder in ("src", "prompt_checks"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            in_check = "_confirmed" if path.name == "investigate.py" else None
+            lines = _unchecked_cause_uses(path.read_text(encoding="utf-8"), in_check)
+            assert not lines, f"{path}: lines {lines} use ConfirmedCause outside the quote check"
+    with pytest.raises(ValidationError):
+        Stage2Result(ways=[_way()], diagnosis=_judge(), cause=CodeCause(causes=CAUSE.causes))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = ConfirmedCause(causes=[])",
+        "x = ConfirmedCause.model_validate(answer)",
+        "x = ConfirmedCause.model_construct(causes=[])",
+        "make = ConfirmedCause",
+        "from src.orchestrator.stage2_schemas import ConfirmedCause as C",
+        "class Mine(ConfirmedCause): ...",
+        "def f() -> ConfirmedCause:\n    return ConfirmedCause()",
+    ],
+)
+def test_the_confirmed_cause_check_catches_every_form(source: str) -> None:
+    assert _unchecked_cause_uses(source)
+    assert not _unchecked_cause_uses("def f(c: ConfirmedCause) -> ConfirmedCause | None:\n    x: ConfirmedCause = c\n    return x")
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,306 @@
+"""Promises that the types make, each shown by a program mypy must reject beside one it must accept.
+
+To add a case, add an entry to CASES. A line that mypy must reject ends with `# rejected: <error code>`.
+Every other line must pass, so write the correct twin of each wrong line beside it. All cases are checked
+in one mypy run with the project's own settings.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel
+
+from src.orchestrator.gates import Stage2Result
+from src.orchestrator.schemas import StageName
+from src.orchestrator.stage2_schemas import CodeQuote, ConfirmedCause, StageFailure, WayResult
+from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof
+
+ROOT = Path(__file__).parent.parent
+MARK = re.compile(r"# rejected: ([a-z-]+)$")
+FOUND = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<text>.*)\[(?P<code>[a-z-]+)\]$")
+
+CASES: dict[str, str] = {
+    "a_model_answer_is_not_a_confirmed_cause": """
+from src.orchestrator.gates import Stage2Result
+from src.orchestrator.stage2_schemas import CodeCause, ConfirmedCause, WayResult
+
+def wrong(ways: list[WayResult], answer: CodeCause) -> Stage2Result:
+    return Stage2Result(ways=ways, cause=answer)  # rejected: arg-type
+
+def wrong_copy(result: Stage2Result, answer: CodeCause) -> Stage2Result:
+    return result.with_cause(answer)  # rejected: arg-type
+
+def right(ways: list[WayResult], checked: ConfirmedCause) -> Stage2Result:
+    return Stage2Result(ways=ways, cause=checked).with_cause(checked)
+""",
+    "a_copy_names_a_real_field_with_its_own_type": """
+from src.orchestrator.gates import Stage2Result
+from src.orchestrator.stage2_schemas import StageFailure
+from src.sandbox.results import ReproOutcome, ReproProof
+
+def wrong(result: Stage2Result, failure: StageFailure) -> Stage2Result:
+    return result.stopped_by(failure, other_round_way=[])  # rejected: call-arg
+
+def wrong_value(proof: ReproProof) -> ReproProof:
+    return proof.with_outcome("passed")  # rejected: arg-type
+
+def right(result: Stage2Result, failure: StageFailure, proof: ReproProof) -> tuple[Stage2Result, ReproProof]:
+    return result.stopped_by(failure, other_round_ways=[]), proof.with_outcome(ReproOutcome.PASSED)
+""",
+    "a_model_constructor_checks_names_and_types": """
+from src.orchestrator.stage2_schemas import CodeQuote
+from src.sandbox.results import ReproOutcome, ReproProof
+
+def wrong() -> ReproProof:
+    return ReproProof(outcome="banana", exit_code=1, repro_script_path="r.py", artifacts_dir="a")  # rejected: arg-type
+
+def wrong_name() -> CodeQuote:
+    return CodeQuote(file="a.js", quote="b", whyy="c")  # rejected: call-arg
+
+def right() -> tuple[ReproProof, CodeQuote]:
+    proof = ReproProof(outcome=ReproOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
+    return proof, CodeQuote(file="a.js", quote="b", why="c")
+""",
+    "ask_returns_the_schema_it_was_given": """
+from langchain_core.language_models import BaseChatModel
+from src.orchestrator.models import ask
+from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan
+
+def wrong(llm: BaseChatModel) -> PagePlan:
+    return ask(llm, DiagnosticReport, [], who="Reproduce stage")  # rejected: return-value
+
+def right(llm: BaseChatModel) -> int:
+    return len(ask(llm, PagePlan, [], who="Reproduce stage").ways_in)
+""",
+    "an_evidence_value_is_checked_before_use": """
+from src.sandbox.results import PageEvidence
+
+def wrong(evidence: PageEvidence) -> bool:
+    return evidence.network_responses[0]["status"] >= 400  # rejected: operator
+
+def right(evidence: PageEvidence) -> bool:
+    status = evidence.network_responses[0].get("status")
+    return isinstance(status, int) and status >= 400
+""",
+    "a_stop_reason_is_one_of_the_listed_reasons": """
+from src.orchestrator.gates import Stage2Result
+
+def wrong(result: Stage2Result) -> bool:
+    return result.stop_reason == "setup_problm"  # rejected: comparison-overlap
+
+def right(result: Stage2Result) -> bool:
+    return result.stop_reason == "setup_problem"
+""",
+    "a_log_line_names_a_stage_and_holds_only_json": """
+from pathlib import Path
+from src.orchestrator.event_logger import EventLogger
+from src.orchestrator.schemas import EventType, StageName
+
+def wrong(logger: EventLogger, run_id: str) -> None:
+    logger.log(run_id, "reproduce", EventType.STAGE_FAILED)  # rejected: arg-type
+    logger.log(run_id, StageName.REPRODUCE, EventType.STAGE_STARTED, {"repo_root": Path(".")})  # rejected: dict-item
+
+def right(logger: EventLogger, run_id: str) -> None:
+    logger.log(run_id, StageName.REPRODUCE, EventType.STAGE_STARTED, {"repo_root": str(Path("."))})
+""",
+    "a_stage_keeps_its_signature_under_tracing": """
+from pathlib import Path
+from src.orchestrator.models import get_model
+from src.orchestrator.reproduce import run_reproduce
+from src.orchestrator.schemas import StageName
+from src.orchestrator.stage1_intent import run_stage1
+from src.orchestrator.state import SharedState
+
+def wrong(state: SharedState, feature_map: str, target_url: str, folder: Path) -> None:
+    run_stage1(state["run_id"])  # rejected: arg-type
+    run_reproduce(state, feature_map, target_url, folder)  # rejected: call-arg
+    get_model("reproduce")  # rejected: arg-type
+
+def right(state: SharedState, feature_map: str, target_url: str, folder: Path) -> None:
+    run_stage1(state)
+    run_reproduce(state, feature_map=feature_map, target_url=target_url, artifacts_dir=folder)
+    get_model(StageName.REPRODUCE)
+""",
+    "a_browser_runner_takes_address_folder_and_checked_script": """
+from pathlib import Path
+from src.orchestrator.reproduce import RunnerFn, try_way
+from src.orchestrator.stage2_schemas import PagePlan, WayIn
+from src.sandbox.results import ReproProof
+from src.sandbox.script_validator import ValidatedScript
+
+def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> ReproProof:
+    raise NotImplementedError
+
+def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
+    try_way(plan, way, 1, "http://site/", folder, swapped)  # rejected: arg-type
+
+def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
+    try_way(plan, way, 1, "http://site/", folder, runner)
+""",
+    "a_message_list_holds_only_messages": """
+from langchain_core.messages import BaseMessage, ToolMessage
+from src.orchestrator.investigate import _compact_messages_for_summary
+
+def wrong(messages: list[BaseMessage]) -> list[str]:
+    _compact_messages_for_summary([{"role": "tool", "content": "x"}])  # rejected: list-item
+    return [m.tool_call_id for m in _compact_messages_for_summary(messages)]  # rejected: attr-defined
+
+def right(messages: list[BaseMessage]) -> list[str]:
+    return [m.tool_call_id for m in _compact_messages_for_summary(messages) if isinstance(m, ToolMessage)]
+""",
+    "the_search_agent_takes_a_model_and_gives_steps_to_check": """
+from pathlib import Path
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+from src.orchestrator.repo_agent import create_repo_agent
+
+def wrong(root: Path, llm: BaseChatModel, question: HumanMessage) -> None:
+    create_repo_agent(root, llm.bind_tools([]), system_prompt="Find the code.")  # rejected: arg-type
+    agent = create_repo_agent(root, llm, system_prompt="Find the code.")
+    for step in agent.stream({"messages": [question]}, stream_mode="updates"):  # rejected: arg-type
+        print(step["messages"])  # rejected: index
+
+def right(root: Path, llm: BaseChatModel, question: HumanMessage) -> int:
+    agent = create_repo_agent(root, llm, system_prompt="Find the code.")
+    return sum(isinstance(step, dict) for step in agent.stream({"messages": [question]}, stream_mode="values"))
+""",
+    "a_copy_with_keys_hidden_is_not_the_type_that_went_in": """
+from src.orchestrator.redaction import hide_secrets, hide_secrets_in_text
+
+def wrong(error: str, attempts: int) -> str:
+    total = hide_secrets(attempts) + 1  # rejected: operator
+    return hide_secrets(error)  # rejected: return-value
+
+def right(error: str, attempts: int) -> str:
+    hidden = hide_secrets(attempts)
+    total = hidden + 1 if isinstance(hidden, int) else 0
+    return hide_secrets_in_text(error) + str(total)
+""",
+    "a_trace_is_serialized_before_its_keys_are_hidden": """
+from pydantic import JsonValue
+from src.orchestrator.redaction import own_secret_keys
+from src.orchestrator.tracing import _redact_json, redact_trace
+
+def wrong(run: object) -> JsonValue:
+    return _redact_json(run, own_secret_keys())  # rejected: arg-type
+
+def wrong_reader(run: object) -> str:
+    return redact_trace(run)["inputs"]  # rejected: index
+
+def right(run: object) -> JsonValue:
+    return redact_trace(run)
+""",
+    "a_prompt_command_argument_has_a_name_and_a_type": """
+from pathlib import Path
+from src.orchestrator.prompt_cli import _Args, build_parser
+from src.orchestrator.prompt_registry import diff_prompts
+
+def wrong(argv: list[str]) -> str:
+    args = build_parser().parse_args(argv, namespace=_Args())
+    folder: Path = args.prompt_dir  # rejected: attr-defined
+    return diff_prompts(args.prompt_id, args.version, args.to_version, prompts_dir=folder)  # rejected: arg-type
+
+def right(argv: list[str]) -> str:
+    args = build_parser().parse_args(argv, namespace=_Args())
+    return diff_prompts(args.prompt_id, args.from_version, args.to_version, prompts_dir=args.prompts_dir)
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def rejected(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[int, tuple[str, str]]]:
+    """Run mypy once over every case, and return each case's errors as line -> (code, message)."""
+    folder = tmp_path_factory.mktemp("contracts")
+    for name, source in CASES.items():
+        (folder / f"{name}.py").write_text(source, encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-m", "mypy", "--config-file", "pyproject.toml", "--no-error-summary", "--no-pretty",
+         "--hide-error-context", *(str(folder / f"{name}.py") for name in CASES)],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+    )
+    found: dict[str, dict[int, tuple[str, str]]] = {name: {} for name in CASES}
+    other: list[str] = []
+    for line in (run.stdout + run.stderr).splitlines():
+        match = FOUND.match(line)
+        if match and Path(match["file"]).stem in found:
+            found[Path(match["file"]).stem][int(match["line"])] = (match["code"], match["text"].strip())
+        elif ": note: " not in line:
+            other.append(line)
+    assert not other, "mypy said something outside the cases:\n" + "\n".join(other)
+    return found
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_mypy_rejects_only_the_marked_lines(name: str, rejected: dict[str, dict[int, tuple[str, str]]]) -> None:
+    lines = CASES[name].splitlines()
+    marked = {number: mark[1] for number, line in enumerate(lines, 1) if (mark := MARK.search(line))}
+    assert marked, "a case needs at least one line that mypy must reject"
+    found = rejected[name]
+    for number in sorted(set(marked) | set(found)):
+        code, message = found.get(number, ("nothing", ""))
+        assert code == marked.get(number, "nothing"), f"line {number}: {lines[number - 1].strip()}\nmypy: {message or 'no error'}"
+
+
+PROOF = ReproProof(outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a")
+WAY = WayResult(label="page", steps=["click pay"], failed_step=0, script="", proof=PROOF)
+RESULT = Stage2Result(ways=[WAY])
+CAUSE = ConfirmedCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
+FAILURE = StageFailure(stage=StageName.CLASSIFY, error_type="RuntimeError", error="no answer")
+COPIES: list[tuple[BaseModel, BaseModel, dict[str, object]]] = [
+    (PROOF, PROOF.numbered(3), {"attempt": 3}),
+    (PROOF, PROOF.with_outcome(ReproOutcome.ENV_ERROR), {"outcome": ReproOutcome.ENV_ERROR}),
+    (
+        PROOF,
+        PROOF.blocked_at(BoundaryType.APP_TO_ENVIRONMENT, "no key"),
+        {"outcome": ReproOutcome.BOUNDARY_BLOCKED, "blocking_boundary": BoundaryType.APP_TO_ENVIRONMENT, "error": "no key"},
+    ),
+    (RESULT, RESULT.with_other_round([WAY]), {"other_round_ways": [WAY]}),
+    (RESULT, RESULT.judged_in_round(2), {"diagnosis_round": 2}),
+    (RESULT, RESULT.with_cause(CAUSE), {"cause": CAUSE}),
+    (RESULT, RESULT.not_tested("no feature map"), {"not_tested_because": "no feature map"}),
+    (RESULT, RESULT.stopped_by(FAILURE, [WAY]), {"stage_error": FAILURE, "other_round_ways": [WAY]}),
+]
+
+
+@pytest.mark.parametrize("original, copy, changed", COPIES, ids=[", ".join(changed) for _, _, changed in COPIES])
+def test_a_copy_method_changes_only_the_fields_it_names(
+    original: BaseModel, copy: BaseModel, changed: dict[str, object]
+) -> None:
+    """The methods hold field names as text, which mypy can't check. A wrong name would be stored and never read."""
+    fields = set(type(original).model_fields)
+    assert set(vars(copy)) == fields, "the copy holds a name that is not a field"
+    assert copy is not original
+    for name in fields:
+        assert getattr(copy, name) == changed.get(name, getattr(original, name)), name
+
+
+def _untyped_copies(source: str) -> list[int]:
+    """Lines that call model_copy(update=...) outside a method of a model class."""
+    tree = ast.parse(source)
+    own = {id(node) for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef) for node in ast.walk(cls)}
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "model_copy"
+        and any(keyword.arg in ("update", None) for keyword in node.keywords)
+        and not (id(node) in own and isinstance(node.func.value, ast.Name) and node.func.value.id == "self")
+    ]
+
+
+def test_a_changed_copy_is_only_made_inside_the_model() -> None:
+    """model_copy(update=...) takes any name and any value, so only a model's own named method may call it."""
+    assert _untyped_copies("def f(proof):\n    return proof.model_copy(update={'outcom': 1})\n") == [2]
+    assert _untyped_copies("class M:\n    def f(self, other):\n        return other.model_copy(update={})\n") == [3]
+    assert _untyped_copies("class M:\n    def f(self):\n        return self.model_copy(update={'a': 1})\n") == []
+    for folder in ("src", "prompt_checks"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            lines = _untyped_copies(path.read_text(encoding="utf-8"))
+            assert not lines, f"{path}: lines {lines} copy a model with update= outside its own method"
