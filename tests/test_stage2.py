@@ -1552,12 +1552,25 @@ def test_cli_output_byte_identical_json_for_stage1_and_stage2(
     stage2_stdout = capsys.readouterr().out
     assert exit_code == 0
 
-    parsed = json.loads(stage2_stdout)
+    expected_suspected = _suspected().model_dump(mode="json")
+    expected_stage2 = {
+        "opinion": opinion.model_dump(mode="json"),
+        "suspected_code": expected_suspected,
+        "not_tested_because": "",
+        "tried": [
+            "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero",
+        ],
+        "repro_script_path": str(repo.parent / "art" / fixed_run_id / "attempt_1" / "repro.py"),
+        "suspected_files": ["src/App.js"],
+        "problem_seen": True,
+        "stop_reason": None,
+        "status": "complete",
+    }
     expected_stage2_json = json.dumps(
         {
             "run_id": fixed_run_id,
             "stage1": expected_stage1.model_dump(mode="json"),
-            "stage2": parsed["stage2"],
+            "stage2": expected_stage2,
         },
         indent=2,
     )
