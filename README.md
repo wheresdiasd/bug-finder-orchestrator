@@ -152,5 +152,6 @@ uv run mypy
 | To learn | Read |
 |---|---|
 | How it works, how to run it, and how we measure its answers | The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki), or [one picture](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png) |
-| Which file does what, and what each part of the code promises the next | The [technical notes](docs/README.md) |
+| The words we use, and what each part hands to the next | The [domain design](docs/contracts.md#words-we-use) |
+| Which file does what | The [technical notes](docs/README.md) |
 | Which container does each step of a browser test, and where the test script is checked | [How a browser test runs](docs/execution-topology.md) |
