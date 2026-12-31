@@ -14,6 +14,22 @@ from src.orchestrator.prompt_registry import (
 )
 
 
+class _Args:
+    """What `build_parser` stores. argparse gives no types, so they are stated once, here, beside the parser.
+
+    `list` stores only the first two, `show` adds the next two, and `diff` stores all but `version`.
+    It is not an `argparse.Namespace`, because that type accepts every attribute name, also a misspelled one.
+    """
+
+    prompts_dir: Path
+    command: str
+    prompt_id: str
+    version: str | None
+    from_version: str
+    to_version: str
+    include_frontmatter: bool
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Inspect and compare versioned pipeline prompts.")
     parser.add_argument("--prompts-dir", type=Path, default=PROMPTS_DIR, help="Root prompts directory.")
@@ -38,8 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    prompts_dir: Path = args.prompts_dir
+    args = build_parser().parse_args(argv, namespace=_Args())
+    prompts_dir = args.prompts_dir
 
     if args.command == "list":
         manifest = load_manifest(prompts_dir)

@@ -84,24 +84,6 @@ implicit_reexport = true
 
 # Not converted yet: one entry for each module. Delete a module's entry when it passes without it.
 [[tool.mypy.overrides]]
-module = ["src.orchestrator.redaction"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
-module = ["src.orchestrator.keys"]
-warn_return_any = false
-disallow_untyped_calls = false
-
-[[tool.mypy.overrides]]
-module = ["src.orchestrator.prompt_registry"]
-warn_return_any = false
-
-[[tool.mypy.overrides]]
-module = ["src.orchestrator.tracing"]
-disallow_any_explicit = false
-warn_unreachable = false
-
-[[tool.mypy.overrides]]
 module = ["src.sandbox.container_entry"]
 disallow_any_explicit = false
 disable_error_code = ["possibly-undefined"]

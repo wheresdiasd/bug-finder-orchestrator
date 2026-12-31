@@ -83,7 +83,9 @@ def _sign_in() -> str:
         text = Path(path).read_text(encoding="utf-8")
         if found := PLACEHOLDER.search(text):
             raise KeysUnavailable(f"Replace the placeholder {found[0]} in {path}.")
-        credentials = identity_pool.Credentials.from_file(path, scopes=[SCOPE])
+        # google-auth says it is typed, but this function has no types. So `credentials` is Any until
+        # the token is checked below, and nothing but that token leaves this function.
+        credentials = identity_pool.Credentials.from_file(path, scopes=[SCOPE])  # type: ignore[no-untyped-call]
     except (OSError, ValueError, google_errors.GoogleAuthError):
         raise KeysUnavailable(f"The Google credential configuration {path} is missing or not valid.") from None
 
@@ -99,7 +101,10 @@ def _sign_in() -> str:
         ) from None
     except (OSError, google_errors.GoogleAuthError):
         raise KeysUnavailable("Could not read the certificate or its private key.") from None
-    return credentials.token
+    token: object = credentials.token
+    if not isinstance(token, str):
+        raise KeysUnavailable("Google's sign-in answer held no access token.")
+    return token
 
 
 def _read_key(token: str, secret: str, version: int) -> str:
