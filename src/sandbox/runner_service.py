@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 from types import FrameType
-from typing import Callable, TypedDict
+from typing import Callable, NewType, TypedDict
 
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -48,6 +48,10 @@ WEBSITE_READY_SECONDS = 60
 DOCKER_SECONDS = 30
 
 
+# A run ID that parse_request has checked. It becomes a folder name, so no other text may stand in for it.
+RunId = NewType("RunId", str)
+
+
 class Settings(TypedDict):
     """Everything the runner takes from its environment. main loads each one before it serves a request."""
 
@@ -61,7 +65,7 @@ class Refused(ValueError):
     """The request is not one this runner allows."""
 
 
-def parse_request(raw: bytes) -> tuple[str, int, str]:
+def parse_request(raw: bytes) -> tuple[RunId, int, str]:
     """Return (run_id, attempt, script), or raise Refused."""
     if len(raw) > MAX_REQUEST_BYTES:
         raise Refused("request too large")
@@ -88,10 +92,10 @@ def parse_request(raw: bytes) -> tuple[str, int, str]:
         raise Refused("bad script") from None
     if size > MAX_SCRIPT_BYTES:
         raise Refused("script too large")
-    return run_id, attempt, script
+    return RunId(run_id), attempt, script
 
 
-def prepare_attempt(runs_dir: Path, run_id: str, attempt: int, script: str) -> Path:
+def prepare_attempt(runs_dir: Path, run_id: RunId, attempt: int, script: str) -> Path:
     """Create a new attempt folder. An existing one is refused, so results are never overwritten."""
     run_dir = runs_dir / run_id
     run_dir.mkdir(exist_ok=True)
@@ -178,7 +182,7 @@ def handle_request(
 
 
 def _run_test(
-    run_id: str, attempt: int, script: str, website: str, settings: Settings, caller_gone: Callable[[], bool]
+    run_id: RunId, attempt: int, script: str, website: str, settings: Settings, caller_gone: Callable[[], bool]
 ) -> ContainerResult:
     """Run one test with fixed settings and return the container result, with its output trimmed."""
     runs_dir = Path(settings["BF_RUNS_DIR"])
