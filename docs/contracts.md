@@ -229,7 +229,7 @@ Cases already in LangSmith are never deleted by the sync. `check_case` therefore
 - **Checked.** mypy holds that `get_model` takes a `StageName` and not text, shown by the type case `a_stage_keeps_its_signature_under_tracing`. mypy holds that the runner reads only a setting that `main` loads, shown by the type case `the_runner_reads_only_a_setting_that_main_loads`. Everything else is a run-time check: `load_keys` stops the command when `BF_KEY_SOURCE` is not `google` or `env`, and never tries the other source. The tests in [tests/test_keys.py](../tests/test_keys.py) hold each way that loading the keys can stop.
 - **Read by.** The model and tracing libraries read the keys from the environment of the process.
 - **When wrong or missing.** A missing key source, certificate, or key stops the command with one message, before any stage runs. A missing runner setting stops the runner when it starts. A model whose provider has no key fails in the first stage that needs the model, with `ValueError` or the provider library's own error.
-- **Change together.** `STAGE_TIERS` in `models.py` gives each stage its tier. `get_model` raises `ValueError` for a stage that is not in it, and mypy does not report a `StageName` that is missing there.
+- **Change together.** `STAGE_TIERS` in `models.py` gives each stage its tier. mypy refuses a key there that is not a `StageName`, and a tier that `Tier` does not list. `get_model` raises `ValueError` for a stage that is not in it, and mypy does not report a `StageName` that is missing there.
 
 ### Tracing
 

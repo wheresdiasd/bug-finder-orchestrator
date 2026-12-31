@@ -19,7 +19,7 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 import os
 from typing import Literal, TypeVar
 
@@ -86,8 +86,7 @@ DEFAULT_MAX_RETRIES = 2
 Tier = Literal["vision", "triage", "coding"]
 Answer = TypeVar("Answer", bound=BaseModel)
 
-# Keyed by text, because tests and tools also name a stage by its value. A StageName is its value.
-STAGE_TIERS: Mapping[str, Tier] = {
+STAGE_TIERS: dict[StageName, Tier] = {
     StageName.EXTRACT_INTENT: "triage",
     StageName.INVESTIGATE: "triage",
     StageName.REPRODUCE: "triage",
@@ -104,11 +103,14 @@ TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {
 
 
 def _resolve_tier(stage: StageName | str, has_image: bool = False) -> Tier:
-    tier: Tier | None = "vision" if has_image else STAGE_TIERS.get(stage)
-    if tier is None:
+    if has_image:
+        return "vision"
+    # Tests and tools also name a stage by its text. StageName(...) refuses text that names no stage.
+    try:
+        return STAGE_TIERS[StageName(stage)]
+    except (ValueError, KeyError):
         supported = ", ".join(STAGE_TIERS)
-        raise ValueError(f"Unknown stage {stage!r}; expected one of: {supported}")
-    return tier
+        raise ValueError(f"Unknown stage {stage!r}; expected one of: {supported}") from None
 
 
 def _normalize_spec(spec: str) -> str:
