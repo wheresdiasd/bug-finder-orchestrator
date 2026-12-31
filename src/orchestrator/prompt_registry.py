@@ -72,8 +72,20 @@ def _parse_frontmatter(raw: str, path: Path) -> tuple[dict[str, str], str]:
 
 
 def load_manifest(prompts_dir: Path = PROMPTS_DIR) -> dict[str, str]:
-    """Load active prompt version pointers from manifest.json."""
-    return json.loads((prompts_dir / "manifest.json").read_text(encoding="utf-8"))
+    """Load active prompt version pointers from manifest.json.
+
+    Raises ValueError when the file is not a JSON object that maps each prompt ID to a version in text.
+    """
+    path = prompts_dir / "manifest.json"
+    found: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(found, dict):
+        raise ValueError(f"{path} must hold a JSON object that maps each prompt ID to its active version.")
+    manifest: dict[str, str] = {}
+    for prompt_id, version in found.items():
+        if not isinstance(version, str):
+            raise ValueError(f"{path}: the active version of {prompt_id!r} must be text such as \"v1\".")
+        manifest[prompt_id] = version
+    return manifest
 
 
 def list_prompts(prompts_dir: Path = PROMPTS_DIR) -> dict[str, list[str]]:

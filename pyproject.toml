@@ -92,10 +92,6 @@ module = ["src.orchestrator.repo_agent"]
 disallow_any_explicit = false
 
 [[tool.mypy.overrides]]
-module = ["src.orchestrator.prompt_registry"]
-warn_return_any = false
-
-[[tool.mypy.overrides]]
 module = ["src.sandbox.container_entry"]
 disallow_any_explicit = false
 disable_error_code = ["possibly-undefined"]
