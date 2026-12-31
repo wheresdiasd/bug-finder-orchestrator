@@ -31,7 +31,7 @@ from src.orchestrator.schemas import ReportSummary
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
-    DiagnosticReport,
+    FailureOpinion,
     CheckPlan,
     ProofMatch,
     Step,
@@ -182,7 +182,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
     for pid, stage, schema in [
         ("extract_bug_intent", "extract_intent", "ReportSummary"),
         ("plan_page_steps", "reproduce", "CheckPlan"),
-        ("classify_bug_diagnosis", "classify", "DiagnosticReport"),
+        ("classify_bug_diagnosis", "classify", "FailureOpinion"),
         ("investigate_codebase", "investigate", "CodeCause"),
     ]:
         pdir = prompts_dir / pid
@@ -440,7 +440,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     model = _answering({
         "ReportSummary": ReportSummary(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
         "CheckPlan": CheckPlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
-        "DiagnosticReport": DiagnosticReport(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
+        "FailureOpinion": FailureOpinion(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
         "CodeCause": CodeCause(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),
     })
     scored: dict[str, set[str]] = {}

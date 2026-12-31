@@ -42,7 +42,7 @@ from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
-    DiagnosticReport,
+    FailureOpinion,
     CheckPlan,
     ProofMatch,
     Step,
@@ -418,8 +418,8 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
                     Step(action=StepAction.TEXT, name="#status", value="Paid"),
                 ],
             )
-        if schema is DiagnosticReport:
-            return DiagnosticReport(
+        if schema is FailureOpinion:
+            return FailureOpinion(
                 proof_match=ProofMatch.SAME_FAILURE,
                 triage_tag=TriageTag.UI_FUNCTIONAL,
                 confidence=0.95,

@@ -70,10 +70,10 @@ def right() -> tuple[BrowserRecord, CodeQuote]:
     "ask_returns_the_schema_it_was_given": """
 from langchain_core.language_models import BaseChatModel
 from src.orchestrator.models import ask
-from src.orchestrator.stage2_schemas import DiagnosticReport, CheckPlan
+from src.orchestrator.stage2_schemas import FailureOpinion, CheckPlan
 
 def wrong(llm: BaseChatModel) -> CheckPlan:
-    return ask(llm, DiagnosticReport, [], who="Reproduce stage")  # rejected: return-value
+    return ask(llm, FailureOpinion, [], who="Reproduce stage")  # rejected: return-value
 
 def right(llm: BaseChatModel) -> int:
     return len(ask(llm, CheckPlan, [], who="Reproduce stage").ways_in)

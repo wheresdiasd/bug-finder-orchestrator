@@ -19,7 +19,7 @@ from prompt_checks.datasets import (
 )
 from src.orchestrator.page_steps import CHECKS
 from src.orchestrator.schemas import ReportSummary, RunStatus
-from src.orchestrator.stage2_schemas import CodeQuote, DiagnosticReport, CheckPlan, ProofMatch
+from src.orchestrator.stage2_schemas import CodeQuote, FailureOpinion, CheckPlan, ProofMatch
 
 if TYPE_CHECKING:
     from langsmith.schemas import Example, Run
@@ -58,7 +58,7 @@ class DiagnosisAnswer(BaseModel):
     """What a check reads from a RunResult."""
 
     problem_seen: bool
-    opinion: DiagnosticReport | None
+    opinion: FailureOpinion | None
 
 
 class CodeAnswer(BaseModel):

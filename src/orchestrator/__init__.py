@@ -16,7 +16,7 @@ from src.orchestrator.schemas import (
 )
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, DiagnosticReport, CheckPlan, StageFailure, TriageTag
+from src.orchestrator.stage2_schemas import Attempt, CodeCause, FailureOpinion, CheckPlan, StageFailure, TriageTag
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.results import AttemptOutcome, BrowserRecord
 
@@ -28,7 +28,7 @@ __all__ = [
     "BrowserRecord",
     "BugReportInput",
     "CodeCause",
-    "DiagnosticReport",
+    "FailureOpinion",
     "EventLogger",
     "EventType",
     "CheckPlan",

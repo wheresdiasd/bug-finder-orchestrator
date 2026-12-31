@@ -18,7 +18,7 @@ from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_prompts import build_check_plan_messages
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, CheckPlan, ProofMatch, TriageTag
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, CheckPlan, ProofMatch, TriageTag
 from src.orchestrator.state import create_initial_state
 from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject
 
@@ -77,7 +77,7 @@ def run_check_target(
                 network_errors=case.network_errors, page_evidence=case.page_evidence,
             )
             way = Attempt(label="page", steps=case.steps, failed_step=len(case.steps) - 1, script="", record=record)
-            opinion = DiagnosticReport(
+            opinion = FailureOpinion(
                 proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.OTHER, confidence=1.0,
                 evidence_summary=case.evidence_summary,
             )

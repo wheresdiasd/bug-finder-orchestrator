@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, CodeQuote, DiagnosticReport, QuoteCheckedCode
+from src.orchestrator.stage2_schemas import Attempt, CodeCause, CodeQuote, FailureOpinion, QuoteCheckedCode
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
@@ -175,7 +175,7 @@ def run_investigate(
     state: SharedState,
     repo_root: str | Path,
     shown: Attempt,
-    opinion: DiagnosticReport,
+    opinion: FailureOpinion,
     tried: list[str],
     feature_map: str = "",
     model: BaseChatModel | None = None,

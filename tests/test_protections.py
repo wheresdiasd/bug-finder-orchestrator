@@ -24,7 +24,7 @@ from src.orchestrator.stage2_schemas import (
     Attempt,
     CodeCause,
     CodeQuote,
-    DiagnosticReport,
+    FailureOpinion,
     QuoteCheckedCode,
     StageFailure,
     TriageTag,
@@ -54,9 +54,9 @@ def _way(outcome: AttemptOutcome = AttemptOutcome.ASSERTION_FAILED, path: str = 
     return Attempt(label="page", steps=["click pay"], failed_step=failed, script=script, record=record)
 
 
-def _judge(**changes: Any) -> DiagnosticReport:
+def _judge(**changes: Any) -> FailureOpinion:
     answer = {"proof_match": "same_failure", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
-    return DiagnosticReport(**answer | changes)
+    return FailureOpinion(**answer | changes)
 
 
 CHECKED_CODE = QuoteCheckedCode(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
@@ -163,7 +163,7 @@ def test_launcher_refuses_root(tmp_path: Path) -> None:
 
 
 def test_missing_model_answers_never_pass_a_gate() -> None:
-    fields = DiagnosticReport.model_fields
+    fields = FailureOpinion.model_fields
     assert all(fields[name].is_required() for name in ("confidence", "proof_match", "triage_tag"))
 
 
@@ -226,7 +226,7 @@ def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> 
 
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """A later fix step would rerun this script, so the model must not be able to choose it."""
-    assert "repro_script_path" not in DiagnosticReport.model_fields
+    assert "repro_script_path" not in FailureOpinion.model_fields
     result = RunResult(ways=[_way(AttemptOutcome.PASSED, "ok.py"), _way(path="real.py")], opinion=_judge(), suspected_code=CHECKED_CODE)
     assert result.repro_script_path == "real.py" and result.stop_reason is None
     assert RunResult(opinion=_judge(), suspected_code=CHECKED_CODE).stop_reason == "nothing_was_run", "nothing ran, so no fix"
@@ -375,7 +375,7 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     ],
 )
 def test_gate_2_gives_one_reason_to_stop(
-    outcome: AttemptOutcome | None, judged: DiagnosticReport | None, code: CodeCause | None, reason: str | None
+    outcome: AttemptOutcome | None, judged: FailureOpinion | None, code: CodeCause | None, reason: str | None
 ) -> None:
     result = RunResult(ways=[_way(outcome)] if outcome else [], opinion=judged, suspected_code=code)
     assert result.stop_reason == reason
@@ -401,7 +401,7 @@ def test_scripts_cannot_fake_a_failure(body: str) -> None:
 def test_classifier_sees_the_script_that_failed() -> None:
     seen: list[Any] = []
 
-    def _answer(messages: list[Any]) -> DiagnosticReport:
+    def _answer(messages: list[Any]) -> FailureOpinion:
         seen.extend(messages)
         return _judge()
 

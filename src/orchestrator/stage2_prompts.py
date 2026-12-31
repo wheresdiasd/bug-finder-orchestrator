@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import ReportSummary
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion
 from src.sandbox.results import PageEvidence, is_visible
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
@@ -128,7 +128,7 @@ def build_check_plan_messages(
 
 
 def build_investigate_user_message(
-    intent: ReportSummary, shown: Attempt, opinion: DiagnosticReport, tried: list[str], *, max_turns: int
+    intent: ReportSummary, shown: Attempt, opinion: FailureOpinion, tried: list[str], *, max_turns: int
 ) -> HumanMessage:
     """Tell the read-only search agent which step failed and what the page showed."""
     parts = [

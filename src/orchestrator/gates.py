@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
 from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
@@ -84,7 +84,7 @@ class RunResult(_GateResult):
 
     ways: list[Attempt] = Field(default_factory=list, exclude=True, repr=False)
     other_round_ways: list[Attempt] = Field(default_factory=list, exclude=True, repr=False)
-    opinion: DiagnosticReport | None = None
+    opinion: FailureOpinion | None = None
     opinion_round: int | None = None
     suspected_code: QuoteCheckedCode | None = None
     not_tested_because: str = ""

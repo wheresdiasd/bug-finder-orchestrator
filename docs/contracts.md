@@ -15,7 +15,7 @@ What each part of the bug finder hands to the next. To change something here, us
 | Suspected code | The lines the AI thinks are wrong. Code only checks that the quoted lines exist |
 | Result | What a run tells the person at the end |
 
-We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `DiagnosticReport` and `proof_match`.
+We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `FailureOpinion` and `proof_match`.
 
 ## One bug report, from start to result
 
@@ -28,7 +28,7 @@ flowchart TD
     plan -->|CheckPlan| write["Write the check"]
     write -->|ValidatedScript| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
-    judge -->|DiagnosticReport| search["Search the code"]
+    judge -->|FailureOpinion| search["Search the code"]
     search -->|CodeCause| quotes["Look up every quote in its file"]
     quotes -->|QuoteCheckedCode| gate["Decide"]
     gate -->|RunResult| out(["Printed JSON"])
@@ -54,7 +54,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | `CheckPlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
 | `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
-| `DiagnosticReport` | AI | `ask` | The stage fails |
+| `FailureOpinion` | AI | `ask` | The stage fails |
 | `CodeCause` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
 | `QuoteCheckedCode` | `_quote_checked` | mypy: no other type fits in the result | The run stops with `code_not_found` |
 | `RunResult` | [gates.py](../src/orchestrator/gates.py) | It calculates every decision itself | A decision passed in is refused |
@@ -74,7 +74,7 @@ classDiagram
         possible_failure: text
         missing_info: list of text
     }
-    class DiagnosticReport {
+    class FailureOpinion {
         proof_match: ProofMatch
         triage_tag: TriageTag
         confidence: 0 to 1

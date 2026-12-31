@@ -120,7 +120,7 @@ class ProofMatch(str, Enum):
     UNCLEAR = "unclear"
 
 
-class DiagnosticReport(BaseModel):
+class FailureOpinion(BaseModel):
     """The model's judgement of a failed step. Facts that our own code knows do not belong here."""
 
     proof_match: ProofMatch = Field(description="Does the failed step show the bug the user reported?")
