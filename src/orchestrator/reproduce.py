@@ -134,8 +134,8 @@ def run_reproduce(
 
     with failure_logged(state, logger, stage):
         plan = make_plan(state, feature_map, model or get_model(StageName.REPRODUCE), prompt.body, rejected)
-        ways = _try_all(plan, len(state["repro_history"]) + 1, target_url, Path(artifacts_dir), runner_fn)
-        state["repro_history"] += [way.model_dump(mode="json") for way in ways]
+        ways = _try_all(plan, len(state["attempts"]) + 1, target_url, Path(artifacts_dir), runner_fn)
+        state["attempts"].extend(ways)
 
     logged_ways: list[JsonValue] = [{"result": way.describe(), "outcome": way.record.outcome.value, "attempt": way.record.attempt} for way in ways]
     shown = RunResult(ways=ways).shown

@@ -3,9 +3,8 @@
 from typing import TypedDict
 from uuid import uuid4
 
-from pydantic import JsonValue
-
 from src.orchestrator.schemas import BugReportInput, ReportSummary, RunStatus
+from src.orchestrator.stage2_schemas import Attempt
 
 
 class SharedState(TypedDict):
@@ -14,7 +13,7 @@ class SharedState(TypedDict):
     run_id: str
     report: BugReportInput
     summary: ReportSummary | None
-    repro_history: list[dict[str, JsonValue]]
+    attempts: list[Attempt]
     status: RunStatus
 
 
@@ -27,6 +26,6 @@ def create_initial_state(
         run_id=run_id or uuid4().hex[:12],
         report=report,
         summary=None,
-        repro_history=[],
+        attempts=[],
         status=RunStatus.INITIALIZED,
     )
