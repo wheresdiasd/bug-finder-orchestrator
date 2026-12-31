@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import traceback
-from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -14,6 +13,7 @@ from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_tex
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
+    RepoAgent,
     build_investigate_system_prompt,
     create_repo_agent,
     load_architecture_doc_with_path,
@@ -95,17 +95,32 @@ def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> CodeCause:
     return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
 
 
-def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:
+def _step_messages(step: object) -> list[BaseMessage]:
+    """Return the messages of one streamed step. The agent's own types don't say that a step has any."""
+    if not isinstance(step, dict):
+        raise TypeError(f"The search agent streamed a {type(step).__name__}, not its state.")
+    messages: object = step["messages"]
+    if not isinstance(messages, list):
+        raise TypeError(f"The search agent's messages are a {type(messages).__name__}, not a list.")
+    checked: list[BaseMessage] = []
+    for message in messages:
+        if not isinstance(message, BaseMessage):
+            raise TypeError(f"The search agent's messages hold a {type(message).__name__}, not a message.")
+        checked.append(message)
+    return checked
+
+
+def _search(agent: RepoAgent, question: HumanMessage, recursion_limit: int) -> tuple[list[BaseMessage], bool]:
     """Run the search; return its messages and whether it was cut off by the step limit."""
-    found = messages
+    found: list[BaseMessage] = [question]
     try:
         for step in agent.stream(
-            {"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values"
+            {"messages": [question]}, config={"recursion_limit": recursion_limit}, stream_mode="values"
         ):
-            found = step["messages"]
+            found = _step_messages(step)
     except GraphRecursionError:
         # A tool call that never got its answer is rejected by model providers.
-        while found and getattr(found[-1], "tool_calls", None):
+        while found and isinstance(last := found[-1], AIMessage) and last.tool_calls:
             found = found[:-1]
         return found, True
     return found, False
@@ -189,7 +204,7 @@ def run_investigate(
         )
         agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
         question = build_investigate_user_message(intent, shown, diagnosis, tried, max_turns=max_turns)
-        messages, cut_off = _search(agent, [question], recursion_limit)
+        messages, cut_off = _search(agent, question, recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
         answers = [_summarize(llm, messages)]
