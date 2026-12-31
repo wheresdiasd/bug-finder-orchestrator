@@ -17,10 +17,10 @@ import pytest
 from pydantic import ValidationError
 
 from src.orchestrator import cli, reproduce, stage1_intent, stage2_repro
-from src.orchestrator.cli import Stage1Output, Stage2Output, format_cli_output
 from src.orchestrator import finished_run
 from src.orchestrator.finished_run import (
-    Crashed, FinishedRun, ModelTokens, StepUse, StoppedAfterReading, extract_tokens, finished_run_line, storable,
+    Crashed, FinishedRun, ModelTokens, Stage1Output, Stage2Output, StepUse, StoppedAfterReading, extract_tokens,
+    finished_run_line, format_cli_output, storable,
 )
 from src.orchestrator.gates import ReadingResult, RunResult
 from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
@@ -213,7 +213,7 @@ def test_a_crash_keeps_what_finished_before_it(
     assert bug_finder(BUG, "--emit-finished-run") == 1
     out = capfdbinary.readouterr()
     assert b"made-up-live-secret" not in out.out + out.err and b"sk-a1b2" not in out.out + out.err
-    assert _save(tmp_path, out.out, exit_code=1) == 1
+    assert _save(tmp_path, out.out, exit_code=1) == save.EXIT_NO_ANSWER
     assert capfdbinary.readouterr().out == b""
     record = _saved(tmp_path)
     assert isinstance(record.finished, FinishedRun)
@@ -223,6 +223,42 @@ def test_a_crash_keeps_what_finished_before_it(
     assert "[hidden]" in ending.error and len(record.finished.steps) == 2
     assert record.finished.feature_map is not None and record.files == []
     assert outcome_for_db(record) == (RunStatus.FAILED, "reproduce_failed", "crashed")
+
+
+def _crashed_record(bug_finder: Any, capfdbinary: pytest.CaptureFixture[bytes], tmp_path: Path) -> tuple[RunRecord, Crashed]:
+    assert bug_finder(BUG, "--emit-finished-run") == 1
+    assert _save(tmp_path, capfdbinary.readouterr().out, exit_code=1) == save.EXIT_NO_ANSWER
+    record = _saved(tmp_path)
+    assert isinstance(record.finished, FinishedRun) and isinstance(record.finished.ending, Crashed)
+    return record, record.finished.ending
+
+
+def test_a_crash_while_a_stage_loads_its_prompt_is_blamed_on_that_stage(
+    bug_finder: Any, capfdbinary: pytest.CaptureFixture[bytes], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _no_prompt(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("prompt file is unreadable")
+
+    monkeypatch.setattr(reproduce, "load_prompt", _no_prompt)
+    record, ending = _crashed_record(bug_finder, capfdbinary, tmp_path)
+    assert ending.stage == StageName.REPRODUCE and ending.error_type == "OSError"
+    # The step had not started, so only stage 1's step is noted.
+    assert [step.step for step in record.finished.steps] == [StageName.EXTRACT_INTENT]  # type: ignore[union-attr]
+    assert outcome_for_db(record) == (RunStatus.FAILED, "reproduce_failed", "crashed")
+
+
+def test_a_crash_between_stages_is_blamed_on_no_stage(
+    bug_finder: Any, capfdbinary: pytest.CaptureFixture[bytes], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _no_map(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("feature map is unreadable")
+
+    monkeypatch.setattr(stage2_repro, "load_feature_map", _no_map)
+    record, ending = _crashed_record(bug_finder, capfdbinary, tmp_path)
+    # Stage 1 finished, so it is not blamed for what failed after it.
+    assert ending.stage is None and ending.error_type == "OSError" and ending.reading is not None
+    assert [step.step for step in record.finished.steps] == [StageName.EXTRACT_INTENT]  # type: ignore[union-attr]
+    assert outcome_for_db(record) == (RunStatus.FAILED, None, "crashed")
 
 
 def test_without_the_new_options_the_command_is_unchanged(bug_finder: Any, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
@@ -293,7 +329,8 @@ def test_stage_1_notes_its_step_even_with_a_model_passed_in(monkeypatch: pytest.
     state = create_initial_state(BugReportInput(text="x"), run_id=RUN_ID)
     stage1_intent.run_stage1(state, model=model)
     assert [(s.sequence, s.step, s.model) for s in state["steps"]] == [(1, StageName.EXTRACT_INTENT, "anthropic:claude-haiku-5-5")]
-    assert len(state["steps"][0].prompt_hash) > 0 and state["current_stage"] == StageName.EXTRACT_INTENT
+    # A stage that returns is no longer the stage working, so a later crash is not blamed on it.
+    assert len(state["steps"][0].prompt_hash) > 0 and state["current_stage"] is None
 
 
 def _step(model: str, sequence: int = 1) -> StepUse:
@@ -323,6 +360,28 @@ def test_tokens_are_split_and_named_as_the_steps_name_models() -> None:
         "gpt-x": ModelTokens(input_not_cached=10, input_cached=0, cache_write=0, output=1),
         "unknown-model": ModelTokens(input_not_cached=5, input_cached=0, cache_write=0, output=2),
     }
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        # A release date or a `models/` prefix that the configured name leaves out.
+        ("claude-haiku-5-5-20260101", "anthropic:claude-haiku-5-5"),
+        ("models/gemini-3.5-flash-lite", "google_genai:gemini-3.5-flash-lite"),
+        ("models/gemini-3.5-flash-lite-20260101", "google_genai:gemini-3.5-flash-lite"),
+        # The exact ID wins over the one without its date.
+        ("claude-sonnet-5-6-20260101", "anthropic:claude-sonnet-5-6-20260101"),
+        # Two step models share the ID without its date, so the key stays as the provider sent it.
+        ("gpt-x-20260101", "gpt-x-20260101"),
+        ("claude-haiku-5-5-2026", "claude-haiku-5-5-2026"),
+    ],
+)
+def test_tokens_find_the_step_model_behind_a_dated_or_prefixed_id(key: str, expected: str) -> None:
+    steps = [
+        _step("anthropic:claude-haiku-5-5"), _step("google_genai:gemini-3.5-flash-lite", 2), _step("openai:gpt-x", 3),
+        _step("openrouter:gpt-x", 4), _step("anthropic:claude-sonnet-5-6", 5), _step("anthropic:claude-sonnet-5-6-20260101", 6),
+    ]
+    assert list(extract_tokens({key: {"input_tokens": 1, "output_tokens": 1}}, steps)) == [expected]
 
 
 # ---- Text that Postgres can't store, and keys ----
@@ -374,18 +433,22 @@ GOOD = _line()
         (GOOD.replace(b'"bug_finder_commit"', b'"extra":1,"bug_finder_commit"'), "wrong_shape"),
         (GOOD.replace(b'"kind":"stopped_after_reading"', b'"kind":"no_answer"'), "wrong_shape"),
         (_line(run_id="ffffffffffff"), "wrong_run_id"),
+        (GOOD.replace(b'"ended_at":"2026-12-31T00:00:00+00:00"', b'"ended_at":"2026-12-31T00:00:00"'), "wrong_shape"),
+        (GOOD.replace(b'"ended_at":"2026-12-31T00:00:00+00:00"', b'"ended_at":"yesterday"'), "wrong_shape"),
         (b"{" + b" " * save.MAX_RECORD_BYTES + b"}\n", "output_too_large"),
+        # Deep nesting makes json.loads raise RecursionError, not ValueError.
+        (b"[" * 200_000 + b"\n", "not_json"),
     ],
     ids=lambda v: v if isinstance(v, str) else None,
 )
 def test_the_recorder_saves_no_answer_for_a_line_it_cannot_use(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], data: bytes, reason: str
 ) -> None:
-    assert _save(tmp_path, data, exit_code=3) == 1
+    assert _save(tmp_path, data, exit_code=7) == save.EXIT_NO_ANSWER
     out = capsys.readouterr()
     assert out.out == "" and reason in out.err
     record = _saved(tmp_path)
-    assert record.finished == NoAnswer(reason=reason, exit_code=3)  # type: ignore[arg-type]
+    assert record.finished == NoAnswer(reason=reason, exit_code=7)  # type: ignore[arg-type]
     assert outcome_for_db(record) == (RunStatus.FAILED, None, "no_answer")
 
 
@@ -400,7 +463,7 @@ def test_a_report_can_hold_anything(tmp_path: Path, capsys: pytest.CaptureFixtur
 def test_a_saved_record_is_never_replaced(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _save(tmp_path, GOOD) == 0
     first = (tmp_path / "records" / f"{RUN_ID}.json").read_bytes()
-    assert _save(tmp_path, b"") == 1
+    assert _save(tmp_path, b"") == save.EXIT_NO_ANSWER
     assert "already saved" in capsys.readouterr().err
     assert (tmp_path / "records" / f"{RUN_ID}.json").read_bytes() == first
     assert sorted(p.name for p in (tmp_path / "records").iterdir()) == [f"{RUN_ID}.json"], "no .part is left"
@@ -424,7 +487,7 @@ def test_the_recorder_saves_nothing_when_it_cannot_write(tmp_path: Path, capsys:
     (tmp_path / "records").mkdir()
     (tmp_path / "records").chmod(0o555)
     try:
-        assert _save(tmp_path, GOOD) == 2
+        assert _save(tmp_path, GOOD) == save.EXIT_NOT_SAVED
     finally:
         (tmp_path / "records").chmod(0o755)
     assert "Could not save" in capsys.readouterr().err and list((tmp_path / "records").iterdir()) == []
@@ -455,6 +518,21 @@ def test_files_are_listed_but_links_and_pipes_are_not_followed(tmp_path: Path) -
         )
     ]
     assert save.list_files(tmp_path / "runs", "ffffffffffff") == []
+
+
+def test_a_file_that_fails_to_read_is_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifacts = tmp_path / "runs" / RUN_ID / "attempt_1" / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "trace.zip").write_bytes(b"trace")
+    assert save._measure(-1) is None, "a descriptor that fstat refuses"
+
+    def _broken_read(fd: int, size: int) -> bytes:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(save.os, "read", _broken_read)
+    assert save.list_files(tmp_path / "runs", RUN_ID) == []
+    # The record is still saved, without the file.
+    assert _save(tmp_path, GOOD) == save.EXIT_ANSWERED and _saved(tmp_path).files == []
 
 
 # ---- The types ----
@@ -503,7 +581,12 @@ def test_a_record_reads_back_as_the_same_result() -> None:
     assert format_cli_output(Stage2Output(run_id=RUN_ID, stage1=back.ending.reading, stage2=back.ending.result)) == format_cli_output(  # type: ignore[union-attr]
         Stage2Output(run_id=RUN_ID, stage1=ReadingResult(summary=_summary()), stage2=result)
     )
-    assert format_cli_output(Stage1Output(stage1=ReadingResult(summary=_summary())))
+    # The answer stays byte for byte what the bug finder printed before records: two-space indent, text not escaped.
+    assert format_cli_output(Stage1Output(stage1=ReadingResult(summary=_summary(actual_behavior="café")))) == (
+        '{\n  "summary": {\n    "is_bug_report": true,\n    "page": "/",\n    "expected_behavior": "opens",\n'
+        '    "actual_behavior": "café",\n    "possible_failure": "x",\n    "missing_info": []\n  },\n'
+        '  "proceed_to_stage2": true,\n  "status": "complete"\n}'
+    )
 
 
 # ---- ./bf start ----
@@ -542,17 +625,30 @@ def test_a_started_website_names_its_application_and_commit(tmp_path: Path) -> N
     assert started == {"application": "my-site", "app_commit": commit, "site_tag": f"main-{commit}"}
 
 
-def test_bf_saves_the_record_with_the_recorder(tmp_path: Path) -> None:
-    """./bf hands the bug finder's line to the recorder, with the run ID it gave the bug finder."""
-    calls = tmp_path / "calls"
-    docker = (
-        f'echo "$*" >> {calls}\n'
-        'case "$*" in *" bug-finder "*) echo \'{"line": 1}\'; echo noise >&2;; '
-        f'*" recorder "*) cat > {tmp_path}/recorder-stdin; echo answer;; esac'
+# A fake docker for ./bf run. The bug finder prints what FAKE_BUG_OUT prints and exits FAKE_BUG_EXIT. The
+# recorder keeps its arguments and stdin, writes the record when FAKE_REC_WRITES is 1, and exits FAKE_REC_EXIT.
+FAKE_DOCKER = """echo "$*" >> {tmp}/calls
+case "$*" in
+  *" bug-finder "*) sh -c "$FAKE_BUG_OUT"; echo noise >&2; exit "$FAKE_BUG_EXIT";;
+  *" recorder "*)
+    printf '%s\\n' "$@" > {tmp}/recorder-args
+    cat > {tmp}/recorder-stdin
+    while [ $# -gt 0 ]; do case "$1" in --run-id) id=$2;; --records-dir) dir=$2;; esac; shift; done
+    if [ "$FAKE_REC_WRITES" = 1 ]; then echo '{{}}' > "$dir/$id.json"; fi
+    if [ "$FAKE_REC_EXIT" = 0 ]; then echo answer; fi
+    exit "$FAKE_REC_EXIT";;
+esac"""
+LINE = "echo '{\"line\": 1}'"
+
+
+def _bf_run(
+    tmp_path: Path, report: str = "the report", *, bug_out: str = LINE, bug_exit: int = 0, rec_exit: int = 0, rec_writes: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run ./bf run with fake docker, keys and customer. Its temp files go to tmp_path/tmp."""
+    env = _fake_tools(tmp_path, FAKE_DOCKER.format(tmp=tmp_path))
+    (tmp_path / "data" / "current-site.json").write_text(
+        '{"application": "demo", "app_commit": "0123456789ab", "site_tag": "main-0123456789ab"}\n', encoding="utf-8"
     )
-    env = _fake_tools(tmp_path, docker)
-    data = tmp_path / "data"
-    (data / "current-site.json").write_text('{"application": "demo", "app_commit": "0123456789ab", "site_tag": "main-0123456789ab"}\n', encoding="utf-8")
     identity = tmp_path / ".config/bug-finder-identity"
     identity.mkdir(parents=True)
     for name in ("credential-config.json", "certificate-config.json", "certificate.pem", "private-key.pem"):
@@ -560,15 +656,79 @@ def test_bf_saves_the_record_with_the_recorder(tmp_path: Path) -> None:
     customer = tmp_path / ".config/bug-finder-customer"
     customer.mkdir(parents=True)
     (customer / "customer").write_text("acme\n", encoding="utf-8")
-    done = subprocess.run(["bash", str(ROOT / "bf"), "run", "the report"], env=env, capture_output=True, text=True, timeout=30)
+    (tmp_path / "tmp").mkdir()
+    env |= {
+        "TMPDIR": str(tmp_path / "tmp"), "FAKE_BUG_OUT": bug_out, "FAKE_BUG_EXIT": str(bug_exit),
+        "FAKE_REC_EXIT": str(rec_exit), "FAKE_REC_WRITES": "1" if rec_writes else "0",
+    }
+    return subprocess.run(["bash", str(ROOT / "bf"), "run", report], env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_bf_saves_the_record_with_the_recorder(tmp_path: Path) -> None:
+    """./bf hands the bug finder's line to the recorder, with the run ID it gave the bug finder."""
+    done = _bf_run(tmp_path)
+    data = tmp_path / "data"
     assert done.stdout == "answer\n"
     assert (tmp_path / "recorder-stdin").read_text(encoding="utf-8") == '{"line": 1}\n'
-    bug_finder, recorder = calls.read_text(encoding="utf-8").splitlines()
+    bug_finder, recorder = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
     run_id = bug_finder.split("--run-id ")[1].split()[0]
     assert len(run_id) == 12 and "--emit-finished-run" in bug_finder and " -T " in bug_finder
     assert f"--run-id {run_id} --customer acme --application demo --app-commit 0123456789ab" in recorder
     assert f"--records-dir {data}/records" in recorder and (data / "records").is_dir()
+    assert f"Record: {data}/records/{run_id}.json" in done.stderr
+    assert list((tmp_path / "tmp").iterdir()) == [], "the bug finder's output is removed when ./bf ends"
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("bug_exit", [0, 1, 137])
+@pytest.mark.parametrize(
+    ("rec_exit", "rec_writes", "saved"),
+    [
+        (save.EXIT_ANSWERED, True, True),
+        (save.EXIT_NO_ANSWER, True, True),
+        (save.EXIT_NOT_SAVED, False, False),
+        # Python's exit code for an uncaught error: the record may be missing even if a file is there.
+        (1, True, False),
+        (1, False, False),
+        # A recorder that says it saved but left no file.
+        (save.EXIT_ANSWERED, False, False),
+        (save.EXIT_NO_ANSWER, False, False),
+    ],
+)
+def test_bf_says_a_record_was_saved_only_when_it_was(tmp_path: Path, bug_exit: int, rec_exit: int, rec_writes: bool, saved: bool) -> None:
+    done = _bf_run(tmp_path, bug_exit=bug_exit, rec_exit=rec_exit, rec_writes=rec_writes)
+    if saved:
+        assert "Record: " in done.stderr and "was not saved" not in done.stderr
+        assert done.stdout == ("answer\n" if rec_exit == save.EXIT_ANSWERED else "")
+    else:
+        assert "Record: " not in done.stderr
+        assert "The run record was not saved. What the bug finder printed:" in done.stderr
+        assert done.stdout.endswith('{"line": 1}\n\n')
+    # The bug finder's exit code is kept. A clean run without an answered, saved record still fails.
+    assert done.returncode == (bug_exit if bug_exit else 0 if rec_exit == save.EXIT_ANSWERED else 1), done.stderr
+    assert list((tmp_path / "tmp").iterdir()) == [], "the bug finder's output is removed when ./bf ends"
+
+
+def test_bf_cuts_the_bug_finders_output_past_4_mib(tmp_path: Path) -> None:
+    done = _bf_run(tmp_path, bug_out="head -c 5000000 /dev/zero | tr '\\0' a", rec_exit=save.EXIT_NOT_SAVED, rec_writes=False)
+    # One byte past the limit reaches the recorder, so it can tell that the line was too large.
+    assert (tmp_path / "recorder-stdin").stat().st_size == save.MAX_RECORD_BYTES + 1
+    # When nothing was saved, 1 MiB of it is shown, and a newline.
+    assert done.stdout == "a" * 1048576 + "\n"
+    assert done.returncode == 1 and list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_bf_passes_a_report_that_starts_with_a_dash(tmp_path: Path) -> None:
+    done = _bf_run(tmp_path, "-broken")
+    assert done.returncode == 0, done.stderr
+    bug_finder, _ = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert " --text=-broken " in bug_finder
+    args = (tmp_path / "recorder-args").read_text(encoding="utf-8").splitlines()
+    assert "--report=-broken" in args
+    # Both parsers read it as the report, and not as an option.
+    recorder = save.build_parser().parse_args(args[args.index("recorder") + 1 :])
+    assert recorder.report == "-broken"
+    assert cli.build_parser().parse_args(["--text=-broken"]).text == "-broken"
 
 
 if __name__ == "__main__":

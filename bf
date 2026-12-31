@@ -83,23 +83,26 @@ case "${1:-}" in
     out="$(mktemp)"
     trap 'rm -f "$out"' EXIT
     status=0
-    docker compose --profile run run --rm -T --no-deps bug-finder --text "$text" \
+    docker compose --profile run run --rm -T --no-deps bug-finder --text="$text" \
       --repo-path /repo --target-url http://127.0.0.1:5173/ --log-file /dev/stderr \
       --run-id "$run_id" --emit-finished-run "$@" \
       2> >(head -c 20000000 > "$log"; cat > /dev/null) \
       | { head -c 4194305 > "$out"; cat > /dev/null; } || status=$?
     [ "$status" -eq 0 ] || tail -n 3 "$log" >&2
     echo "Log: $log" >&2
+    # The recorder exits 0 when it saved the record and printed the answer, 3 when it saved a record
+    # without an answer, and 2 when it saved nothing. Any other code, such as Python's 1 for an
+    # uncaught error, also means that nothing may have been saved.
     saved=0
     docker compose --profile record run --rm -T --no-deps recorder --run-id "$run_id" \
-      --customer "$customer" --application "$application" --app-commit "$app_commit" --report "$text" \
+      --customer "$customer" --application "$application" --app-commit "$app_commit" --report="$text" \
       --started-at "$started_at" --exit-code "$status" --runs-dir "$BF_RUNS_DIR" --records-dir "$BF_RECORDS_DIR" \
       < "$out" || saved=$?
-    if [ "$saved" -ge 2 ]; then
+    if { [ "$saved" -eq 0 ] || [ "$saved" -eq 3 ]; } && [ -f "$BF_RECORDS_DIR/$run_id.json" ]; then
+      echo "Record: $BF_RECORDS_DIR/$run_id.json" >&2
+    else
       echo "The run record was not saved. What the bug finder printed:" >&2
       head -c 1048576 "$out"; echo
-    else
-      echo "Record: $BF_RECORDS_DIR/$run_id.json" >&2
     fi
     [ "$status" -ne 0 ] || [ "$saved" -eq 0 ] || status=1
     exit "$status" ;;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import importlib.util
 import subprocess
 import sys
@@ -137,3 +138,27 @@ def test_the_runner_and_its_client_need_only_the_standard_library(name: str) -> 
 def test_the_runner_image_copies_the_files_the_runner_imports() -> None:
     copied = (ROOT / "docker" / "runner" / "Dockerfile").read_text(encoding="utf-8")
     assert all(f"src/sandbox/{name}" in copied for name in RUNNER_FILES)
+
+
+# The recorder starts once per run, in a container with one CPU. These are slow to load and it uses none of them.
+RECORDER_NEVER_LOADS = ("deepagents", "langchain", "langchain_core", "langgraph", "google.auth", "google.oauth2")
+LOADED_CODE = "import json, sys\nimport src.records.save\nprint(json.dumps(sorted(sys.modules)))\n"
+
+
+def test_the_recorder_loads_no_model_or_google_code() -> None:
+    done = subprocess.run([sys.executable, "-c", LOADED_CODE], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = json.loads(done.stdout)
+    heavy = sorted(name for name in loaded if _is_forbidden(name, RECORDER_NEVER_LOADS))
+    assert not heavy, f"import src.records.save loads {heavy[:10]}; keep the recorder off the bug finder's model code."
+    # Trace redaction is still set up first, by the package.
+    assert "src.orchestrator.tracing" in loaded
+
+
+def test_the_orchestrator_package_still_gives_its_names() -> None:
+    import src.orchestrator as orchestrator
+
+    for name in orchestrator.__all__:
+        assert getattr(orchestrator, name) is not None
+    with pytest.raises(AttributeError):
+        _ = orchestrator.not_a_name

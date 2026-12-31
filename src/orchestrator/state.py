@@ -1,5 +1,7 @@
 """Shared pipeline state passed across orchestrator stages."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TypedDict
 from uuid import uuid4
 
@@ -40,9 +42,20 @@ def create_initial_state(
     )
 
 
+@contextmanager
+def track_stage(state: SharedState, stage: StageName) -> Iterator[None]:
+    """Name `stage` as the one working while the body runs.
+
+    The name stays when the body raises, so a crash is blamed on the stage it happened in. It is
+    cleared only when the body returns, so a crash between stages is blamed on no stage.
+    """
+    state["current_stage"] = stage
+    yield
+    state["current_stage"] = None
+
+
 def start_step(state: SharedState, stage: StageName, prompt: PromptSpec, model: str) -> None:
     """Note that a step started, with the prompt it loaded and the model it is set to use."""
-    state["current_stage"] = stage
     state["steps"].append(
         StepUse(
             sequence=len(state["steps"]) + 1,

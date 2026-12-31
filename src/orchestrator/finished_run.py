@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
 from pydantic_core import to_jsonable_python
 
 from src.orchestrator.gates import ReadingResult, RunResult
@@ -24,6 +25,19 @@ from src.sandbox.runner_service import RUN_ID_RE
 RUN_ID_PATTERN = f"^{RUN_ID_RE.pattern}$"
 # Postgres refuses a NUL character and text that is not valid UTF-8, such as a lone surrogate.
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+# A provider may name a model with a `models/` prefix or a release date that the configured name leaves out.
+_PROVIDER_PREFIX = re.compile(r"^models/")
+_RELEASE_DATE = re.compile(r"-\d{8}$")
+
+
+def utc_time(text: str) -> str:
+    """Accept an ISO 8601 time only when it says its UTC offset, so every saved time means one moment."""
+    if datetime.fromisoformat(text).utcoffset() is None:
+        raise ValueError("a time must say its UTC offset")
+    return text
+
+
+UtcTime = Annotated[str, AfterValidator(utc_time)]
 
 
 class _Frozen(BaseModel):
@@ -100,7 +114,7 @@ class FinishedRun(_Frozen):
     """Everything the bug finder knows about one run when it ends."""
 
     run_id: str = Field(pattern=RUN_ID_PATTERN)
-    ended_at: str
+    ended_at: UtcTime
     ending: Ending
     attempts: list[Attempt]
     steps: list[StepUse]
@@ -127,9 +141,20 @@ def _tokens(usage: Mapping[str, object]) -> ModelTokens:
 
 
 def _model_name(key: str, steps: list[StepUse]) -> str:
-    """Name a model as the steps do (`provider:model`). Providers report the bare model ID."""
+    """Name a model as the steps do (`provider:model`), when exactly one step model has that ID.
+
+    Providers report the bare model ID, sometimes as `models/<id>` or with a release date such as
+    `-20250514` at the end. The exact ID is tried first; the key is kept as it is when nothing, or
+    more than one model, matches.
+    """
     matches = {step.model for step in steps if step.model == key or step.model.split(":", 1)[-1] == key}
-    return matches.pop() if len(matches) == 1 else key
+    if len(matches) == 1:
+        return matches.pop()
+    if matches:
+        return key
+    bare = _RELEASE_DATE.sub("", _PROVIDER_PREFIX.sub("", key))
+    loose = {step.model for step in steps if step.model.split(":", 1)[-1] == bare}
+    return loose.pop() if len(loose) == 1 else key
 
 
 def extract_tokens(usage_metadata: Mapping[str, Mapping[str, object]], steps: list[StepUse]) -> dict[str, ModelTokens]:
@@ -146,6 +171,43 @@ def extract_tokens(usage_metadata: Mapping[str, Mapping[str, object]], steps: li
             )
         totals[name] = counted
     return totals
+
+
+class Stage1Output(BaseModel):
+    """CLI pipeline result when execution stops after Stage 1."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stage1: ReadingResult
+
+
+class Stage2Output(BaseModel):
+    """CLI pipeline result when both Stage 1 and Stage 2 run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_id: str
+    stage1: ReadingResult
+    stage2: RunResult
+
+
+PipelineOutput = Stage1Output | Stage2Output
+
+
+def format_cli_output(output: PipelineOutput) -> str:
+    """Format a typed pipeline result as the exact JSON printed on stdout."""
+    match output:
+        case Stage1Output(stage1=stage1):
+            return json.dumps(stage1.model_dump(mode="json"), indent=2, ensure_ascii=False)
+        case Stage2Output(run_id=run_id, stage1=stage1, stage2=stage2):
+            return json.dumps(
+                {
+                    "run_id": run_id,
+                    "stage1": stage1.model_dump(mode="json"),
+                    "stage2": stage2.model_dump(mode="json"),
+                },
+                indent=2,
+            )
 
 
 def storable(value: object) -> object:

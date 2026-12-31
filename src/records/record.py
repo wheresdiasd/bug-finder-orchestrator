@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Annotated, Literal, get_args
+from typing import Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.orchestrator.finished_run import RUN_ID_PATTERN, Crashed, FinishedRun, StoppedAfterReading, Tested
+from src.orchestrator.finished_run import RUN_ID_PATTERN, Crashed, FinishedRun, StoppedAfterReading, Tested, UtcTime
 from src.orchestrator.gates import RunResult, StopReason
 from src.orchestrator.schemas import RunStatus
 from src.orchestrator.stage2_schemas import StageFailure
@@ -32,12 +31,6 @@ NoAnswerReason = Literal[
     "wrong_run_id",
 ]
 EndingKind = Literal["stopped_after_reading", "tested", "crashed", "no_answer"]
-
-
-def _utc_time(text: str) -> str:
-    if datetime.fromisoformat(text).utcoffset() is None:
-        raise ValueError("a time must say its UTC offset")
-    return text
 
 
 class _Frozen(BaseModel):
@@ -77,7 +70,7 @@ class RunRecord(_Frozen):
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     place: Place
     report: str
-    started_at: Annotated[str, AfterValidator(_utc_time)]
+    started_at: UtcTime
     finished: FinishedRun | NoAnswer
     files: list[FileRef]
 

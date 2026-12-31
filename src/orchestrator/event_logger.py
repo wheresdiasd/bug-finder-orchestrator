@@ -14,13 +14,14 @@ import traceback
 from types import TracebackType
 from typing import TYPE_CHECKING
 
-from langchain_core.messages.ai import UsageMetadata
 from pydantic import JsonValue
 
 from src.orchestrator.redaction import hide_secrets, hide_secrets_in_text
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 
 if TYPE_CHECKING:
+    from langchain_core.messages.ai import UsageMetadata
+
     from src.orchestrator.state import SharedState
 
 

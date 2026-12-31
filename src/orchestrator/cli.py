@@ -3,18 +3,18 @@
 import argparse
 from collections.abc import Callable
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 
 from langchain_core.callbacks import get_usage_metadata_callback
-from pydantic import BaseModel, ConfigDict
 
 from src.orchestrator.event_logger import EventLogger, safe_error_text, stdout_for_one_answer, traceback_text, write_stderr
+# The answer's types and format live with the FinishedRun, so the recorder reads them without loading LangChain.
 from src.orchestrator.finished_run import (
-    Crashed, Ending, FinishedRun, StoppedAfterReading, Tested, extract_tokens, finished_run_line,
+    Crashed, Ending, FinishedRun, PipelineOutput, Stage1Output, Stage2Output, StoppedAfterReading, Tested,
+    extract_tokens, finished_run_line, format_cli_output,
 )
-from src.orchestrator.gates import ReadingResult, RunResult
+from src.orchestrator.gates import ReadingResult
 from src.orchestrator.keys import load_keys
 from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.schemas import BugReportInput, RunStatus
@@ -26,43 +26,6 @@ from src.sandbox.runner_service import RUN_ID_RE
 
 # A crash's error is kept short in the record, as a stage failure's is.
 MAX_CRASH_ERROR_CHARS = 1000
-
-
-class Stage1Output(BaseModel):
-    """CLI pipeline result when execution stops after Stage 1."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    stage1: ReadingResult
-
-
-class Stage2Output(BaseModel):
-    """CLI pipeline result when both Stage 1 and Stage 2 run."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    run_id: str
-    stage1: ReadingResult
-    stage2: RunResult
-
-
-PipelineOutput = Stage1Output | Stage2Output
-
-
-def format_cli_output(output: PipelineOutput) -> str:
-    """Format a typed pipeline result as the exact JSON printed on stdout."""
-    match output:
-        case Stage1Output(stage1=stage1):
-            return json.dumps(stage1.model_dump(mode="json"), indent=2, ensure_ascii=False)
-        case Stage2Output(run_id=run_id, stage1=stage1, stage2=stage2):
-            return json.dumps(
-                {
-                    "run_id": run_id,
-                    "stage1": stage1.model_dump(mode="json"),
-                    "stage2": stage2.model_dump(mode="json"),
-                },
-                indent=2,
-            )
 
 
 def _run_id(text: str) -> str:

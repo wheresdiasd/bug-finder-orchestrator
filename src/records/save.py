@@ -22,10 +22,10 @@ from typing import BinaryIO
 
 from pydantic import ValidationError
 
-from src.orchestrator.cli import Stage1Output, Stage2Output, format_cli_output
 from src.orchestrator.event_logger import safe_error_text, write_stderr
 from src.orchestrator.finished_run import (
-    Crashed, FinishedRun, StoppedAfterReading, Tested, storable, unstorable_text,
+    Crashed, FinishedRun, Stage1Output, Stage2Output, StoppedAfterReading, Tested, format_cli_output, storable,
+    unstorable_text,
 )
 from src.orchestrator.redaction import hide_secrets
 from src.records.record import ARTIFACT_NAMES, FileRef, NoAnswer, Place, RunRecord
@@ -34,6 +34,10 @@ from src.sandbox.runner_service import MAX_ATTEMPT, RUN_ID_RE
 # One line bigger than this is not read. The largest seen so far was about 64 KiB.
 MAX_RECORD_BYTES = 4 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
+# How ./bf learns what happened. Python exits 1 on an uncaught error, so no exit here uses 1.
+EXIT_ANSWERED = 0
+EXIT_NOT_SAVED = 2
+EXIT_NO_ANSWER = 3
 # A link is never followed, and a pipe or device is never read, so a file can't point outside or hang the recorder.
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -86,7 +90,8 @@ def read_finished_run(stream: BinaryIO, run_id: str, exit_code: int | None = Non
         return NoAnswer(reason="not_utf8", exit_code=exit_code)
     try:
         parsed: object = json.loads(text, parse_constant=_refuse_constant, object_pairs_hook=_refuse_duplicates)
-    except ValueError:
+    # Deep nesting such as 200,000 `[` raises RecursionError, which is not a ValueError.
+    except (ValueError, RecursionError):
         return NoAnswer(reason="not_json", exit_code=exit_code)
     if not isinstance(parsed, dict):
         return NoAnswer(reason="not_an_object", exit_code=exit_code)
@@ -123,13 +128,16 @@ def _opened(name: str | Path, flags: int, inside: int | None = None, *, top: boo
 
 
 def _measure(fd: int) -> tuple[int, str] | None:
-    """Return the size and SHA-256 of a plain file, or None for anything else."""
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        return None
+    """Return the size and SHA-256 of a plain file, or None for anything else or a file that can't be read."""
     digest, size = hashlib.sha256(), 0
-    while chunk := os.read(fd, CHUNK_BYTES):
-        digest.update(chunk)
-        size += len(chunk)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        while chunk := os.read(fd, CHUNK_BYTES):
+            digest.update(chunk)
+            size += len(chunk)
+    except OSError:
+        return None
     return size, digest.hexdigest()
 
 
@@ -186,7 +194,7 @@ def _answer_text(finished: FinishedRun) -> str | None:
 
 
 def main(argv: list[str] | None = None, stdin: BinaryIO | None = None) -> int:
-    """Save the record, then print the answer. Exit 0 with an answer, 1 without one, and 2 when nothing was saved."""
+    """Save the record, then print the answer. Exit 0 with an answer, 3 saved without one, and 2 when nothing was saved."""
     args = build_parser().parse_args(argv)
     finished = read_finished_run(stdin or sys.stdin.buffer, args.run_id, args.exit_code)
     try:
@@ -200,22 +208,22 @@ def main(argv: list[str] | None = None, stdin: BinaryIO | None = None) -> int:
         )
     except ValidationError as exc:
         write_stderr(f"The recorder was given a value it can't save, so nothing was saved:\n{exc}\n")
-        return 2
+        return EXIT_NOT_SAVED
     try:
         saved = save_record(record, args.records_dir)
     except OSError as exc:
         write_stderr(f"Could not save the run record in {args.records_dir}: {safe_error_text(exc)}\n")
-        return 2
+        return EXIT_NOT_SAVED
     if not saved:
         write_stderr(f"A record of run {args.run_id} was already saved. It was left as it was.\n")
     if isinstance(finished, NoAnswer):
         write_stderr(f"The bug finder gave no answer that could be read: {finished.reason} (exit code {finished.exit_code}).\n")
-        return 1
+        return EXIT_NO_ANSWER
     text = _answer_text(finished)
     if text is None:
-        return 1
+        return EXIT_NO_ANSWER
     print(text.encode("utf-8", errors="replace").decode("utf-8"), flush=True)
-    return 0
+    return EXIT_ANSWERED
 
 
 if __name__ == "__main__":
