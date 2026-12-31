@@ -88,10 +88,6 @@ module = ["src.orchestrator.investigate"]
 disallow_any_explicit = false
 
 [[tool.mypy.overrides]]
-module = ["src.orchestrator.redaction"]
-disallow_any_explicit = false
-
-[[tool.mypy.overrides]]
 module = ["src.orchestrator.repo_agent"]
 disallow_any_explicit = false
 
