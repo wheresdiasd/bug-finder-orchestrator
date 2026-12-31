@@ -100,6 +100,20 @@ TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {
 }
 
 
+def _stage_env_var(stage: StageName) -> str:
+    return f"{stage.value.upper()}_MODEL"
+
+
+MODEL_ENV_VARS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            *(env_var for primary, legacy, _, _ in TIER_CONFIG.values() for env_var in (primary, legacy)),
+            *(_stage_env_var(stage) for stage in StageName),
+        )
+    )
+)
+
+
 def _resolve_tier(stage: StageName | str, has_image: bool = False) -> Tier:
     if has_image:
         return "vision"
@@ -122,8 +136,7 @@ def _normalize_spec(spec: str) -> str:
 def resolve_model_name(stage: StageName | str, has_image: bool = False) -> str:
     """Return the canonical `provider:model` identifier for a pipeline stage."""
     tier = _resolve_tier(stage, has_image=has_image)
-    stage_key = stage.value if isinstance(stage, StageName) else str(stage)
-    stage_env = None if has_image else os.getenv(f"{stage_key.upper()}_MODEL")
+    stage_env = None if has_image else os.getenv(_stage_env_var(StageName(stage)))
     primary_env, legacy_env, default_model, _ = TIER_CONFIG[tier]
     spec = stage_env or os.getenv(primary_env) or os.getenv(legacy_env) or default_model
     return _normalize_spec(spec)
