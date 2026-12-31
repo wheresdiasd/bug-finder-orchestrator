@@ -14,6 +14,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Adding a field, a step action, a stop reason or a prompt | [change-a-contract.md](change-a-contract.md) |
 | Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
 | How a check is locked down, and its exit codes | [vps-sandbox-design.md](vps-sandbox-design.md) |
+| How a browser test is planned, sent and run, and where its script is checked | [execution-topology.md](execution-topology.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
 
 ## Find your way in the code
