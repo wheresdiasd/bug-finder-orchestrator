@@ -48,9 +48,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B", "TID251"]
-# Pre-existing on main (avoid unrelated churn): B905 in src/sandbox/launch.py:141,
-# E702 in tests/test_pr_human_review.py:82,86,89.
-ignore = ["B905", "E702"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Parse or narrow the value. A cast only tells the checker to stop looking."
