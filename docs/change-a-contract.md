@@ -20,12 +20,10 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 flowchart LR
     edit["Edit"] --> mypy["uv run mypy"]
     mypy -->|error| edit
-    mypy -->|clean| ruff["uv run ruff check<br>src tests prompt_checks"]
-    ruff -->|error| edit
-    ruff -->|clean| tests["uv run pytest -q"]
-    tests -->|failure| edit
-    tests -->|"changed the sandbox"| build["./bf build"]
-    tests -->|"changed what the AI reads"| paid["Paid prompt checks"]
+    mypy -->|clean| check["./check"]
+    check -->|failure| edit
+    check -->|"changed the sandbox"| build["./bf build"]
+    check -->|"changed what the AI reads"| paid["Paid prompt checks"]
 ```
 
 The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#prompt-checks) gives the command for the paid prompt checks.

@@ -82,7 +82,7 @@ docker run --rm \
   | tee "$EVIDENCE_DIR/container_check.txt"
 ```
 
-Expected: `pw: <uv.lock version>` (currently `pw: 1.66.1`) and `chromium: <version>`, exit `0`.
+Expected: `pw: <uv.lock version>` and `chromium: <version>`, exit `0`.
 
 3. **Negative drift probe (does not modify repo files):**
 
