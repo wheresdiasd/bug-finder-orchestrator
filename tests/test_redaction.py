@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -169,6 +170,7 @@ def test_a_crash_after_the_keys_load_prints_no_key() -> None:
 # Each of these can print or format an error without hiding the keys in it.
 _ERROR_MODULES = {"traceback", "logging", "warnings"}
 _ERROR_STREAMS = {"stderr", "__stderr__"}
+_ERROR_CALLS = {"print_exc", "print_exception", "format_exc", "format_exception"}
 
 
 def _own_ways_out(source: str) -> list[int]:
@@ -182,9 +184,9 @@ def _own_ways_out(source: str) -> list[int]:
                 found.append(node.lineno)
             case ast.ImportFrom(module="sys", names=names) if any(a.name in _ERROR_STREAMS for a in names):
                 found.append(node.lineno)
-            case ast.Attribute(attr=attr) if attr in _ERROR_STREAMS:
+            case ast.Attribute(attr=attr) if attr in _ERROR_STREAMS | _ERROR_CALLS:
                 found.append(node.lineno)
-            case ast.Attribute(value=ast.Name(id="os"), attr="write"):
+            case ast.Call(func=ast.Attribute(value=ast.Name(id="os"), attr="write"), args=[ast.Constant(value=1 | 2), *_]):
                 found.append(node.lineno)
             case ast.ExceptHandler(name=str(error)):
                 found += [call.lineno for call in ast.walk(node) if _prints(call, error)]
@@ -192,9 +194,21 @@ def _own_ways_out(source: str) -> list[int]:
     return [number for number in found if not is_allowed(lines[number - 1])]
 
 
-def _prints(node: ast.AST, name: str) -> bool:
-    is_print = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"
-    return is_print and any(isinstance(part, ast.Name) and part.id == name for part in ast.walk(node))
+def _prints(node: ast.AST, error: str) -> bool:
+    """Return True for a call that shows the caught error: a print, a write, or an exit, which prints its message."""
+    match node:
+        case ast.Call(func=ast.Name(id="print" | "exit" | "SystemExit") | ast.Attribute(attr="write" | "exit")):
+            return any(_holds(part, error) for part in ast.iter_child_nodes(node))
+    return False
+
+
+def _holds(node: ast.AST, error: str) -> bool:
+    match node:
+        case ast.Name(id=name):
+            return name == error
+        case ast.Call(func=ast.Name(id="type" | "hide_secrets_in_text")):
+            return False
+    return any(_holds(part, error) for part in ast.iter_child_nodes(node))
 
 
 def test_only_the_event_logger_prints_and_formats_errors() -> None:
@@ -222,7 +236,11 @@ def test_only_the_event_logger_prints_and_formats_errors() -> None:
         "from logging import getLogger",
         "import warnings\nwarnings.warn('x')",
         "import os\nos.write(2, b'x')",
+        "from src.orchestrator.event_logger import traceback\nprint(traceback.format_exc())",
         "try:\n    x()\nexcept ValueError as exc:\n    print(f'failed: {exc}')",
+        "try:\n    x()\nexcept ValueError as exc:\n    raise SystemExit(f'failed: {exc}')",
+        "try:\n    x()\nexcept ValueError as exc:\n    sys.exit(str(exc))",
+        "try:\n    x()\nexcept ValueError as exc:\n    sys.stdout.write(str(exc))",
     ],
 )
 def test_the_error_output_check_catches_every_form(source: str) -> None:
@@ -231,4 +249,8 @@ def test_the_error_output_check_catches_every_form(source: str) -> None:
 
 def test_the_error_output_check_lets_normal_code_pass() -> None:
     assert not _own_ways_out("write_stderr(traceback_text(exc))\nprint('answer')")
-    assert not _own_ways_out("import logging  # allowed: a library needs its logger; until 9999-12-31; approved by Diego")
+    assert not _own_ways_out("import os\nos.write(pipe, data)")
+    for safe in ("type(exc).__name__", "hide_secrets_in_text(str(exc))"):
+        assert not _own_ways_out(f"try:\n    x()\nexcept ValueError as exc:\n    print({safe})")
+    soon = date.today() + timedelta(days=30)
+    assert not _own_ways_out(f"import logging  # allowed: a library needs its logger; until {soon}; approved by Diego")

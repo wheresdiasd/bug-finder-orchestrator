@@ -47,7 +47,7 @@ RULES = [
               r"|(^|/)(conftest|test_protections|test_container_safety)\.py$"),
     Rule("Safety checks", "This can weaken the checks applied to later changes.",
          line=r"pytest\.(mark\.)?(skip|xfail|importorskip)", signs="+", where="tests"),
-    Rule("Safety checks", "This lets a line break a rule. Did that person approve it?",
+    Rule("Rule exception", "This lets a line break a rule. Did that person approve it?",
          line=r"allowed: .*; approved by ", signs="+", where="any"),
     Rule("Model or prompt", "Unit tests do not show whether the model's answers got worse.",
          path=r"(^|/)prompts/|(^|/)(models|prompt_registry|\w*_prompts)\.py$"),

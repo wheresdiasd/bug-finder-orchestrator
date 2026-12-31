@@ -47,7 +47,8 @@ def test_every_skill_script_is_run_by_a_test() -> None:
 
 # A home folder, a server's name at our host, or an address on the internet. The parts keep this file from matching itself.
 # `pwuser` and `runner` are the users of Playwright's image and of GitHub's machines, not people.
-PRIVATE = re.compile(r"(?<![\w.])/(?:home|Users)/(?!(?:pwuser|runner)\b)\w[\w.-]*|[\w-]+\.hstgr\.(?:cloud|io)|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+_PERSON = r"/(?:home|Users)/(?!(?:pwuser|runner)(?![\w-]|\.\w))\w[\w.-]*"
+PRIVATE = re.compile(_PERSON + "/|(?<![\\w.])" + _PERSON + r"|[\w-]+\.hstgr\.(?:cloud|io)|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 
 
 def _private_details(text: str) -> list[str]:
@@ -82,6 +83,8 @@ def test_no_file_names_a_private_folder_or_server() -> None:
         ("saved in /" + "home/dev/.local/share", True),
         ("open /" + "Users/someone/notes", True),
         ("the folder /" + "home/dev", True),
+        ("on Windows it is /mnt/c/" + "Users/dev/notes", True),
+        ("saved in /" + "home/runner-dev/work", True),
         ("the image runs in /" + "home/pwuser/work", False),
         ("the page at https://example.com/home/products", False),
         ("runs on srv1." + "hstgr.cloud", True),
@@ -111,6 +114,9 @@ def test_the_command_fails_when_any_check_fails(tmp_path: Path, broken: str | No
         ("x()  # allowed: the vendor's tool prints it; until 2027-01-31", False),
         ("x()  # allowed: the vendor's tool prints it; approved by Diego", False),
         ("x()  # allowed: ; until 2027-01-31; approved by Diego", False),
+        ("x()  # allowed: the vendor's tool prints it; until 2027-02-30; approved by Diego", False),
+        ("x()  # allowed: the vendor's tool prints it; until 2028-12-31; approved by Diego", False),
+        ("x()  # disallowed: the vendor's tool prints it; until 2027-01-31; approved by Diego", False),
         ("x()  # noqa", False),
     ],
 )

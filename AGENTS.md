@@ -29,6 +29,6 @@ Read the [product goals](docs/product.md) before you plan. They say what we buil
 
 When the developer corrects you, fix the mistake and add its rule here. If the rule was already here with only a review behind it, make a type or a test hold it in the same change. Remove a rule once the mistake can't happen.
 
-To break a rule on one line, ask the developer first. Then write the reason, the end date and their name on that line, as [exceptions.py](tests/exceptions.py) shows.
+The rules on private details and on errors accept an exception on one line. Ask the developer first. Then write the reason, the end date and their name on that line, as [exceptions.py](tests/exceptions.py) shows.
 
 The [technical notes](docs/README.md) lead to everything else.
