@@ -155,3 +155,4 @@ uv run mypy
 | The words we use, and what each part hands to the next | The [domain design](docs/contracts.md#words-we-use) |
 | Which file does what | The [technical notes](docs/README.md) |
 | Which container does each step of a browser test, and where the test script is checked | [How a browser test runs](docs/execution-topology.md) |
+| How containers are locked down, their user IDs, and the Docker socket boundary | [Container sandbox design](docs/vps-sandbox-design.md) |
