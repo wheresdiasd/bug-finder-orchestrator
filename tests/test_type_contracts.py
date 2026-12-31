@@ -381,23 +381,30 @@ WAY = WayResult(label="page", steps=["click pay"], failed_step=0, script="", pro
 RESULT = Stage2Result(ways=[WAY])
 CAUSE = ConfirmedCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 FAILURE = StageFailure(stage=StageName.CLASSIFY, error_type="RuntimeError", error="no answer")
-COPIES: list[tuple[BaseModel, BaseModel, dict[str, object]]] = [
-    (PROOF, PROOF.numbered(3), {"attempt": 3}),
-    (PROOF, PROOF.with_outcome(ReproOutcome.ENV_ERROR), {"outcome": ReproOutcome.ENV_ERROR}),
-    (
+# One entry for each method that copies a model with changed fields. The key is `<class>.<method>`.
+COPIES: dict[str, tuple[BaseModel, BaseModel, dict[str, object]]] = {
+    "ReproProof.numbered": (PROOF, PROOF.numbered(3), {"attempt": 3}),
+    "ReproProof.with_outcome": (PROOF, PROOF.with_outcome(ReproOutcome.ENV_ERROR), {"outcome": ReproOutcome.ENV_ERROR}),
+    "ReproProof.blocked_at": (
         PROOF,
         PROOF.blocked_at(BoundaryType.APP_TO_ENVIRONMENT, "no key"),
         {"outcome": ReproOutcome.BOUNDARY_BLOCKED, "blocking_boundary": BoundaryType.APP_TO_ENVIRONMENT, "error": "no key"},
     ),
-    (RESULT, RESULT.with_other_round([WAY]), {"other_round_ways": [WAY]}),
-    (RESULT, RESULT.judged_in_round(2), {"diagnosis_round": 2}),
-    (RESULT, RESULT.with_cause(CAUSE), {"cause": CAUSE}),
-    (RESULT, RESULT.not_tested("no feature map"), {"not_tested_because": "no feature map"}),
-    (RESULT, RESULT.stopped_by(FAILURE, [WAY]), {"stage_error": FAILURE, "other_round_ways": [WAY]}),
-]
+    "Stage2Result.with_other_round": (RESULT, RESULT.with_other_round([WAY]), {"other_round_ways": [WAY]}),
+    "Stage2Result.judged_in_round": (RESULT, RESULT.judged_in_round(2), {"diagnosis_round": 2}),
+    "Stage2Result.with_cause": (RESULT, RESULT.with_cause(CAUSE), {"cause": CAUSE}),
+    "Stage2Result.not_tested": (RESULT, RESULT.not_tested("no feature map"), {"not_tested_because": "no feature map"}),
+    "Stage2Result.stopped_by": (
+        RESULT,
+        RESULT.stopped_by(FAILURE, [WAY]),
+        {"stage_error": FAILURE, "other_round_ways": [WAY]},
+    ),
+}
 
 
-@pytest.mark.parametrize("original, copy, changed", COPIES, ids=[", ".join(changed) for _, _, changed in COPIES])
+@pytest.mark.parametrize(
+    "original, copy, changed", COPIES.values(), ids=[", ".join(changed) for _, _, changed in COPIES.values()]
+)
 def test_a_copy_method_changes_only_the_fields_it_names(
     original: BaseModel, copy: BaseModel, changed: dict[str, object]
 ) -> None:
@@ -409,6 +416,37 @@ def test_a_copy_method_changes_only_the_fields_it_names(
         assert getattr(copy, name) == changed.get(name, getattr(original, name)), name
 
 
+def _is_changed_copy(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "model_copy"
+        and any(keyword.arg in ("update", None) for keyword in node.keywords)
+    )
+
+
+def _copy_methods(source: str) -> set[str]:
+    """The methods that call model_copy(update=...), each as `<class>.<method>`."""
+    return {
+        f"{cls.name}.{method.name}"
+        for cls in ast.walk(ast.parse(source))
+        if isinstance(cls, ast.ClassDef)
+        for method in cls.body
+        if isinstance(method, ast.FunctionDef) and any(_is_changed_copy(node) for node in ast.walk(method))
+    }
+
+
+def test_every_copy_method_is_in_copies() -> None:
+    """The test above only checks the methods that COPIES lists, so a method left out could hold a misspelled field."""
+    assert _copy_methods("class M:\n    def f(self):\n        return self.model_copy(update={'a': 1})\n") == {"M.f"}
+    assert _copy_methods("class M:\n    def f(self):\n        return self.model_copy()\n") == set()
+    found: set[str] = set()
+    for folder in ("src", "prompt_checks"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            found |= _copy_methods(path.read_text(encoding="utf-8"))
+    assert found == set(COPIES)
+
+
 def _untyped_copies(source: str) -> list[int]:
     """Lines that call model_copy(update=...) outside a method of a model class."""
     tree = ast.parse(source)
@@ -416,10 +454,7 @@ def _untyped_copies(source: str) -> list[int]:
     return [
         node.lineno
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "model_copy"
-        and any(keyword.arg in ("update", None) for keyword in node.keywords)
+        if _is_changed_copy(node)
         and not (id(node) in own and isinstance(node.func.value, ast.Name) and node.func.value.id == "self")
     ]
 
