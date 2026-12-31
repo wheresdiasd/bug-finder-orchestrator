@@ -29,7 +29,7 @@ When two principles conflict, the one higher in the table wins.
 | Customer knowledge is data | Anything that is true for only one website, environment or customer lives outside the shared code. | Separation of concerns |
 | Optional capabilities are modules | A capability that not every customer needs can be added or removed without changing the core. | Open-closed principle |
 | Build for today, keep tomorrow open | We build what today's customers need, and avoid choices that block where the product is going. | YAGNI |
-| Decisions are recorded | A file in the repo records a decision. Changing a decision starts with a short written design, which stays in the repo. | [Decision records](https://www.martinfowler.com/bliki/ArchitectureDecisionRecord.html) |
+| The codebase holds the decisions | Its types, boundaries, patterns and tests show how the product works. A decision is agreed before it changes, and written down only when code can't show it. | Executable specification |
 
 ## Where the product is going
 
@@ -41,7 +41,7 @@ When two principles conflict, the one higher in the table wins.
 
 ## What does not belong on this page
 
-- **Plans and tasks** belong in the issue tracker and in the design written for each change.
+- **Plans and tasks** belong in the issue tracker.
 - **Rules for coding agents** belong in their own instruction files, which point to this page.
 - **Learnings** from past work belong in their own files.
 
