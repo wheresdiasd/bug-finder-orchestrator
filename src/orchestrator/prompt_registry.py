@@ -132,6 +132,10 @@ def load_prompt(
             f"Prompt metadata mismatch in {path}: expected {prompt_id}@{version}, "
             f"got {meta['id']}@{meta['version']}"
         )
+    # The loader sets every other field of PromptSpec itself. A header line with one of their names would be ignored.
+    for name in meta:
+        if name in PromptSpec.model_fields and name not in REQUIRED_KEYS:
+            raise ValueError(f"Prompt {path} has a frontmatter line named {name!r}. The loader sets that field itself.")
     content_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
     return PromptSpec(
         id=meta["id"],

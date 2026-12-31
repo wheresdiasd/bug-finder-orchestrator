@@ -203,6 +203,7 @@ One entry of evidence, such as one failed network call, is a `JsonObject`: a dic
 	- The manifest does not name the prompt, or the file is missing.
 	- The header lacks one of the names in `REQUIRED_KEYS`, or the body is empty.
 	- The header's `id` and `version` differ from the path.
+	- The header has a line named `body`, `path`, or `content_hash`. The loader sets those three fields itself. `test_a_header_line_named_as_a_field_the_loader_sets_is_refused` holds that case.
 
 	`test_all_registered_prompts_load_with_valid_schema_and_sections` loads every active prompt, and also checks the five section headings and the stage name.
 - **Read by.** Each stage sends `body` to the model. `stamp_prompt_metadata` writes the prompt's ID, version, and hash to the `stage_started` event and to the LangSmith run.
