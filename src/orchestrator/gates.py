@@ -75,7 +75,7 @@ class ReadingResult(_GateResult):
 
 
 class RunResult(_GateResult):
-    """Gate 2: a fix needs a failed step that matches the bug report, a code-bug opinion, and a quoted line of code.
+    """Gate 2: a complete run needs a failed step that matches the bug report, a code-bug opinion, and a quoted line of code.
 
     `ways` is what our own sandbox recorded. `opinion` is what the model thinks. `suspected_code` is the model's
     answer after every quote in it was checked against the files. `stage_error` records a recoverable
