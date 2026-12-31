@@ -186,7 +186,7 @@ class RunResult(_GateResult):
     @computed_field
     @property
     def problem_seen(self) -> bool:
-        """Return True when a user can't get past a step, and that is what was reported."""
+        """Return True when a step failed and the AI says that it is the reported bug. This is not proof."""
         return self._reason_without_bug() is None
 
     @computed_field
