@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import tempfile
@@ -34,6 +35,7 @@ PAID_EXPECTED_FILE = "src/JourneyNavigation.tsx"
 
 MINI_BUG_REPORT = "I clicked Join the waitlist and nothing happened."
 MINI_EXPECTED_FILE = "app.js"
+MINI_EXPECTED_FAILED_STEP = "join-dialog"
 NON_BUG_REPORT = "Hello, what is the weather today?"
 
 IDENTITY_FILES = (
@@ -51,7 +53,7 @@ FIXTURE_REQUIRED_FILES = (
     "feature_map.md",
 )
 
-# Dollars per 1M tokens: (input, cached input, cache write, output).
+# USD per 1M tokens (input, cached_read, cache_write, output), checked 2026-12-28 from official Anthropic and Google pricing pages.
 PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-haiku-5-5": (0.10, 0.01, 0.125, 0.50),
     "claude-sonnet-5-6": (2.00, 0.10, 2.50, 10.00),
@@ -59,6 +61,18 @@ PRICES: dict[str, tuple[float, float, float, float]] = {
 }
 
 CheckFn = Callable[[str, bool, object], None]
+
+
+class _TerminatedBySignal(BaseException):
+    """Raised by SIGTERM/SIGHUP handlers to unwind cleanly through finally cleanup."""
+
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = str(signum)
+        super().__init__(f"terminated by {name} ({signum})")
 
 
 def identity_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -246,17 +260,77 @@ def summarize_timings(
     }
 
 
-def evaluate_bug_answer(payload: dict[str, Any], *, expected_file: str) -> list[tuple[str, bool, object]]:
+def _failed_step_matches(tried: Any, expected_step: str) -> bool:
+    """Return True when stage2.tried records a FAILED at step naming expected_step."""
+    if not isinstance(tried, list):
+        return False
+    return any(
+        isinstance(entry, str) and "FAILED at" in entry and expected_step in entry
+        for entry in tried
+    )
+
+
+def evaluate_bug_answer(
+    payload: dict[str, Any],
+    *,
+    expected_file: str,
+    expected_failed_step: str | None = None,
+) -> list[tuple[str, bool, object]]:
     """Validate JSON output from a planted-bug run against origin/main's Stage 2 schema."""
     stage1 = payload.get("stage1") if isinstance(payload.get("stage1"), dict) else {}
     stage2 = payload.get("stage2") if isinstance(payload.get("stage2"), dict) else {}
     suspected = [str(item).lstrip("/") for item in (stage2.get("suspected_files") or [])]
+    tried = stage2.get("tried")
+    problem_seen = stage2.get("problem_seen") is True
+    step_ok = expected_failed_step is None or _failed_step_matches(tried, expected_failed_step)
+    if not problem_seen:
+        problem_detail: object = stage2.get("stop_reason") or stage2
+    elif not step_ok:
+        problem_detail = f"expected failed step mentioning {expected_failed_step!r}, got tried={tried!r}"
+    else:
+        problem_detail = None
     return [
         ("Stage 1 proceeded to Stage 2", stage1.get("proceed_to_stage2") is True, stage1),
-        ("Stage 2 saw the planted bug (problem_seen: true)", stage2.get("problem_seen") is True, stage2.get("stop_reason") or stage2),
+        ("Stage 2 saw the planted bug (problem_seen: true)", problem_seen and step_ok, problem_detail),
         ("Stage 2 finished with no stop_reason", stage2.get("stop_reason") is None, stage2.get("stop_reason")),
         (f"Stage 2 named {expected_file} in suspected_files", expected_file in suspected, suspected),
     ]
+
+
+def check_negative_control(
+    rows: list[dict[str, Any]],
+    *,
+    repeat: int,
+    expected_file: str = MINI_EXPECTED_FILE,
+) -> tuple[bool, str]:
+    """Verify --break-plan failed ONLY on the exact 3 planted-bug checks per iteration."""
+    expected_failures: dict[str, object] = {}
+    for idx in range(1, repeat + 1):
+        prefix = f"[iter {idx}/{repeat}] " if repeat > 1 else ""
+        expected_failures[f"{prefix}Stage 2 saw the planted bug (problem_seen: true)"] = "problem_not_seen"
+        expected_failures[f"{prefix}Stage 2 finished with no stop_reason"] = "problem_not_seen"
+        expected_failures[f"{prefix}Stage 2 named {expected_file} in suspected_files"] = []
+
+    failed_rows = [row for row in rows if not row["passed"]]
+    if not failed_rows:
+        return False, "UNEXPECTED PASS"
+
+    cleanup_passed = any(
+        row["check"] == "nothing is left after the clean-up" and row["passed"]
+        for row in rows
+    )
+    if not cleanup_passed or len(failed_rows) != len(expected_failures):
+        return False, "UNEXPECTED FAILURE"
+
+    for row in failed_rows:
+        name = row["check"]
+        if name not in expected_failures or row.get("detail") != expected_failures[name]:
+            return False, "UNEXPECTED FAILURE"
+
+    if {row["check"] for row in failed_rows} != set(expected_failures):
+        return False, "UNEXPECTED FAILURE"
+
+    return True, "NEGATIVE CONTROL VERIFIED (planted bug missed as expected)"
 
 
 def evaluate_non_bug_answer(payload: dict[str, Any]) -> list[tuple[str, bool, object]]:
@@ -281,6 +355,17 @@ def make_fixture_repo(fixture_dir: Path, dest: Path) -> Path:
     subprocess.run(["git", "-C", str(dest), "add", "."], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(dest), "commit", "-m", "mini-site fixture"], check=True, capture_output=True)
     return dest
+
+
+def available_memory_kb() -> int | None:
+    """Return MemAvailable from /proc/meminfo in KiB, or None if unavailable."""
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    for line in meminfo.read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    return None
 
 
 def doctor(
@@ -327,22 +412,54 @@ def doctor(
             if not os.access(ident / filename, os.R_OK):
                 problems.append(f"Cannot read {ident / filename}.")
 
-    meminfo = Path("/proc/meminfo")
-    if meminfo.is_file():
+    avail_kb = available_memory_kb()
+    if avail_kb is not None:
         min_gb = 4 if paid else 2
-        for line in meminfo.read_text(encoding="utf-8").splitlines():
-            if line.startswith("MemAvailable:"):
-                avail_kb = int(line.split()[1])
-                if avail_kb < min_gb * 1024**2:
-                    problems.append(
-                        f"Only {avail_kb / 1024**2:.1f} GB of memory is available; need at least {min_gb} GB."
-                    )
-                break
+        if avail_kb < min_gb * 1024**2:
+            problems.append(
+                f"Only {avail_kb / 1024**2:.1f} GB of memory is available; need at least {min_gb} GB."
+            )
 
     if shutil.disk_usage(root).free < 12 * 1024**3:
         problems.append("Less than 12 GB of disk is free. The runner refuses tests below 10 GB.")
 
     return problems
+
+
+def _as_text(data: bytes | str | None) -> str:
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data or ""
+
+
+def _terminate_process_group(proc: subprocess.Popen[Any]) -> None:
+    """Terminate a subprocess and its process group so child compose commands cannot race cleanup."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=3)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _docker_ids(*args: str) -> list[str]:
+    try:
+        return docker(*args).split()
+    except subprocess.CalledProcessError:
+        return []
 
 
 class Copy:
@@ -446,15 +563,20 @@ class Copy:
         log_path = self.evidence / f"{self.name}-bf.log"
         with log_path.open("a", encoding="utf-8") as log:
             print(f"$ ./bf {' '.join(args)}", file=log, flush=True)
-            done = subprocess.run(
+            proc = subprocess.Popen(
                 ["./bf", *args],
                 cwd=self.folder,
                 env=self.env | dict(extra_env or {}),
                 stdout=log,
                 stderr=log,
-                timeout=timeout,
+                start_new_session=True,
             )
-        if done.returncode != 0:
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except BaseException:
+                _terminate_process_group(proc)
+                raise
+        if returncode != 0:
             raise RuntimeError(f"./bf {args[0]} failed in copy {self.name}; see {log_path}")
 
     def bf_run(
@@ -464,14 +586,31 @@ class Copy:
         extra_env: Mapping[str, str] | None = None,
         timeout: float = 600,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["./bf", "run", report],
+        cmd = ["./bf", "run", report]
+        proc = subprocess.Popen(
+            cmd,
             cwd=self.folder,
             env=self.env | dict(extra_env or {}),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            start_new_session=True,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_group(proc)
+            out_after, err_after = proc.communicate()
+            raise subprocess.TimeoutExpired(
+                cmd,
+                timeout,
+                output=_as_text(exc.output) + _as_text(out_after),
+                stderr=_as_text(exc.stderr) + _as_text(err_after),
+            ) from None
+        except BaseException:
+            _terminate_process_group(proc)
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
     def left_behind(self) -> list[str]:
         """List any containers, browser sandboxes, networks, or volumes left for this copy."""
@@ -493,20 +632,24 @@ class Copy:
         return items
 
     def cleanup(self) -> None:
-        """Stop compose services and force-clean any remaining resources for this copy."""
-        subprocess.run(["./bf", "stop"], cwd=self.folder, env=self.env, capture_output=True)
+        """Stop compose services and force-clean any remaining resources for this copy.
+
+        Safe to call more than once (re-entrant/idempotent).
+        """
+        if self.folder.is_dir():
+            subprocess.run(["./bf", "stop"], cwd=self.folder, env=self.env, capture_output=True)
         mine = f"label=com.docker.compose.project={self.project}"
         tests = f"label=oneup.bug-finder={self.project}-website"
         stray_containers = [
-            *docker("ps", "-aq", "--filter", mine).split(),
-            *docker("ps", "-aq", "--filter", tests).split(),
+            *_docker_ids("ps", "-aq", "--filter", mine),
+            *_docker_ids("ps", "-aq", "--filter", tests),
         ]
         if stray_containers:
             subprocess.run(["docker", "rm", "-f", *stray_containers], capture_output=True)
-        stray_networks = docker("network", "ls", "-q", "--filter", mine).split()
+        stray_networks = _docker_ids("network", "ls", "-q", "--filter", mine)
         if stray_networks:
             subprocess.run(["docker", "network", "rm", *stray_networks], capture_output=True)
-        stray_volumes = docker("volume", "ls", "-q", "--filter", mine).split()
+        stray_volumes = _docker_ids("volume", "ls", "-q", "--filter", mine)
         if stray_volumes:
             subprocess.run(["docker", "volume", "rm", "-f", *stray_volumes], capture_output=True)
 
@@ -544,24 +687,26 @@ def _parse_json_stdout(stdout: str) -> tuple[dict[str, Any] | None, str | None]:
 
 def _start_events_capture(evidence: Path) -> tuple[subprocess.Popen[str], Path]:
     log_path = evidence / "docker-events.log"
-    handle = log_path.open("w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            "docker",
-            "events",
-            "--filter",
-            "type=container",
-            *(f"--filter=event={event}" for event in ("create", "start", "die", "destroy")),
-            "--format",
-            "{{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}}",
-        ],
-        stdout=handle,
-        text=True,
-    )
+    with log_path.open("w", encoding="utf-8") as handle:
+        proc = subprocess.Popen(
+            [
+                "docker",
+                "events",
+                "--filter",
+                "type=container",
+                *(f"--filter=event={event}" for event in ("create", "start", "die", "destroy")),
+                "--format",
+                '{{.TimeNano}}\t{{.Action}}\t{{.Actor.Attributes.name}}\t'
+                '{{index .Actor.Attributes "com.docker.compose.project"}}\t'
+                '{{index .Actor.Attributes "oneup.bug-finder"}}',
+            ],
+            stdout=handle,
+            text=True,
+        )
     return proc, log_path
 
 
-def _finish_events_capture(proc: subprocess.Popen[str], log_path: Path, project: str) -> None:
+def _finish_events_capture(proc: subprocess.Popen[str], log_path: Path, project: str | None) -> None:
     proc.terminate()
     try:
         proc.wait(timeout=10)
@@ -570,27 +715,65 @@ def _finish_events_capture(proc: subprocess.Popen[str], log_path: Path, project:
         proc.wait(timeout=5)
     if log_path.is_file():
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        ours = [
-            line
-            for line in lines
-            if line.split() and line.split()[-1].startswith((project, "bf-sandbox-"))
-        ]
+        sandbox_label = f"{project}-website" if project else None
+        ours: list[str] = []
+        for line in lines:
+            parts = line.split("\t")
+            if len(parts) < 3 or not project:
+                continue
+            time_nano, action, name = parts[0], parts[1], parts[2]
+            compose_project = parts[3] if len(parts) > 3 else ""
+            oneup_label = parts[4] if len(parts) > 4 else ""
+            if (
+                compose_project == project
+                or (sandbox_label is not None and oneup_label == sandbox_label)
+                or name.startswith(project)
+            ):
+                ours.append(f"{time_nano} {action} {name}")
         log_path.write_text("\n".join(ours) + ("\n" if ours else ""), encoding="utf-8")
 
 
-def _cleanup_created_images(images_before: set[str], copy: Copy, website_prefix: str) -> None:
+def _website_image_tag(site_repo: Path, branch: str, copy_folder: Path | None = None) -> str | None:
+    """Return the exact bug-finder-website:<tag> built for this copy, never a wildcard."""
+    if copy_folder is not None:
+        current_site = copy_folder / "var/current-site"
+        if current_site.is_file():
+            tag = current_site.read_text(encoding="utf-8").strip()
+            if tag and tag != "none":
+                return f"bug-finder-website:{tag}"
+    done = subprocess.run(
+        ["git", "-C", str(site_repo), "rev-parse", "--verify", "--short=12", f"{branch}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode == 0 and done.stdout.strip():
+        safe_branch = re.sub(r"[^A-Za-z0-9_.-]", "-", branch)
+        return f"bug-finder-website:{safe_branch}-{done.stdout.strip()}"
+    return None
+
+
+def _cleanup_created_images(images_before: set[str], copy: Copy, website_image: str | None) -> None:
     own_tags = {
         f"{image}:{copy.tag}"
         for image in ("bug-finder", "bug-finder-runner", "bug-finder-sandbox")
     }
+    if website_image:
+        own_tags.add(website_image)
     now = set(docker("images", "--format", "{{.Repository}}:{{.Tag}}").split())
-    created = [
-        img
-        for img in (now - images_before)
-        if img in own_tags or img.startswith(website_prefix)
-    ]
+    created = sorted((now - images_before) & own_tags)
     if created:
         subprocess.run(["docker", "rmi", *created], capture_output=True)
+
+
+def _git_is_dirty(root: Path = ROOT) -> bool:
+    done = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        return True
+    return bool(done.stdout.strip())
 
 
 def drive_free(
@@ -630,7 +813,11 @@ def drive_free(
         bug_payload, bug_err = _parse_json_stdout(bug_done.stdout)
         check(f"{prefix}planted-bug output is valid JSON", bug_payload is not None, bug_err)
         if bug_payload is not None:
-            for label, passed, detail in evaluate_bug_answer(bug_payload, expected_file=MINI_EXPECTED_FILE):
+            for label, passed, detail in evaluate_bug_answer(
+                bug_payload,
+                expected_file=MINI_EXPECTED_FILE,
+                expected_failed_step=MINI_EXPECTED_FAILED_STEP,
+            ):
                 check(f"{prefix}{label}", passed, detail)
 
         bug_log = parse_log_path_from_stderr(bug_done.stderr)
@@ -799,6 +986,8 @@ def main(argv: list[str] | None = None) -> int:
     began = time.monotonic()
     evidence = _new_evidence_dir()
     rows: list[dict[str, Any]] = []
+    break_plan = bool(getattr(args, "break_plan", False))
+    repeat = int(getattr(args, "repeat", 1))
 
     def check(what: str, passed: bool, detail: object = None) -> None:
         rows.append({"check": what, "passed": bool(passed), "detail": None if passed else detail})
@@ -808,37 +997,77 @@ def main(argv: list[str] | None = None) -> int:
     images_before = set(docker("images", "--format", "{{.Repository}}:{{.Tag}}").split())
     base = Path(tempfile.mkdtemp(prefix="verify-", dir=evidence))
     copy: Copy | None = None
-    events_proc, events_log = _start_events_capture(evidence)
+    copy_site_repo: Path | None = None
+    copy_branch = "main"
+    events_proc: subprocess.Popen[str] | None = None
+    events_log: Path | None = None
     records_found = 0
     details: dict[str, Any] = {}
-    website_prefix = "bug-finder-website:main-"
+    terminated_by: int | None = None
+    cleanup_started = False
+
+    managed_signals = (signal.SIGTERM, signal.SIGHUP)
+    prev_handlers = {sig: signal.getsignal(sig) for sig in managed_signals}
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        nonlocal terminated_by
+        if cleanup_started or terminated_by is not None:
+            return
+        terminated_by = signum
+        raise _TerminatedBySignal(signum)
+
+    for sig in managed_signals:
+        signal.signal(sig, _handle_signal)
 
     try:
+        events_proc, events_log = _start_events_capture(evidence)
         if paid and (mode == "full" or explicit_site):
-            website_prefix = "bug-finder-website:test-waitlist-"
+            copy_site_repo = site_repo
+            copy_branch = PAID_BROKEN_BRANCH
             copies_count = 1 if mode == "micro" else None
             copy = Copy("paid", base, site_repo, evidence, paid=True, copies_count=copies_count)
             details = drive_paid(copy, check, mode=mode, branch=PAID_BROKEN_BRANCH)
         elif paid:
             fixture_repo = make_fixture_repo(MINI_SITE_FIXTURE, base / "mini-site-repo")
+            copy_site_repo = fixture_repo
+            copy_branch = "main"
             copy = Copy("paid-micro", base, fixture_repo, evidence, paid=True, copies_count=1)
             details = drive_paid(copy, check, mode="micro", branch="main")
         else:
             fixture_repo = make_fixture_repo(MINI_SITE_FIXTURE, base / "mini-site-repo")
+            copy_site_repo = fixture_repo
+            copy_branch = "main"
             copy = Copy("free", base, fixture_repo, evidence, paid=False, copies_count=1)
-            details = drive_free(copy, check, repeat=args.repeat, break_plan=args.break_plan)
+            details = drive_free(copy, check, repeat=repeat, break_plan=break_plan)
+    except _TerminatedBySignal as exc:
+        terminated_by = exc.signum
+        check("the run reached its end", False, str(exc))
+    except KeyboardInterrupt:
+        terminated_by = signal.SIGINT
+        check("the run reached its end", False, "interrupted by SIGINT")
     except Exception as exc:
         check("the run reached its end", False, f"{type(exc).__name__}: {exc}")
     finally:
-        if copy is not None:
-            records_found = count_records(copy.folder)
-            _copy_var_artifacts(copy, evidence)
-            copy.cleanup()
-            _finish_events_capture(events_proc, events_log, copy.project)
-            _cleanup_created_images(images_before, copy, website_prefix)
-        else:
-            _finish_events_capture(events_proc, events_log, "bug-finder-")
-        shutil.rmtree(base, ignore_errors=True)
+        cleanup_started = True
+        try:
+            if copy is not None:
+                website_image = (
+                    _website_image_tag(copy_site_repo, copy_branch, copy.folder)
+                    if copy_site_repo is not None
+                    else None
+                )
+                records_found = count_records(copy.folder)
+                _copy_var_artifacts(copy, evidence)
+                copy.cleanup()
+                if events_proc is not None and events_log is not None:
+                    _finish_events_capture(events_proc, events_log, copy.project)
+                _cleanup_created_images(images_before, copy, website_image)
+            elif events_proc is not None and events_log is not None:
+                _finish_events_capture(events_proc, events_log, None)
+            shutil.rmtree(base, ignore_errors=True)
+        finally:
+            for sig, handler in prev_handlers.items():
+                signal.signal(sig, handler)
 
     left = copy.left_behind() if copy is not None else []
     check("nothing is left after the clean-up", not left, left)
@@ -849,16 +1078,25 @@ def main(argv: list[str] | None = None) -> int:
         capture_output=True,
         text=True,
     ).stdout.strip()
+    dirty = _git_is_dirty(ROOT)
     failed = sum(not row["passed"] for row in rows)
     passed_count = len(rows) - failed
     total_seconds = round(time.monotonic() - began, 2)
 
-    report = {
+    negative_control_verified: bool | None = None
+    negative_control_message: str | None = None
+    if break_plan:
+        negative_control_verified, negative_control_message = check_negative_control(
+            rows, repeat=repeat, expected_file=MINI_EXPECTED_FILE
+        )
+
+    report: dict[str, Any] = {
         "command": args.command,
         "mode": mode,
-        "break_plan": bool(getattr(args, "break_plan", False)),
-        "repeat": int(getattr(args, "repeat", 1)),
+        "break_plan": break_plan,
+        "repeat": repeat,
         "commit": commit,
+        "dirty": dirty,
         "seconds": total_seconds,
         "passed": passed_count,
         "failed": failed,
@@ -868,8 +1106,17 @@ def main(argv: list[str] | None = None) -> int:
         "cost_usd": details.get("cost_usd", 0.0),
         "checks": rows,
     }
+    if break_plan:
+        report["negative_control_verified"] = bool(negative_control_verified)
     (evidence / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"\n{passed_count} passed, {failed} failed ({len(rows)} total) in {total_seconds}s. Evidence: {evidence}")
+    if break_plan and negative_control_message is not None:
+        print(negative_control_message, flush=True)
+        if terminated_by is not None:
+            return 128 + terminated_by
+        return 1 if negative_control_verified else 2
+    if terminated_by is not None:
+        return 128 + terminated_by
     return 1 if failed else 0
 
 
