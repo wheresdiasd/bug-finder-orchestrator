@@ -8,7 +8,7 @@ Someone says a website is broken. The team loses hours finding out if it is true
 
 ## The customer
 
-A team that owns a website and changes its code.
+A team that owns one or more applications and changes their code. We start with client applications: the part that runs in a user's browser.
 
 ## What the product does for them
 
@@ -35,9 +35,11 @@ When two principles conflict, the one higher in the table wins.
 
 | Today | Direction |
 | --- | --- |
-| One website | Many codebases |
+| One website | Several applications for each customer, each with its own code |
 | One environment | Several environments for each product |
 | Knowledge about a website written by hand | A knowledge base for each customer, plugged in on demand |
+| A feature map that our agent skills write, with an easy setup | A software map for each application. For a client application, it includes the feature maps |
+| Runs kept as files on one server | A separate database for each customer |
 
 ## What does not belong on this page
 
