@@ -1,4 +1,4 @@
-"""Tests for the verify-docs-sync skill's checks of the links and code names in the docs."""
+"""Tests for the verify-docs-sync skill's checks of the links, retired names and code names in the docs."""
 
 import importlib.util
 import re
@@ -19,6 +19,11 @@ spec.loader.exec_module(check_docs)
 def test_no_page_has_a_broken_link() -> None:
     pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
     assert check_docs.check_links_and_anchors(pages, ROOT)["findings"] == []
+
+
+def test_no_page_has_a_retired_name() -> None:
+    pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
+    assert check_docs.check_stale_terms(pages, ROOT)["findings"] == []
 
 
 def test_the_contract_pages_name_only_types_and_tests_that_exist() -> None:
