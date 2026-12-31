@@ -28,12 +28,12 @@ FOUND = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<text>.*)\[(?P<co
 CASES: dict[str, str] = {
     "a_model_answer_is_not_quote_checked_code": """
 from src.orchestrator.gates import RunResult
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, QuoteCheckedCode
+from src.orchestrator.stage2_schemas import Attempt, SuspectedCode, QuoteCheckedCode
 
-def wrong(ways: list[Attempt], answer: CodeCause) -> RunResult:
+def wrong(ways: list[Attempt], answer: SuspectedCode) -> RunResult:
     return RunResult(ways=ways, suspected_code=answer)  # rejected: arg-type
 
-def wrong_copy(result: RunResult, answer: CodeCause) -> RunResult:
+def wrong_copy(result: RunResult, answer: SuspectedCode) -> RunResult:
     return result.with_suspected_code(answer)  # rejected: arg-type
 
 def right(ways: list[Attempt], checked: QuoteCheckedCode) -> RunResult:

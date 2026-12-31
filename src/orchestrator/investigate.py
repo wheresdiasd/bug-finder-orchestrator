@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, CodeQuote, FailureOpinion, QuoteCheckedCode
+from src.orchestrator.stage2_schemas import Attempt, CodeQuote, FailureOpinion, QuoteCheckedCode, SuspectedCode
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
@@ -91,8 +91,8 @@ def _compact_messages_for_summary(
     return compacted
 
 
-def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> CodeCause:
-    return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
+def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> SuspectedCode:
+    return ask(llm, SuspectedCode, _compact_messages_for_summary(messages), who="Investigate stage")
 
 
 def _step_messages(step: object) -> list[BaseMessage]:
@@ -158,7 +158,7 @@ def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     return None
 
 
-def _quote_checked(root: Path, answer: CodeCause) -> QuoteCheckedCode:
+def _quote_checked(root: Path, answer: SuspectedCode) -> QuoteCheckedCode:
     """Return the answer with only the places whose quote is in the file. This is the quote check."""
     checked: list[CodeQuote] = []
     for place in answer.causes:

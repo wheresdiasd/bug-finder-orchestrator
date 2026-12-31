@@ -137,7 +137,7 @@ class CodeQuote(BaseModel):
     why: str = Field(description="How this line makes the step fail.")
 
 
-class CodeCause(BaseModel):
+class SuspectedCode(BaseModel):
     """Where the code goes wrong for the step that failed."""
 
     causes: list[CodeQuote] = Field(
@@ -147,8 +147,8 @@ class CodeCause(BaseModel):
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
 
 
-class QuoteCheckedCode(CodeCause):
-    """A CodeCause in which every quote was found in its file. Only the quote check in investigate.py builds one."""
+class QuoteCheckedCode(SuspectedCode):
+    """A SuspectedCode in which every quote was found in its file. Only the quote check in investigate.py builds one."""
 
 
 class StageFailure(BaseModel):

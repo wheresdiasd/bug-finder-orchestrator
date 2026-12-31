@@ -40,7 +40,7 @@ from src.orchestrator.schemas import ReportSummary, BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import (
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
     FailureOpinion,
     CheckPlan,
@@ -425,8 +425,8 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
                 confidence=0.95,
                 evidence_summary=f"API echoed {FAKE_OPENAI_KEY} and {FAKE_OWN_SECRET}",
             )
-        if schema is CodeCause:
-            return CodeCause(
+        if schema is SuspectedCode:
+            return SuspectedCode(
                 causes=[CodeQuote(file="pay.js", quote="function onPayClick() { return null; }", why="No-op click")]
             )
         raise AssertionError(f"Unexpected schema {schema}")

@@ -35,7 +35,7 @@ from src.sandbox import docker_runner
 from src.sandbox.runner_client import RunnerError
 from src.orchestrator.stage2_schemas import (
     Attempt,
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
     FailureOpinion,
     CheckPlan,
@@ -114,8 +114,8 @@ def _judge(match: str = "same_problem", tag: TriageTag = TriageTag.UI_FUNCTIONAL
     return FailureOpinion(problem_match=match, triage_tag=tag, confidence=0.9, evidence_summary=why)
 
 
-def _cause(file: str = "src/App.js", quote: str = QUOTE) -> CodeCause:
-    return CodeCause(causes=[CodeQuote(file=file, quote=quote, why="The click does nothing.")])
+def _suspected(file: str = "src/App.js", quote: str = QUOTE) -> SuspectedCode:
+    return SuspectedCode(causes=[CodeQuote(file=file, quote=quote, why="The click does nothing.")])
 
 
 @pytest.fixture
@@ -136,7 +136,7 @@ class _Run:
         self.error = "Locator expected to be visible"
         self.kind = 1
         self.model = _FakeStage2Model(structured_outputs={
-            CheckPlan: answers.get("plans", []), FailureOpinion: answers.get("judged", []), CodeCause: answers.get("found", []),
+            CheckPlan: answers.get("plans", []), FailureOpinion: answers.get("judged", []), SuspectedCode: answers.get("found", []),
         })
         self.state: SharedState = create_initial_state(BugReportInput(text="Joining does not work"), run_id="run-1")
         self.state["intent"] = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
@@ -169,11 +169,11 @@ class _Run:
 
 
 def test_every_way_in_is_tried_and_code_is_read_only_after_a_failure(repo: Path) -> None:
-    run = _Run(repo, ["'join-dialog'", None], plans=[_plan("open-hero", "open-header")], judged=[_judge()], found=[_cause()])
+    run = _Run(repo, ["'join-dialog'", None], plans=[_plan("open-hero", "open-header")], judged=[_judge()], found=[_suspected()])
     result = run.go()
 
     assert run.attempts == ["attempt_1", "attempt_2"]
-    assert run.asked() == ["CheckPlan", "FailureOpinion", "CodeCause"]
+    assert run.asked() == ["CheckPlan", "FailureOpinion", "SuspectedCode"]
     assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
     assert result.tried[0] == "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero"
     assert "every step worked" in result.tried[1]
@@ -206,7 +206,7 @@ def test_a_working_page_is_never_judged_or_searched(repo: Path) -> None:
     ],
 )
 def test_a_click_that_cannot_happen_is_a_failed_step(repo: Path, error: str, stop_reason: str | None) -> None:
-    run = _Run(repo, [".click()"] * 2, plans=[_plan("open-hero"), _plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run = _Run(repo, [".click()"] * 2, plans=[_plan("open-hero"), _plan("open-hero")], judged=[_judge()], found=[_suspected()])
     run.kind, run.error = 2, error
     assert run.go().stop_reason == stop_reason
 
@@ -283,7 +283,7 @@ def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
 def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, second_judge: list[str], stop_reason: str | None) -> None:
     run = _Run(
         repo, ["'join-email'", second_fails], plans=[_plan("open-hero"), _plan("open-header")],
-        judged=[_judge("different_problem", why="THE DRAWER WAS CLOSED"), *map(_judge, second_judge)], found=[_cause()],
+        judged=[_judge("different_problem", why="THE DRAWER WAS CLOSED"), *map(_judge, second_judge)], found=[_suspected()],
     )
     assert run.go().stop_reason == stop_reason
     assert run.attempts == ["attempt_1", "attempt_2"]
@@ -350,17 +350,17 @@ def test_nothing_runs_without_a_feature_map_or_feature(repo: Path) -> None:
 )
 def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: str, problem: str) -> None:
     (repo.parent / "outside.js").write_text(QUOTE, encoding="utf-8")
-    bad = [_cause(file, quote), _cause(file, quote)]
+    bad = [_suspected(file, quote), _suspected(file, quote)]
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=bad)
     result = run.go()
     assert (result.problem_seen, result.suspected_files, result.stop_reason) == (True, [], "code_not_found")
-    assert run.asked().count("CodeCause") == 2, "asked again once, never more"
+    assert run.asked().count("SuspectedCode") == 2, "asked again once, never more"
     sent = run.model.capture["structured_calls"][-1][1][-1].content
     assert file in sent and quote in sent and problem in sent
 
 
 def test_a_rejected_quote_is_explained_and_can_be_corrected(repo: Path) -> None:
-    found = [_cause(quote=");"), _cause()]
+    found = [_suspected(quote=");"), _suspected()]
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=found)
     result = run.go()
     assert (result.stop_reason, result.suspected_files) == (None, ["src/App.js"])
@@ -368,15 +368,15 @@ def test_a_rejected_quote_is_explained_and_can_be_corrected(repo: Path) -> None:
     assert '"quote": ");"' in run.log.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("answer", [CodeCause(reason="Not found."), CodeCause(causes=_cause().causes + _cause(quote=");").causes)])
-def test_the_ai_is_not_asked_again_without_a_reason(repo: Path, answer: CodeCause) -> None:
+@pytest.mark.parametrize("answer", [SuspectedCode(reason="Not found."), SuspectedCode(causes=_suspected().causes + _suspected(quote=");").causes)])
+def test_the_ai_is_not_asked_again_without_a_reason(repo: Path, answer: SuspectedCode) -> None:
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[answer])
     run.go()
-    assert run.asked().count("CodeCause") == 1
+    assert run.asked().count("SuspectedCode") == 1
 
 
 def test_a_search_that_runs_out_of_steps_still_answers(repo: Path) -> None:
-    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_suspected()])
     run.model.loop_forever = True
     assert run.go().suspected_files == ["src/App.js"]
     sent = run.model.capture["structured_calls"][-1][1]
@@ -486,7 +486,7 @@ def test_code_search_cannot_exceed_limit_by_delegating(repo: Path) -> None:
             return self
 
         def with_structured_output(self, schema: type[Any], **kwargs: Any) -> Any:
-            outputs = {CheckPlan: [_plan("open-hero")], FailureOpinion: [_judge()], CodeCause: [_cause()]}
+            outputs = {CheckPlan: [_plan("open-hero")], FailureOpinion: [_judge()], SuspectedCode: [_suspected()]}
 
             class _Structured:
                 def invoke(self, messages: list[Any]) -> Any:
@@ -511,7 +511,7 @@ def test_code_search_cannot_exceed_limit_by_delegating(repo: Path) -> None:
 
 def test_code_search_finds_cause_with_normal_filesystem_tools(repo: Path) -> None:
     """Normal read-only codebase inspection (ls, grep, read_file) still works without delegation."""
-    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_suspected()])
     run.model.tool_replies = [
         AIMessage(
             content="",
@@ -666,7 +666,7 @@ class _LocalFakeProviderServer:
                 if server_ref.mode == "empty_openai_structured":
                     req = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     is_structured = bool(req.get("response_format")) or any(
-                        t.get("function", {}).get("name") in ("CodeCause", "CheckPlan", "FailureOpinion")
+                        t.get("function", {}).get("name") in ("SuspectedCode", "CheckPlan", "FailureOpinion")
                         for t in (req.get("tools") or [])
                     )
                     content = "" if is_structured else "Finished inspecting repository."
@@ -874,7 +874,7 @@ def test_cli_keeps_seen_problem_when_code_search_fails(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero")],
             FailureOpinion: [_judge()],
-            CodeCause: list(summary_replies),
+            SuspectedCode: list(summary_replies),
         },
     )
     _wire_cli(monkeypatch, model, run.browser)
@@ -908,7 +908,7 @@ def test_cli_keeps_seen_problem_when_code_search_fails(
     assert stage2["stage_error"]["error_type"] == expected_type
     assert stage2["stage_error"]["error"]
     if summary_replies == [None]:
-        assert stage2["stage_error"]["error"] == "Investigate stage returned no structured CodeCause."
+        assert stage2["stage_error"]["error"] == "Investigate stage returned no structured SuspectedCode."
     if "made-up-env-secret-999" in str(search_reply or summary_replies):
         assert "[hidden]" in stage2["stage_error"]["error"]
 
@@ -967,7 +967,7 @@ def test_cli_keeps_first_opinion_when_second_attempt_fails(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero"), *second_plans],
             FailureOpinion: [_judge("different_problem", why="THE DRAWER WAS CLOSED"), *second_judged],
-            CodeCause: [],
+            SuspectedCode: [],
         },
     )
     _wire_cli(monkeypatch, model, run.browser)
@@ -1029,7 +1029,7 @@ def test_cli_second_round_browser_env_error_keeps_first_opinion(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero"), _plan("open-header")],
             FailureOpinion: [_judge("different_problem", why="THE DRAWER WAS CLOSED")],
-            CodeCause: [],
+            SuspectedCode: [],
         },
     )
     real_run_in_docker = docker_runner.run_in_docker
@@ -1100,7 +1100,7 @@ def test_round2_seen_problem_code_search_failure_shows_both_rounds(
                 _judge("different_problem", why="THE DRAWER WAS CLOSED"),
                 _judge("same_problem", why="Dialog stayed closed"),
             ],
-            CodeCause: [TimeoutError("code search timed out")],
+            SuspectedCode: [TimeoutError("code search timed out")],
         },
     )
     _wire_cli(monkeypatch, model, run.browser)
@@ -1175,7 +1175,7 @@ def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path
         ["'join-dialog'"],
         plans=[_plan("open-hero")],
         judged=[_judge()],
-        found=[_cause(bad_path, QUOTE), _cause()],
+        found=[_suspected(bad_path, QUOTE), _suspected()],
     )
     result = run.go()
     assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
@@ -1185,7 +1185,7 @@ def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path
         ["'join-dialog'"],
         plans=[_plan("open-hero")],
         judged=[_judge()],
-        found=[_cause(bad_path, QUOTE), _cause(bad_path, QUOTE)],
+        found=[_suspected(bad_path, QUOTE), _suspected(bad_path, QUOTE)],
     )
     unfixed = run_unfixed.go()
     assert (unfixed.problem_seen, unfixed.stop_reason, unfixed.suspected_files) == (True, "code_not_found", [])
@@ -1196,7 +1196,7 @@ def test_successful_output_matches_base_keys(repo: Path) -> None:
         "opinion", "suspected_code", "not_tested_because", "tried", "repro_script_path",
         "suspected_files", "problem_seen", "stop_reason", "status",
     }
-    ok_run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    ok_run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_suspected()])
     ok_data = ok_run.go().model_dump(mode="json")
     assert set(ok_data.keys()) == base_keys
 
@@ -1209,7 +1209,7 @@ def test_empty_structured_output_does_not_multiply_call_counts(repo: Path) -> No
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[None])
     result = run.go()
     assert result.problem_seen is True and result.stop_reason == "code_search_failed"
-    assert run.asked().count("CodeCause") == 1
+    assert run.asked().count("SuspectedCode") == 1
 
 
 @pytest.mark.parametrize(
@@ -1253,7 +1253,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     run = _Run(repo, ["'join-dialog'"])
     intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
-        structured_outputs={ReportSummary: [intent], CheckPlan: [_plan("open-hero")], FailureOpinion: [_judge()], CodeCause: [_cause()]},
+        structured_outputs={ReportSummary: [intent], CheckPlan: [_plan("open-hero")], FailureOpinion: [_judge()], SuspectedCode: [_suspected()]},
     )
     _wire_cli(monkeypatch, model, run.browser)
     log_path = repo.parent / "internal-bug.jsonl"
@@ -1324,7 +1324,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
         return create_deep_agent(model=llm, tools=[broken_repo_tool], system_prompt=system_prompt)
 
     monkeypatch.setattr(investigate, "create_repo_agent", _agent_with_broken_tool)
-    run_tool = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
+    run_tool = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_suspected()])
     run_tool.model.tool_replies = [
         AIMessage(content="", tool_calls=[{"id": "t1", "name": "broken_repo_tool", "args": {"path": "/"}}]),
         AIMessage(content="done"),
@@ -1353,7 +1353,7 @@ def test_cli_reporting_hazards_never_lose_result(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero")],
             FailureOpinion: [_judge()],
-            CodeCause: [TimeoutError("code search timed out")] if code_search_fails else [_cause()],
+            SuspectedCode: [TimeoutError("code search timed out")] if code_search_fails else [_suspected()],
         },
     )
     _wire_cli(monkeypatch, model, run.browser)
@@ -1423,7 +1423,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero")],
             FailureOpinion: [_judge()],
-            CodeCause: [_BadStrError()],
+            SuspectedCode: [_BadStrError()],
         },
     )
     _wire_cli(monkeypatch, model, run.browser)
@@ -1448,7 +1448,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
             ReportSummary: [intent],
             CheckPlan: [_plan("open-hero")],
             FailureOpinion: [_judge()],
-            CodeCause: [RuntimeError("bad \ud800 char")],
+            SuspectedCode: [RuntimeError("bad \ud800 char")],
         },
     )
     _wire_cli(monkeypatch, model2, run2.browser)

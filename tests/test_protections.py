@@ -22,7 +22,7 @@ from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import ReportSummary, BugReportInput, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     Attempt,
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
     FailureOpinion,
     QuoteCheckedCode,
@@ -264,7 +264,7 @@ def test_only_the_quote_check_builds_quote_checked_code() -> None:
             lines = _unchecked_code_uses(path.read_text(encoding="utf-8"), in_check)
             assert not lines, f"{path}: lines {lines} use QuoteCheckedCode outside the quote check"
     with pytest.raises(ValidationError):
-        RunResult(ways=[_way()], opinion=_judge(), suspected_code=CodeCause(causes=CHECKED_CODE.causes))
+        RunResult(ways=[_way()], opinion=_judge(), suspected_code=SuspectedCode(causes=CHECKED_CODE.causes))
 
 
 @pytest.mark.parametrize(
@@ -375,7 +375,7 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     ],
 )
 def test_gate_2_gives_one_reason_to_stop(
-    outcome: AttemptOutcome | None, judged: FailureOpinion | None, code: CodeCause | None, reason: str | None
+    outcome: AttemptOutcome | None, judged: FailureOpinion | None, code: SuspectedCode | None, reason: str | None
 ) -> None:
     result = RunResult(ways=[_way(outcome)] if outcome else [], opinion=judged, suspected_code=code)
     assert result.stop_reason == reason

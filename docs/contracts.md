@@ -29,7 +29,7 @@ flowchart TD
     write -->|ValidatedScript| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
     judge -->|FailureOpinion| search["Search the code"]
-    search -->|CodeCause| quotes["Look up every quote in its file"]
+    search -->|SuspectedCode| quotes["Look up every quote in its file"]
     quotes -->|QuoteCheckedCode| gate["Decide"]
     gate -->|RunResult| out(["Printed JSON"])
 
@@ -55,7 +55,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
 | `FailureOpinion` | AI | `ask` | The stage fails |
-| `CodeCause` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
+| `SuspectedCode` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
 | `QuoteCheckedCode` | `_quote_checked` | mypy: no other type fits in the result | The run stops with `code_not_found` |
 | `RunResult` | [gates.py](../src/orchestrator/gates.py) | It calculates every decision itself | A decision passed in is refused |
 
@@ -80,7 +80,7 @@ classDiagram
         confidence: 0 to 1
         evidence_summary: text
     }
-    class CodeCause {
+    class SuspectedCode {
         causes: list of CodeQuote
         reason: text
     }
@@ -89,7 +89,7 @@ classDiagram
         quote: one line of code
         why: text
     }
-    CodeCause --> CodeQuote
+    SuspectedCode --> CodeQuote
 ```
 
 ```mermaid

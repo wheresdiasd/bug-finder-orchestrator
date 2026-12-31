@@ -12,7 +12,7 @@ from src.orchestrator.stage2_schemas import Attempt, FailureOpinion
 from src.sandbox.results import PageEvidence, is_visible
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
-    "Give the code behind the failed step as CodeCause. Copy each quote exactly from a file you opened. "
+    "Give the code behind the failed step as SuspectedCode. Copy each quote exactly from a file you opened. "
     "If the mistake is missing code, quote the line next to where it belongs."
 )
 
@@ -162,6 +162,6 @@ def build_quote_problem_message(problems: list[str]) -> HumanMessage:
     listed = "\n".join(f"- {problem}" for problem in problems)
     return HumanMessage(content=(
         f"Your quotes could not be confirmed:\n{listed}\n\n"
-        "Give the CodeCause again. Quote a longer line from the same piece of code, copied exactly from a file you opened. "
+        "Give the SuspectedCode again. Quote a longer line from the same piece of code, copied exactly from a file you opened. "
         "Leave `causes` empty if you can't quote the code."
     ))
