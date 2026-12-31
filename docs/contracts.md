@@ -33,15 +33,15 @@ flowchart TD
     quotes -->|QuoteCheckedCode| gate["Decide"]
     gate -->|RunResult| out(["Printed JSON"])
 
-    classDef ai fill:#6d28d9,stroke:#4c1d95,color:#ffffff
-    classDef code fill:#047857,stroke:#064e3b,color:#ffffff
-    classDef box fill:#b45309,stroke:#78350f,color:#ffffff
+    classDef ai fill:#2b6cb0,stroke:#1e4e8c,color:#ffffff
+    classDef code fill:#475569,stroke:#334155,color:#ffffff
+    classDef box fill:#0f766e,stroke:#115e59,color:#ffffff
     class read,plan,judge,search ai
     class write,quotes,gate code
     class run box
 ```
 
-Purple is the AI model. Green is our code. Orange is the sandbox.
+Blue is the AI model. Grey is our code. Teal is the sandbox.
 
 ## Who checks what
 
