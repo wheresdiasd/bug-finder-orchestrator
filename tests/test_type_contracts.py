@@ -143,6 +143,33 @@ def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
 def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
+    "a_message_list_holds_only_messages": """
+from langchain_core.messages import BaseMessage, ToolMessage
+from src.orchestrator.investigate import _compact_messages_for_summary
+
+def wrong(messages: list[BaseMessage]) -> list[str]:
+    _compact_messages_for_summary([{"role": "tool", "content": "x"}])  # rejected: list-item
+    return [m.tool_call_id for m in _compact_messages_for_summary(messages)]  # rejected: attr-defined
+
+def right(messages: list[BaseMessage]) -> list[str]:
+    return [m.tool_call_id for m in _compact_messages_for_summary(messages) if isinstance(m, ToolMessage)]
+""",
+    "the_search_agent_takes_a_model_and_gives_steps_to_check": """
+from pathlib import Path
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+from src.orchestrator.repo_agent import create_repo_agent
+
+def wrong(root: Path, llm: BaseChatModel, question: HumanMessage) -> None:
+    create_repo_agent(root, llm.bind_tools([]), system_prompt="Find the code.")  # rejected: arg-type
+    agent = create_repo_agent(root, llm, system_prompt="Find the code.")
+    for step in agent.stream({"messages": [question]}, stream_mode="updates"):  # rejected: arg-type
+        print(step["messages"])  # rejected: index
+
+def right(root: Path, llm: BaseChatModel, question: HumanMessage) -> int:
+    agent = create_repo_agent(root, llm, system_prompt="Find the code.")
+    return sum(isinstance(step, dict) for step in agent.stream({"messages": [question]}, stream_mode="values"))
+""",
 }
 
 
