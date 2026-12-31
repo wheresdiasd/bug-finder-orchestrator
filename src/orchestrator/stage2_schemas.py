@@ -69,7 +69,7 @@ class WayIn(BaseModel):
     )
 
 
-class PagePlan(BaseModel):
+class CheckPlan(BaseModel):
     """What to try on the page. Every way in is followed by the same shared steps."""
 
     ways_in: list[WayIn] = Field(

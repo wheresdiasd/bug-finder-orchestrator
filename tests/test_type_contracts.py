@@ -70,13 +70,13 @@ def right() -> tuple[BrowserRecord, CodeQuote]:
     "ask_returns_the_schema_it_was_given": """
 from langchain_core.language_models import BaseChatModel
 from src.orchestrator.models import ask
-from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan
+from src.orchestrator.stage2_schemas import DiagnosticReport, CheckPlan
 
-def wrong(llm: BaseChatModel) -> PagePlan:
+def wrong(llm: BaseChatModel) -> CheckPlan:
     return ask(llm, DiagnosticReport, [], who="Reproduce stage")  # rejected: return-value
 
 def right(llm: BaseChatModel) -> int:
-    return len(ask(llm, PagePlan, [], who="Reproduce stage").ways_in)
+    return len(ask(llm, CheckPlan, [], who="Reproduce stage").ways_in)
 """,
     "an_evidence_value_is_checked_before_use": """
 from src.sandbox.results import PageEvidence
@@ -130,17 +130,17 @@ def right(state: SharedState, feature_map: str, target_url: str, folder: Path) -
     "a_browser_runner_takes_address_folder_and_checked_script": """
 from pathlib import Path
 from src.orchestrator.reproduce import RunnerFn, try_way
-from src.orchestrator.stage2_schemas import PagePlan, WayIn
+from src.orchestrator.stage2_schemas import CheckPlan, WayIn
 from src.sandbox.results import BrowserRecord
 from src.sandbox.script_validator import ValidatedScript
 
 def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> BrowserRecord:
     raise NotImplementedError
 
-def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
+def wrong(plan: CheckPlan, way: WayIn, folder: Path) -> None:
     try_way(plan, way, 1, "http://site/", folder, swapped)  # rejected: arg-type
 
-def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
+def right(plan: CheckPlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
     "a_message_list_holds_only_messages": """

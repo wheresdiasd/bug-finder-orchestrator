@@ -19,7 +19,7 @@ from prompt_checks.datasets import (
 )
 from src.orchestrator.page_steps import CHECKS
 from src.orchestrator.schemas import ReportSummary, RunStatus
-from src.orchestrator.stage2_schemas import CodeQuote, DiagnosticReport, PagePlan, ProofMatch
+from src.orchestrator.stage2_schemas import CodeQuote, DiagnosticReport, CheckPlan, ProofMatch
 
 if TYPE_CHECKING:
     from langsmith.schemas import Example, Run
@@ -50,7 +50,7 @@ class IntentAnswer(BaseModel):
 class PlanAnswer(BaseModel):
     """What the planner target answers: the plan, and why it can't run when it can't."""
 
-    plan: PagePlan
+    plan: CheckPlan
     problem: str | None
 
 

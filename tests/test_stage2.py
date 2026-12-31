@@ -38,7 +38,7 @@ from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
     DiagnosticReport,
-    PagePlan,
+    CheckPlan,
     Step,
     TriageTag,
     WayIn,
@@ -106,8 +106,8 @@ def _way(name: str) -> WayIn:
     return WayIn(label=name, steps=[Step(action="click", name=name), Step(action="see", name="join-dialog")])
 
 
-def _plan(*names: str) -> PagePlan:
-    return PagePlan(ways_in=[_way(name) for name in names], then=[Step(action="see", name="join-email")])
+def _plan(*names: str) -> CheckPlan:
+    return CheckPlan(ways_in=[_way(name) for name in names], then=[Step(action="see", name="join-email")])
 
 
 def _judge(match: str = "same_failure", tag: TriageTag = TriageTag.UI_FUNCTIONAL, why: str = "Nothing opened") -> DiagnosticReport:
@@ -136,7 +136,7 @@ class _Run:
         self.error = "Locator expected to be visible"
         self.kind = 1
         self.model = _FakeStage2Model(structured_outputs={
-            PagePlan: answers.get("plans", []), DiagnosticReport: answers.get("judged", []), CodeCause: answers.get("found", []),
+            CheckPlan: answers.get("plans", []), DiagnosticReport: answers.get("judged", []), CodeCause: answers.get("found", []),
         })
         self.state: SharedState = create_initial_state(BugReportInput(text="Joining does not work"), run_id="run-1")
         self.state["intent"] = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
@@ -173,7 +173,7 @@ def test_every_way_in_is_tried_and_code_is_read_only_after_a_failure(repo: Path)
     result = run.go()
 
     assert run.attempts == ["attempt_1", "attempt_2"]
-    assert run.asked() == ["PagePlan", "DiagnosticReport", "CodeCause"]
+    assert run.asked() == ["CheckPlan", "DiagnosticReport", "CodeCause"]
     assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
     assert result.tried[0] == "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero"
     assert "every step worked" in result.tried[1]
@@ -194,7 +194,7 @@ def test_a_working_page_is_never_judged_or_searched(repo: Path) -> None:
     run = _Run(repo, [None, None], plans=[_plan("open-hero", "open-header")])
     result = run.go()
     assert result.stop_reason == "problem_not_seen" and result.status == RunStatus.NEEDS_A_PERSON
-    assert run.asked() == ["PagePlan"], "no model may turn a working page into a bug"
+    assert run.asked() == ["CheckPlan"], "no model may turn a working page into a bug"
 
 
 @pytest.mark.parametrize(
@@ -216,7 +216,7 @@ def test_a_setup_problem_is_not_a_bug(repo: Path, tag: TriageTag) -> None:
     run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero")], judged=[_judge(tag=tag)])
     result = run.go()
     assert (result.stop_reason, result.problem_seen) == ("setup_problem", False)
-    assert run.asked() == ["PagePlan", "DiagnosticReport"], "no second plan and no code search"
+    assert run.asked() == ["CheckPlan", "DiagnosticReport"], "no second plan and no code search"
 
 
 def test_a_missing_setting_shown_on_the_page_stops_without_asking_a_model(repo: Path) -> None:
@@ -225,7 +225,7 @@ def test_a_missing_setting_shown_on_the_page_stops_without_asking_a_model(repo: 
     result = run.go()
     assert result.stop_reason == "setup_problem"
     assert "Verification is not configured yet." in result.tried[0]
-    assert run.asked() == ["PagePlan"]
+    assert run.asked() == ["CheckPlan"]
 
 
 @pytest.mark.parametrize("kind", [1, 2, 3])
@@ -236,7 +236,7 @@ def test_a_page_that_never_opened_is_not_a_bug_and_not_a_wrong_plan(repo: Path, 
     assert (result.stop_reason, result.problem_seen) == ("could_not_test", False)
     assert result.tried[0] == "open-hero: could not be tried (Page.goto: Timeout 15000ms exceeded.)"
     assert "Page.goto: Timeout" in run.log.read_text(encoding="utf-8")
-    assert run.asked() == ["PagePlan"] and len(run.attempts) == 2
+    assert run.asked() == ["CheckPlan"] and len(run.attempts) == 2
 
 
 def test_ways_run_together_and_results_keep_the_order_of_the_plan(
@@ -287,7 +287,7 @@ def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, se
     )
     assert run.go().stop_reason == stop_reason
     assert run.attempts == ["attempt_1", "attempt_2"]
-    assert "THE DRAWER WAS CLOSED" in run.message("PagePlan", 1) and "- button Join" in run.message("PagePlan", 1)
+    assert "THE DRAWER WAS CLOSED" in run.message("CheckPlan", 1) and "- button Join" in run.message("CheckPlan", 1)
     assert len(run.state["repro_history"]) == 2
 
 
@@ -303,12 +303,12 @@ def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) 
 
     run.browser = _browser
     assert run.go().stop_reason == "problem_not_seen"
-    asked = run.message("PagePlan", 1)
+    asked = run.message("CheckPlan", 1)
     assert "Error:\nHEADER DID NOTHING" in asked and "Error:\nFIRST PAGE NEVER OPENED" not in asked
 
 
-@pytest.mark.parametrize("second", [[PagePlan(cannot_test="Not in the map.")], [_plan("open-footer")] * 2])
-def test_a_correction_without_a_new_plan_keeps_the_first_result(repo: Path, second: list[PagePlan]) -> None:
+@pytest.mark.parametrize("second", [[CheckPlan(cannot_test="Not in the map.")], [_plan("open-footer")] * 2])
+def test_a_correction_without_a_new_plan_keeps_the_first_result(repo: Path, second: list[CheckPlan]) -> None:
     run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero"), *second], judged=[_judge("different_failure")])
     result = run.go()
     assert result.stop_reason == "different_problem" and result.opinion is not None
@@ -319,7 +319,7 @@ def test_a_correction_without_a_new_plan_keeps_the_first_result(repo: Path, seco
 def test_a_plan_with_an_invented_name_is_sent_back_and_never_runs(repo: Path) -> None:
     run = _Run(repo, [None], plans=[_plan("open-footer"), _plan("open-hero")])
     assert run.go().stop_reason == "problem_not_seen"
-    assert "'open-footer' is not an element name in the feature map" in run.message("PagePlan", 1)
+    assert "'open-footer' is not an element name in the feature map" in run.message("CheckPlan", 1)
 
     run = _Run(repo, [], plans=[_plan("open-footer"), _plan("open-footer")])
     result = run.go()
@@ -328,7 +328,7 @@ def test_a_plan_with_an_invented_name_is_sent_back_and_never_runs(repo: Path) ->
 
 
 def test_nothing_runs_without_a_feature_map_or_feature(repo: Path) -> None:
-    run = _Run(repo, [], plans=[PagePlan(cannot_test="No billing page in the map.")])
+    run = _Run(repo, [], plans=[CheckPlan(cannot_test="No billing page in the map.")])
     result = run.go()
     assert (result.stop_reason, result.not_tested_because) == ("nothing_was_run", "No billing page in the map.")
 
@@ -390,7 +390,7 @@ def test_a_model_error_ends_the_run_as_failed(repo: Path) -> None:
         run.go()
     assert run.state["status"] == RunStatus.FAILED
     assert json.loads(run.log.read_text(encoding="utf-8").splitlines()[-1])["event"] == "stage_failed"
-    with pytest.raises(RuntimeError, match=r"^Reproduce stage returned no structured PagePlan\.$"):
+    with pytest.raises(RuntimeError, match=r"^Reproduce stage returned no structured CheckPlan\.$"):
         _Run(repo, [], plans=[None]).go()
     with pytest.raises(RuntimeError, match=r"^Classify stage returned no structured DiagnosticReport\.$"):
         _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[None]).go()
@@ -486,7 +486,7 @@ def test_code_search_cannot_exceed_limit_by_delegating(repo: Path) -> None:
             return self
 
         def with_structured_output(self, schema: type[Any], **kwargs: Any) -> Any:
-            outputs = {PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]}
+            outputs = {CheckPlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]}
 
             class _Structured:
                 def invoke(self, messages: list[Any]) -> Any:
@@ -666,7 +666,7 @@ class _LocalFakeProviderServer:
                 if server_ref.mode == "empty_openai_structured":
                     req = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     is_structured = bool(req.get("response_format")) or any(
-                        t.get("function", {}).get("name") in ("CodeCause", "PagePlan", "DiagnosticReport")
+                        t.get("function", {}).get("name") in ("CodeCause", "CheckPlan", "DiagnosticReport")
                         for t in (req.get("tools") or [])
                     )
                     content = "" if is_structured else "Finished inspecting repository."
@@ -760,7 +760,7 @@ def test_cli_real_sdk_drop_and_timeout_preserve_seen_problem(
         scripted = _FakeStage2Model(
             structured_outputs={
                 ReportSummary: [intent],
-                PagePlan: [_plan("open-hero")],
+                CheckPlan: [_plan("open-hero")],
                 DiagnosticReport: [_judge()],
             },
         )
@@ -813,7 +813,7 @@ def test_cli_real_openai_empty_structured_output_preserves_seen_problem(
         scripted = _FakeStage2Model(
             structured_outputs={
                 ReportSummary: [intent],
-                PagePlan: [_plan("open-hero")],
+                CheckPlan: [_plan("open-hero")],
                 DiagnosticReport: [_judge()],
             },
         )
@@ -872,7 +872,7 @@ def test_cli_keeps_seen_problem_when_code_search_fails(
         tool_replies=list(search_reply),
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero")],
+            CheckPlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: list(summary_replies),
         },
@@ -965,7 +965,7 @@ def test_cli_keeps_first_opinion_when_second_attempt_fails(
     model = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero"), *second_plans],
+            CheckPlan: [_plan("open-hero"), *second_plans],
             DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED"), *second_judged],
             CodeCause: [],
         },
@@ -1027,7 +1027,7 @@ def test_cli_second_round_browser_env_error_keeps_first_opinion(
     model = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero"), _plan("open-header")],
+            CheckPlan: [_plan("open-hero"), _plan("open-header")],
             DiagnosticReport: [_judge("different_failure", why="THE DRAWER WAS CLOSED")],
             CodeCause: [],
         },
@@ -1095,7 +1095,7 @@ def test_round2_seen_problem_code_search_failure_shows_both_rounds(
     model = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero"), _plan("open-header")],
+            CheckPlan: [_plan("open-hero"), _plan("open-header")],
             DiagnosticReport: [
                 _judge("different_failure", why="THE DRAWER WAS CLOSED"),
                 _judge("same_failure", why="Dialog stayed closed"),
@@ -1134,7 +1134,7 @@ def test_round2_cannot_test_keeps_opinion_round_1(repo: Path) -> None:
     run = _Run(
         repo,
         ["'join-email'"],
-        plans=[_plan("open-hero"), PagePlan(cannot_test="Not in the map.")],
+        plans=[_plan("open-hero"), CheckPlan(cannot_test="Not in the map.")],
         judged=[_judge("different_failure")],
     )
     result = run.go()
@@ -1253,7 +1253,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     run = _Run(repo, ["'join-dialog'"])
     intent = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
     model = _FakeStage2Model(
-        structured_outputs={ReportSummary: [intent], PagePlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]},
+        structured_outputs={ReportSummary: [intent], CheckPlan: [_plan("open-hero")], DiagnosticReport: [_judge()], CodeCause: [_cause()]},
     )
     _wire_cli(monkeypatch, model, run.browser)
     log_path = repo.parent / "internal-bug.jsonl"
@@ -1351,7 +1351,7 @@ def test_cli_reporting_hazards_never_lose_result(
     model = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero")],
+            CheckPlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [TimeoutError("code search timed out")] if code_search_fails else [_cause()],
         },
@@ -1421,7 +1421,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     model = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero")],
+            CheckPlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [_BadStrError()],
         },
@@ -1446,7 +1446,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     model2 = _FakeStage2Model(
         structured_outputs={
             ReportSummary: [intent],
-            PagePlan: [_plan("open-hero")],
+            CheckPlan: [_plan("open-hero")],
             DiagnosticReport: [_judge()],
             CodeCause: [RuntimeError("bad \ud800 char")],
         },

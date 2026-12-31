@@ -102,7 +102,7 @@ REPO_PATH_NOTE = (
 )
 
 
-def build_page_plan_messages(
+def build_check_plan_messages(
     system_prompt: str,
     report_text: str,
     intent: ReportSummary,

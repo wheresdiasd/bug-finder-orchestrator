@@ -17,8 +17,8 @@ from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
-from src.orchestrator.stage2_prompts import build_page_plan_messages
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, PagePlan, ProofMatch, TriageTag
+from src.orchestrator.stage2_prompts import build_check_plan_messages
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, CheckPlan, ProofMatch, TriageTag
 from src.orchestrator.state import create_initial_state
 from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject
 
@@ -51,8 +51,8 @@ def run_check_target(
             stamp_prompt_metadata(prompt)
             plan = ask(
                 model or get_model(StageName.REPRODUCE),
-                PagePlan,
-                build_page_plan_messages(prompt.body, state["report"].text, case.intent, feature_map),
+                CheckPlan,
+                build_check_plan_messages(prompt.body, state["report"].text, case.intent, feature_map),
                 who="Reproduce stage",
             )
             problem = plan_problem(plan, feature_map) if plan.ways_in else None

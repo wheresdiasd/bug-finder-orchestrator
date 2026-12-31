@@ -43,7 +43,7 @@ from src.orchestrator.stage2_schemas import (
     CodeCause,
     CodeQuote,
     DiagnosticReport,
-    PagePlan,
+    CheckPlan,
     ProofMatch,
     Step,
     StepAction,
@@ -410,8 +410,8 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
     )
 
     def _structured(schema: type[Any], _msgs: Any) -> Any:
-        if schema is PagePlan:
-            return PagePlan(
+        if schema is CheckPlan:
+            return CheckPlan(
                 ways_in=[WayIn(label="direct", route="/", steps=[])],
                 then=[
                     Step(action=StepAction.CLICK, name="#pay"),

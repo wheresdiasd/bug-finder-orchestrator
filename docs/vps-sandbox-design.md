@@ -55,5 +55,5 @@ The exit code is not the final outcome. After the check, `src/orchestrator/repro
 
 ## 5. Pipeline Integration
 
-- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `PagePlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
+- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
 - **Deterministic gating (`src/orchestrator/gates.py`):** `RunResult` gives no stop reason only when an `assertion_failed` outcome has a matching code-bug opinion and a quoted line that is in its file. [Why a run stops](contracts.md#why-a-run-stops) shows the decision.

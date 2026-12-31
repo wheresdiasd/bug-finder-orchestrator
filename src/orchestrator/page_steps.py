@@ -1,10 +1,10 @@
-"""Check a page plan against the feature map, and turn each way in into a browser test."""
+"""Check a plan of checks against the feature map, and turn each way in into a browser test."""
 
 from __future__ import annotations
 
 import re
 
-from src.orchestrator.stage2_schemas import PagePlan, Step, StepAction, WayIn
+from src.orchestrator.stage2_schemas import CheckPlan, Step, StepAction, WayIn
 from src.sandbox.script_validator import ValidatedScript
 
 # The runner accepts 10 tests per run, and a plan may be corrected once.
@@ -52,7 +52,7 @@ def _step_problem(step: Step, known: set[str]) -> str | None:
     return None
 
 
-def plan_problem(plan: PagePlan, feature_map: str) -> str | None:
+def plan_problem(plan: CheckPlan, feature_map: str) -> str | None:
     """Return what is wrong with the plan, or None when it can run."""
     if not plan.ways_in:
         return "there is no way in"
@@ -96,7 +96,7 @@ def _code(step: Step) -> str:
             return f"expect({element}).to_have_attribute({attribute!r}, {expected!r}, {wait})"
 
 
-def write_script(plan: PagePlan, way: WayIn) -> tuple[ValidatedScript, int]:
+def write_script(plan: CheckPlan, way: WayIn) -> tuple[ValidatedScript, int]:
     """Return the browser test for one way in, and the line of its first step. Each step is one line."""
     size = {"width": 390, "height": 844} if plan.phone_screen else {"width": 1280, "height": 800}
     header = _HEADER.format(size=size, route=way.route)

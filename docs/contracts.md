@@ -25,7 +25,7 @@ Each arrow names the type that is handed over.
 flowchart TD
     report(["Bug report"]) -->|BugReportInput| read["Understand the report"]
     read -->|ReportSummary| plan["Plan the page steps"]
-    plan -->|PagePlan| write["Write the check"]
+    plan -->|CheckPlan| write["Write the check"]
     write -->|ValidatedScript| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
     judge -->|DiagnosticReport| search["Search the code"]
@@ -51,7 +51,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 |---|---|---|---|
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
 | `ReportSummary` | AI | `ask` | The command stops |
-| `PagePlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
+| `CheckPlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
 | `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
 | `DiagnosticReport` | AI | `ask` | The stage fails |
@@ -95,7 +95,7 @@ classDiagram
 ```mermaid
 classDiagram
     direction LR
-    class PagePlan {
+    class CheckPlan {
         ways_in: 1 to 5 ways
         then: list of Step
         phone_screen: bool
@@ -111,9 +111,9 @@ classDiagram
         name: element
         value: text
     }
-    PagePlan --> WayIn
+    CheckPlan --> WayIn
     WayIn --> Step
-    PagePlan --> Step
+    CheckPlan --> Step
 ```
 
 The AI also reads the `description` of each field. **A changed description is a changed prompt.**
