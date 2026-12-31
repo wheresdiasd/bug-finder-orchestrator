@@ -143,6 +143,46 @@ def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
 def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
+    "a_copy_with_keys_hidden_is_not_the_type_that_went_in": """
+from src.orchestrator.redaction import hide_secrets, hide_secrets_in_text
+
+def wrong(error: str, attempts: int) -> str:
+    total = hide_secrets(attempts) + 1  # rejected: operator
+    return hide_secrets(error)  # rejected: return-value
+
+def right(error: str, attempts: int) -> str:
+    hidden = hide_secrets(attempts)
+    total = hidden + 1 if isinstance(hidden, int) else 0
+    return hide_secrets_in_text(error) + str(total)
+""",
+    "a_trace_is_serialized_before_its_keys_are_hidden": """
+from pydantic import JsonValue
+from src.orchestrator.redaction import own_secret_keys
+from src.orchestrator.tracing import _redact_json, redact_trace
+
+def wrong(run: object) -> JsonValue:
+    return _redact_json(run, own_secret_keys())  # rejected: arg-type
+
+def wrong_reader(run: object) -> str:
+    return redact_trace(run)["inputs"]  # rejected: index
+
+def right(run: object) -> JsonValue:
+    return redact_trace(run)
+""",
+    "a_prompt_command_argument_has_a_name_and_a_type": """
+from pathlib import Path
+from src.orchestrator.prompt_cli import _Args, build_parser
+from src.orchestrator.prompt_registry import diff_prompts
+
+def wrong(argv: list[str]) -> str:
+    args = build_parser().parse_args(argv, namespace=_Args())
+    folder: Path = args.prompt_dir  # rejected: attr-defined
+    return diff_prompts(args.prompt_id, args.version, args.to_version, prompts_dir=folder)  # rejected: arg-type
+
+def right(argv: list[str]) -> str:
+    args = build_parser().parse_args(argv, namespace=_Args())
+    return diff_prompts(args.prompt_id, args.from_version, args.to_version, prompts_dir=args.prompts_dir)
+""",
 }
 
 
