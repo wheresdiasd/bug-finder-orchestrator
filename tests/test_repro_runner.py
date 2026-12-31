@@ -170,6 +170,22 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
     assert all(written["page_evidence.json"].values()), "a part of the evidence stayed empty"
     assert set(written) == {"result.json", "console.json", "network_errors.json", "page_evidence.json"}
 
+    # The keys of every entry. Some of them no code reads by name, but all of them reach the model in the
+    # evidence, so a key renamed in the writer alone changes a prompt and must fail here.
+    lists = {"console_errors": proof.console_errors, "network_errors": proof.network_errors} | {
+        name: part for name, part in written["page_evidence.json"].items() if isinstance(part, list)
+    }
+    assert {name: sorted({key for entry in entries for key in entry}) for name, entries in lists.items()} == {
+        "console_errors": ["location", "text", "type"],
+        "network_errors": ["method", "status", "status_text", "url"],
+        "interactive_controls": [
+            "aria_describedby_text", "aria_disabled", "aria_invalid", "disabled", "name", "role", "tag", "visible",
+        ],
+        "status_and_alerts": ["aria_live", "role", "text", "visible"],
+        "failed_requests": ["failure", "method", "resource_type", "url"],
+        "network_responses": ["body_snippet", "content_type", "method", "status", "status_text", "url"],
+    }
+
     # The keys inside an entry are spelled by the page scripts and by the code that sorts failures and
     # writes the prompt. Each check below needs both spellings to match.
     refused = f"a call to {closed_url}gone (net::ERR_CONNECTION_REFUSED) failed"

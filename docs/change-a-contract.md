@@ -33,7 +33,7 @@ The model answers are `BugIntent`, `PagePlan`, `DiagnosticReport`, and `CodeCaus
 
 1. Write the key in `src/sandbox/container_entry.py`.
 2. Add the field to `PageEvidence` or `ReproProof` in `src/sandbox/results.py`, with a default, because the file can be missing. For a key of `result.json`, also read the key in `_read_result_metadata` in `src/sandbox/docker_runner.py`.
-3. Run `uv run pytest -q tests/test_repro_runner.py`. While only one side has the key, `test_the_reader_takes_everything_the_browser_container_writes` fails and names the key. For a key of `result.json`, add the key to the comparison in that test.
+3. Run `uv run pytest -q tests/test_repro_runner.py`. While only one side has the key, `test_the_reader_takes_everything_the_browser_container_writes` fails and names the key. For a key of `result.json`, add the key to the comparison in that test. For a key inside an evidence entry, add the key to the list of keys in that test.
 4. To show the value to the model, add it in `_format_page_evidence` or `_what_failed` in `src/orchestrator/stage2_prompts.py`. No error reports a value that the model never sees.
 5. Run `./bf build`, because the browser image holds its own copy of `container_entry.py`.
 

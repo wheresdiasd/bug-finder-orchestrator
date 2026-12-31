@@ -131,7 +131,7 @@ Three settings must be the same in both containers, and only [compose.yaml](../c
 - **Checked.** A run-time check, in `docker_runner.py`. Every file is read through [safe_results.py](../src/sandbox/safe_results.py), which refuses a link, anything that is not a regular file, and a JSON file over 2 MiB. `_load_json` then trims long text and long lists. The reader is tolerant on purpose: a missing, partial, or odd file gives an empty value and never raises, because the browser test controls these files.
 - **Read by.** `run_in_docker` builds the proof from them. People read them in the run folder.
 - **When wrong or missing.** A `result.json` that is missing, or whose `exit_code` differs from the exit code of the container, gives the outcome `env_error`. A missing evidence file gives an empty list or no page evidence. A `page_evidence.json` that does not fit `PageEvidence` is dropped whole.
-- **Change together.** `test_the_reader_takes_everything_the_browser_container_writes` runs the real writer in a real browser and then the real reader. A file name, a key, or a shape that changes on one side alone fails there. The browser image holds its own copy of `container_entry.py`, so build the image again after a change.
+- **Change together.** `test_the_reader_takes_everything_the_browser_container_writes` runs the real writer in a real browser and then the real reader. A file name, a key, or a shape that changes on one side alone fails there. The test also lists the keys of every evidence entry, so a key that the writer renames fails there, even when no code reads that key by name. The browser image holds its own copy of `container_entry.py`, so build the image again after a change.
 
 One entry of evidence, such as one failed network call, is a `JsonObject`: a dictionary whose values have the type `object`. mypy refuses the use of a value before the code checks what it is, shown by the type case `an_evidence_value_is_checked_before_use`. mypy cannot check the key names inside an entry. See [What the types do not promise](#what-the-types-do-not-promise).
 
@@ -262,7 +262,7 @@ To list the lines again, run `grep -rn "type: ignore" src prompt_checks` and rea
 ## What the types do not promise
 
 - **A stage called without an intent.** `state["intent"]` may be empty, and mypy accepts a call to a Stage 2 function then. Each of those functions raises `ValueError` at run time.
-- **A misspelled evidence key.** `entry.get("visble")` passes mypy and reads as "not there". The test named under [Result files](#result-files) covers only the keys that the present code reads.
+- **A misspelled evidence key.** `entry.get("visble")` passes mypy and reads as "not there". The test named under [Result files](#result-files) holds the keys that the writer writes. It finds a misspelled key in the reader only when the test runs the line that reads the key.
 - **A `ConfirmedCause` built by hand.** mypy accepts `ConfirmedCause(causes=...)` anywhere. A test refuses it in `src/` and `prompt_checks/`, but not in `tests/`. Inside `_confirmed`, nothing checks that each quote went through the quote check.
 - **That a confirmed quote is the cause.** The quote check proves that the line is in the file. It does not prove that the line causes the failure.
 - **A `RunId` built by hand.** mypy stops plain text, but any code can write `RunId("x")`. Only `parse_request` should.
