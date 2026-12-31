@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError,
 
 from src.orchestrator.schemas import BugIntent, RunStatus
 from src.orchestrator.stage2_schemas import TriageTag
-from src.sandbox.results import JsonObject, PageEvidence, ReproProof
+from src.sandbox.results import JsonObject, PageEvidence, BrowserRecord
 
 if TYPE_CHECKING:
     from langsmith import Client
@@ -71,7 +71,7 @@ class PlanInputs(_AfterStage1):
 class DiagnosisInputs(_AfterStage1):
     """What a classify_bug_diagnosis case gives the judge: one browser result and the script behind it."""
 
-    proof: ReproProof
+    record: BrowserRecord
     script: str
     feature_map: str = ""
 
@@ -129,9 +129,9 @@ class NoPlanExpected(BaseModel):
 
 
 class DiagnosisExpected(_ExpectedAnswer):
-    """The right judgement of a failed step."""
+    """The right opinion on a failed step."""
 
-    bug_proven: StrictBool
+    problem_seen: StrictBool
     allowed_tags: list[TriageTag] | None = None
     matches_report: StrictBool | None = None
     min_confidence: float | None = None
@@ -156,7 +156,7 @@ def _extra(known_names_only: bool) -> Literal["forbid"] | None:
 def read_inputs(prompt_id: PromptId, inputs: Mapping[str, object], *, known_names_only: bool = False) -> CaseInputs:
     """Return a case's inputs in the type of its prompt. Raise ValidationError when they do not fit.
 
-    With known_names_only, a name that no model has is refused at any depth, also inside `intent` and `proof`.
+    With known_names_only, a name that no model has is refused at any depth, also inside `intent` and `record`.
     """
     extra = _extra(known_names_only)
     match prompt_id:

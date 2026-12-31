@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof, is_visible
+from src.sandbox.results import SetupProblem, AttemptOutcome, BrowserRecord, is_visible
 
 _ENV_HINT_RE = re.compile(
     r"\b(?:not configured|unconfigured|missing (?:api )?key|missing credentials?|missing env(?:ironment)?(?: var(?:iable)?)?"
@@ -33,15 +33,15 @@ def _origin(url: object) -> tuple[str, str, int] | None:
     return (parsed.scheme.lower(), parsed.hostname.lower(), port)
 
 
-def find_setup_block(proof: ReproProof, target_url: str) -> tuple[BoundaryType, str] | None:
+def find_setup_block(record: BrowserRecord, target_url: str) -> tuple[SetupProblem, str] | None:
     """Return what the page waits for when a missing setting or outside service stops it, else None."""
-    evidence = proof.page_evidence
+    evidence = record.page_evidence
     if evidence is None:
         return None
     alerts = [text for a in evidence.status_and_alerts if is_visible(a) and (text := str(a.get("text") or "").strip())]
     setting = next((text for text in alerts if _ENV_HINT_RE.search(text)), None)
     if setting:
-        return BoundaryType.APP_TO_ENVIRONMENT, f"the page says {setting[:160]!r}"
+        return SetupProblem.APP_TO_ENVIRONMENT, f"the page says {setting[:160]!r}"
 
     site = _origin(target_url)
     calls = [(call.get("url"), call.get("failure")) for call in evidence.failed_requests]
@@ -53,18 +53,18 @@ def find_setup_block(proof: ReproProof, target_url: str) -> tuple[BoundaryType, 
     outside = next((f"{url} ({why})" for url, why in calls if site and _origin(url) not in (None, site)), None)
     service = next((text for text in alerts if _THIRD_PARTY_HINT_RE.search(text)), None)
     # Only the control this step used counts, so an unrelated disabled button can't hide a bug.
-    waiting = "element is not enabled" in (proof.error or "")
+    waiting = "element is not enabled" in (record.error or "")
     if (outside and (service or waiting)) or (service and waiting):
         found = [f"the page says {service[:160]!r}" if service else "", f"a call to {outside} failed" if outside else ""]
-        return BoundaryType.APP_TO_THIRD_PARTY, " and ".join(part for part in found if part)
+        return SetupProblem.APP_TO_THIRD_PARTY, " and ".join(part for part in found if part)
     return None
 
 
-def mark_setup_block(proof: ReproProof, target_url: str) -> ReproProof:
+def mark_setup_block(record: BrowserRecord, target_url: str) -> BrowserRecord:
     """Mark a failure that comes from the setup, so it is never reported as a bug."""
-    if proof.outcome == ReproOutcome.PASSED or (found := find_setup_block(proof, target_url)) is None:
-        return proof
-    boundary, reason = found
-    return proof.blocked_at(
-        boundary, f"Setup problem ({boundary.value}): {reason}. Original: {proof.error or ''}".strip()
+    if record.outcome == AttemptOutcome.PASSED or (found := find_setup_block(record, target_url)) is None:
+        return record
+    problem, reason = found
+    return record.blocked_by(
+        problem, f"Setup problem ({problem.value}): {reason}. Original: {record.error or ''}".strip()
     )

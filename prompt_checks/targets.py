@@ -18,9 +18,9 @@ from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_prompts import build_page_plan_messages
-from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan, ProofMatch, TriageTag, WayResult
+from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan, ProofMatch, TriageTag, Attempt
 from src.orchestrator.state import create_initial_state
-from src.sandbox.results import JsonObject, ReproOutcome, ReproProof
+from src.sandbox.results import JsonObject, AttemptOutcome, BrowserRecord
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -62,27 +62,27 @@ def run_check_target(
         case DiagnosisInputs():
             lines = [line.strip() for line in case.script.splitlines()]
             body = [line for line in lines[lines.index(next(x for x in lines if x.startswith("def repro"))) + 1 :] if line]
-            failing = case.proof.failing_statement
+            failing = case.record.failing_statement
             failed = body.index(failing) if failing in body else len(body) - 1
-            way = WayResult(label="test", steps=body, failed_step=failed, script=case.script, proof=case.proof)
+            way = Attempt(label="test", steps=body, failed_step=failed, script=case.script, record=case.record)
             return run_classify(
                 state, [way], case.feature_map, model=model, prompt_version=prompt_version
             ).model_dump(mode="json")
 
         case CodeInputs():
             repo_root = (repo_root_base / case.repo_path).resolve()
-            proof = ReproProof(
-                outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, error=case.error,
+            record = BrowserRecord(
+                outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, error=case.error,
                 repro_script_path="repro.py", artifacts_dir="artifacts",
                 network_errors=case.network_errors, page_evidence=case.page_evidence,
             )
-            way = WayResult(label="page", steps=case.steps, failed_step=len(case.steps) - 1, script="", proof=proof)
-            diagnosis = DiagnosticReport(
+            way = Attempt(label="page", steps=case.steps, failed_step=len(case.steps) - 1, script="", record=record)
+            opinion = DiagnosticReport(
                 proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.OTHER, confidence=1.0,
                 evidence_summary=case.evidence_summary,
             )
-            cause = run_investigate(
-                state, repo_root, way, diagnosis, [way.describe()], load_feature_map(repo_root),
+            code = run_investigate(
+                state, repo_root, way, opinion, [way.describe()], load_feature_map(repo_root),
                 model=model, prompt_version=prompt_version,
             )
-            return cause.model_dump(mode="json")
+            return code.model_dump(mode="json")

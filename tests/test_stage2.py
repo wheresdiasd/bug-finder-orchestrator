@@ -26,7 +26,7 @@ from langgraph.errors import GraphRecursionError
 
 from src.orchestrator import classify, cli, investigate, models, reproduce, stage1_intent, stage2_repro
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
 from src.orchestrator.stage2_prompts import _format_page_evidence, build_classify_diagnosis_messages
@@ -41,10 +41,10 @@ from src.orchestrator.stage2_schemas import (
     Step,
     TriageTag,
     WayIn,
-    WayResult,
+    Attempt,
 )
 from src.orchestrator.state import SharedState, create_initial_state
-from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.results import PageEvidence, AttemptOutcome, BrowserRecord
 
 MAP = "| Hero | `open-hero` | `src/App.js` |\n| Header | `open-header` | `src/Nav.js` |\n`join-dialog` opens. `join-email`"
 QUOTE = "onClick={() => {}}"
@@ -142,20 +142,20 @@ class _Run:
         self.state["intent"] = BugIntent(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
         self.log = repo.parent / "log.jsonl"
 
-    def browser(self, target_url: str, attempt_dir: Path, script: str) -> ReproProof:
+    def browser(self, target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
         text = self.fails_at[len(self.attempts)]
         self.attempts.append(attempt_dir.name)
         lines = script.splitlines()
         line = next((n for n, code in enumerate(lines, 1) if text and text in code), None)
         kind = self.kind if text else 0
-        return ReproProof(
-            outcome=[ReproOutcome.PASSED, ReproOutcome.ASSERTION_FAILED, ReproOutcome.SCRIPT_ERROR, ReproOutcome.ENV_ERROR][kind],
+        return BrowserRecord(
+            outcome=[AttemptOutcome.PASSED, AttemptOutcome.ASSERTION_FAILED, AttemptOutcome.SCRIPT_ERROR, AttemptOutcome.ENV_ERROR][kind],
             exit_code=kind, failing_line=line, failing_statement=lines[line - 1].strip() if line else None,
             error=self.error if text else None, page_evidence=self.page if text else None,
             repro_script_path=str(attempt_dir / "repro.py"), artifacts_dir=str(attempt_dir / "artifacts"),
         )
 
-    def go(self) -> Stage2Result:
+    def go(self) -> RunResult:
         return run_stage2(
             self.state, self.repo, "http://site/", self.repo.parent / "art",
             model=self.model, logger=EventLogger(self.log), runner_fn=self.browser,
@@ -174,7 +174,7 @@ def test_every_way_in_is_tried_and_code_is_read_only_after_a_failure(repo: Path)
 
     assert run.attempts == ["attempt_1", "attempt_2"]
     assert run.asked() == ["PagePlan", "DiagnosticReport", "CodeCause"]
-    assert (result.bug_proven, result.stop_reason, result.guilty_files) == (True, None, ["src/App.js"])
+    assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
     assert result.tried[0] == "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero"
     assert "every step worked" in result.tried[1]
     assert result.repro_script_path and "attempt_1" in result.repro_script_path
@@ -193,7 +193,7 @@ def test_every_way_in_is_tried_and_code_is_read_only_after_a_failure(repo: Path)
 def test_a_working_page_is_never_judged_or_searched(repo: Path) -> None:
     run = _Run(repo, [None, None], plans=[_plan("open-hero", "open-header")])
     result = run.go()
-    assert result.stop_reason == "not_reproduced" and result.status == RunStatus.ESCALATED
+    assert result.stop_reason == "problem_not_seen" and result.status == RunStatus.NEEDS_A_PERSON
     assert run.asked() == ["PagePlan"], "no model may turn a working page into a bug"
 
 
@@ -215,7 +215,7 @@ def test_a_click_that_cannot_happen_is_a_failed_step(repo: Path, error: str, sto
 def test_a_setup_problem_is_not_a_bug(repo: Path, tag: TriageTag) -> None:
     run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero")], judged=[_judge(tag=tag)])
     result = run.go()
-    assert (result.stop_reason, result.bug_proven) == ("setup_problem", False)
+    assert (result.stop_reason, result.problem_seen) == ("setup_problem", False)
     assert run.asked() == ["PagePlan", "DiagnosticReport"], "no second plan and no code search"
 
 
@@ -233,7 +233,7 @@ def test_a_page_that_never_opened_is_not_a_bug_and_not_a_wrong_plan(repo: Path, 
     run = _Run(repo, ["page.goto"] * 2, plans=[_plan("open-hero", "open-header")])
     run.kind, run.error = kind, "Page.goto: Timeout 15000ms exceeded.\nCall log:"
     result = run.go()
-    assert (result.stop_reason, result.bug_proven) == ("could_not_test", False)
+    assert (result.stop_reason, result.problem_seen) == ("could_not_test", False)
     assert result.tried[0] == "open-hero: could not be tried (Page.goto: Timeout 15000ms exceeded.)"
     assert "Page.goto: Timeout" in run.log.read_text(encoding="utf-8")
     assert run.asked() == ["PagePlan"] and len(run.attempts) == 2
@@ -245,17 +245,17 @@ def test_ways_run_together_and_results_keep_the_order_of_the_plan(
     monkeypatch.setenv("BF_RUNNER_SOCKET", "runner.sock")
     second_done = threading.Event()
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> ReproProof:
+    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
         if attempt_dir.name == "attempt_1":
             assert second_done.wait(5), "the second test must not wait for the first"
         else:
             second_done.set()
-        return ReproProof(outcome=ReproOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
+        return BrowserRecord(outcome=AttemptOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
 
     run = _Run(repo, [], plans=[_plan("open-hero", "open-header")])
     monkeypatch.setattr(run, "browser", _browser)
     assert [line.split(":")[0] for line in run.go().tried] == ["open-hero", "open-header"]
-    assert [way["proof"]["attempt"] for way in run.state["repro_history"]] == [1, 2]
+    assert [way["record"]["attempt"] for way in run.state["repro_history"]] == [1, 2]
 
 
 def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
@@ -264,7 +264,7 @@ def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
     monkeypatch.delenv("BF_RUNNER_SOCKET", raising=False)
     run, busy = _Run(repo, [None] * 3, plans=[_plan("open-hero", "open-header", "open-hero")]), threading.Lock()
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> ReproProof:
+    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
         assert busy.acquire(blocking=False), "two tests used the only website together"
         try:
             time.sleep(0.02)
@@ -273,12 +273,12 @@ def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
             busy.release()
 
     run.browser = _browser
-    assert run.go().stop_reason == "not_reproduced"
+    assert run.go().stop_reason == "problem_not_seen"
 
 
 @pytest.mark.parametrize(
     ("second_fails", "second_judge", "stop_reason"),
-    [(None, [], "not_reproduced"), ("'join-dialog'", ["same_failure"], None), ("'join-dialog'", ["unclear"], "proof_does_not_match_report")],
+    [(None, [], "problem_not_seen"), ("'join-dialog'", ["same_failure"], None), ("'join-dialog'", ["unclear"], "different_problem")],
 )
 def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, second_judge: list[str], stop_reason: str | None) -> None:
     run = _Run(
@@ -296,13 +296,13 @@ def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) 
     errors = iter(["FIRST PAGE NEVER OPENED", "HEADER DID NOTHING", None])
     failed_at = {"FIRST PAGE NEVER OPENED": "page.goto", "HEADER DID NOTHING": "'join-email'", None: None}
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> ReproProof:
+    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
         run.error = error = next(errors)
         run.fails_at.append(failed_at[error])
         return _Run.browser(run, target_url, attempt_dir, script)
 
     run.browser = _browser
-    assert run.go().stop_reason == "not_reproduced"
+    assert run.go().stop_reason == "problem_not_seen"
     asked = run.message("PagePlan", 1)
     assert "Error:\nHEADER DID NOTHING" in asked and "Error:\nFIRST PAGE NEVER OPENED" not in asked
 
@@ -311,20 +311,20 @@ def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) 
 def test_a_correction_without_a_new_plan_keeps_the_first_result(repo: Path, second: list[PagePlan]) -> None:
     run = _Run(repo, ["'join-email'"], plans=[_plan("open-hero"), *second], judged=[_judge("different_failure")])
     result = run.go()
-    assert result.stop_reason == "proof_does_not_match_report" and result.diagnosis is not None
+    assert result.stop_reason == "different_problem" and result.opinion is not None
     assert "FAILED at 'see join-email'" in result.tried[0]
     assert result.not_tested_because, "the result also says why there was no second try"
 
 
 def test_a_plan_with_an_invented_name_is_sent_back_and_never_runs(repo: Path) -> None:
     run = _Run(repo, [None], plans=[_plan("open-footer"), _plan("open-hero")])
-    assert run.go().stop_reason == "not_reproduced"
+    assert run.go().stop_reason == "problem_not_seen"
     assert "'open-footer' is not an element name in the feature map" in run.message("PagePlan", 1)
 
     run = _Run(repo, [], plans=[_plan("open-footer"), _plan("open-footer")])
     result = run.go()
     assert result.stop_reason == "nothing_was_run" and "open-footer" in result.not_tested_because
-    assert run.attempts == [] and run.state["status"] == RunStatus.ESCALATED
+    assert run.attempts == [] and run.state["status"] == RunStatus.NEEDS_A_PERSON
 
 
 def test_nothing_runs_without_a_feature_map_or_feature(repo: Path) -> None:
@@ -335,7 +335,7 @@ def test_nothing_runs_without_a_feature_map_or_feature(repo: Path) -> None:
     (repo / "feature_map.md").unlink()
     run = _Run(repo, [])
     assert "no feature_map.md" in run.go().not_tested_because
-    assert run.asked() == [] and run.state["status"] == RunStatus.ESCALATED
+    assert run.asked() == [] and run.state["status"] == RunStatus.NEEDS_A_PERSON
 
 
 @pytest.mark.parametrize(
@@ -353,7 +353,7 @@ def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: 
     bad = [_cause(file, quote), _cause(file, quote)]
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=bad)
     result = run.go()
-    assert (result.bug_proven, result.guilty_files, result.stop_reason) == (True, [], "code_not_found")
+    assert (result.problem_seen, result.suspected_files, result.stop_reason) == (True, [], "code_not_found")
     assert run.asked().count("CodeCause") == 2, "asked again once, never more"
     sent = run.model.capture["structured_calls"][-1][1][-1].content
     assert file in sent and quote in sent and problem in sent
@@ -363,7 +363,7 @@ def test_a_rejected_quote_is_explained_and_can_be_corrected(repo: Path) -> None:
     found = [_cause(quote=");"), _cause()]
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=found)
     result = run.go()
-    assert (result.stop_reason, result.guilty_files) == (None, ["src/App.js"])
+    assert (result.stop_reason, result.suspected_files) == (None, ["src/App.js"])
     # The rejected answer stays in the log, so a wrong rejection can be found later.
     assert '"quote": ");"' in run.log.read_text(encoding="utf-8")
 
@@ -378,7 +378,7 @@ def test_the_ai_is_not_asked_again_without_a_reason(repo: Path, answer: CodeCaus
 def test_a_search_that_runs_out_of_steps_still_answers(repo: Path) -> None:
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
     run.model.loop_forever = True
-    assert run.go().guilty_files == ["src/App.js"]
+    assert run.go().suspected_files == ["src/App.js"]
     sent = run.model.capture["structured_calls"][-1][1]
     answered = {m.tool_call_id for m in sent if m.type == "tool"}
     assert answered and all(c["id"] in answered for m in sent for c in getattr(m, "tool_calls", None) or [])
@@ -506,7 +506,7 @@ def test_code_search_cannot_exceed_limit_by_delegating(repo: Path) -> None:
     assert "task" not in model.bound_tools
     assert model.calls <= 11, f"expected search to stop within recursion_limit=22 (<=11 calls), got {model.calls}"
     assert any("not a valid tool" in err for err in model.tool_errors)
-    assert result.guilty_files == ["src/App.js"]
+    assert result.suspected_files == ["src/App.js"]
 
 
 def test_code_search_finds_cause_with_normal_filesystem_tools(repo: Path) -> None:
@@ -528,7 +528,7 @@ def test_code_search_finds_cause_with_normal_filesystem_tools(repo: Path) -> Non
     ]
     result = run.go()
 
-    assert (result.bug_proven, result.stop_reason, result.guilty_files) == (True, None, ["src/App.js"])
+    assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
     assert "task" not in run.model.capture["bound_tools"]
     assert "execute" not in run.model.capture["bound_tools"]
     sent_to_summary = run.model.capture["structured_calls"][-1][1]
@@ -628,10 +628,10 @@ def test_a_number_too_large_for_json_reaches_the_judge_as_null() -> None:
         failed_requests=[{"url": "/a", "size": huge}],
         network_responses=[{"url": "/b", "status": 500, "length": huge}],
     )
-    proof = ReproProof(
-        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a", page_evidence=evidence
+    record = BrowserRecord(
+        outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a", page_evidence=evidence
     )
-    way = WayResult(label="page", steps=["click pay"], failed_step=0, script="", proof=proof)
+    way = Attempt(label="page", steps=["click pay"], failed_step=0, script="", record=record)
     intent = BugIntent(is_bug_report=True, page="/", expected_behavior="", actual_behavior="", possible_failure="")
     prompt = str(build_classify_diagnosis_messages("system", "report", intent, "", [], way)[1].content)
     assert "Infinity" not in prompt
@@ -745,7 +745,7 @@ def _real_provider_model(provider: str, url: str) -> Any:
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
 @pytest.mark.parametrize("mode", ["drop", "timeout"])
-def test_cli_real_sdk_drop_and_timeout_preserve_proven_bug(
+def test_cli_real_sdk_drop_and_timeout_preserve_seen_problem(
     repo: Path,
     loopback_only: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -786,9 +786,9 @@ def test_cli_real_sdk_drop_and_timeout_preserve_proven_bug(
     assert exit_code == 1
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
-    assert stage2["bug_proven"] is True
-    assert stage2["diagnosis"]["proof_match"] == "same_failure"
-    assert stage2["diagnosis"]["evidence_summary"] == "Nothing opened"
+    assert stage2["problem_seen"] is True
+    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["evidence_summary"] == "Nothing opened"
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
     assert stage2["stop_reason"] == "code_search_failed"
     assert stage2["status"] == "failed"
@@ -800,7 +800,7 @@ def test_cli_real_sdk_drop_and_timeout_preserve_proven_bug(
     assert ("run", "usage") in events
 
 
-def test_cli_real_openai_empty_structured_output_preserves_proven_bug(
+def test_cli_real_openai_empty_structured_output_preserves_seen_problem(
     repo: Path,
     loopback_only: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -835,8 +835,8 @@ def test_cli_real_openai_empty_structured_output_preserves_proven_bug(
     stdout = capsys.readouterr().out
     assert exit_code == 1
     stage2 = json.loads(stdout)["stage2"]
-    assert stage2["bug_proven"] is True
-    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["problem_seen"] is True
+    assert stage2["opinion"]["proof_match"] == "same_failure"
     assert stage2["stop_reason"] == "code_search_failed"
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["stage"] == "investigate"
@@ -857,7 +857,7 @@ def test_cli_real_openai_empty_structured_output_preserves_proven_bug(
     ],
     ids=["search_rate_limit", "summary_timeout", "summary_unparseable", "summary_empty"],
 )
-def test_cli_keeps_proven_bug_when_code_search_fails(
+def test_cli_keeps_seen_problem_when_code_search_fails(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -896,10 +896,10 @@ def test_cli_keeps_proven_bug_when_code_search_fails(
     assert "Traceback (most recent call last):" in stderr
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
-    assert stage2["bug_proven"] is True
-    assert stage2["diagnosis"]["proof_match"] == "same_failure"
-    assert stage2["diagnosis"]["evidence_summary"] == "Nothing opened"
-    assert stage2["diagnosis_round"] == 1
+    assert stage2["problem_seen"] is True
+    assert stage2["opinion"]["proof_match"] == "same_failure"
+    assert stage2["opinion"]["evidence_summary"] == "Nothing opened"
+    assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-dialog'" in stage2["tried"][0]
     assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
     assert stage2["stop_reason"] == "code_search_failed"
@@ -949,7 +949,7 @@ def test_cli_keeps_proven_bug_when_code_search_fails(
     ],
     ids=["second_plan_rate_limit", "second_plan_unparseable", "second_classify_timeout"],
 )
-def test_cli_keeps_first_diagnosis_when_second_attempt_fails(
+def test_cli_keeps_first_opinion_when_second_attempt_fails(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -988,10 +988,10 @@ def test_cli_keeps_first_diagnosis_when_second_attempt_fails(
     assert "Traceback (most recent call last):" in stderr
     payload = json.loads(stdout)
     stage2 = payload["stage2"]
-    assert stage2["bug_proven"] is False
-    assert stage2["diagnosis"]["proof_match"] == "different_failure"
-    assert stage2["diagnosis"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
-    assert stage2["diagnosis_round"] == 1
+    assert stage2["problem_seen"] is False
+    assert stage2["opinion"]["proof_match"] == "different_failure"
+    assert stage2["opinion"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
+    assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-email'" in stage2["tried"][0]
     assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
     assert stage2["stop_reason"] == expected_reason
@@ -1014,7 +1014,7 @@ def test_cli_keeps_first_diagnosis_when_second_attempt_fails(
     ],
     ids=["runner_refused", "docker_timeout", "docker_oserror"],
 )
-def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
+def test_cli_second_round_browser_env_error_keeps_first_opinion(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1034,7 +1034,7 @@ def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
     )
     real_run_in_docker = docker_runner.run_in_docker
 
-    def _browser(target_url: str, attempt_dir: Path, script: Any) -> ReproProof:
+    def _browser(target_url: str, attempt_dir: Path, script: Any) -> BrowserRecord:
         if attempt_dir.name == "attempt_1":
             return run.browser(target_url, attempt_dir, script)
         if env_error_kind == "runner_refused":
@@ -1064,10 +1064,10 @@ def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
     assert "made-up-runner-secret-42" not in stdout and "made-up-runner-secret-42" not in stderr
     assert "Stage reproduce failed:" in stderr
     stage2 = json.loads(stdout)["stage2"]
-    assert stage2["bug_proven"] is False
-    assert stage2["diagnosis"]["proof_match"] == "different_failure"
-    assert stage2["diagnosis"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
-    assert stage2["diagnosis_round"] == 1
+    assert stage2["problem_seen"] is False
+    assert stage2["opinion"]["proof_match"] == "different_failure"
+    assert stage2["opinion"]["evidence_summary"] == "THE DRAWER WAS CLOSED"
+    assert stage2["opinion_round"] == 1
     assert "FAILED at 'see join-email'" in stage2["tried"][0]
     assert stage2["repro_script_path"] and "attempt_1" in stage2["repro_script_path"]
     assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
@@ -1085,7 +1085,7 @@ def test_cli_second_round_browser_env_error_keeps_first_diagnosis(
     assert ("run", "usage") in [(r["stage"], r["event"]) for r in records]
 
 
-def test_round2_proven_bug_code_search_failure_shows_both_rounds(
+def test_round2_seen_problem_code_search_failure_shows_both_rounds(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1116,9 +1116,9 @@ def test_round2_proven_bug_code_search_failure_shows_both_rounds(
     assert exit_code == 1
     assert "Traceback (most recent call last):" in captured.err
     stage2 = json.loads(captured.out)["stage2"]
-    assert stage2["bug_proven"] is True
-    assert stage2["diagnosis_round"] == 2
-    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["problem_seen"] is True
+    assert stage2["opinion_round"] == 2
+    assert stage2["opinion"]["proof_match"] == "same_failure"
     assert stage2["repro_script_path"] and "attempt_2" in stage2["repro_script_path"]
     assert "open-hero: FAILED at 'see join-email'" in stage2["rounds_tried"]["round_1"][0]
     assert "open-header: FAILED at 'see join-dialog'" in stage2["rounds_tried"]["round_2"][0]
@@ -1126,10 +1126,10 @@ def test_round2_proven_bug_code_search_failure_shows_both_rounds(
     assert stage2["status"] == "failed"
 
 
-def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
+def test_round2_cannot_test_keeps_opinion_round_1(repo: Path) -> None:
     base_keys = {
-        "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
-        "guilty_files", "bug_proven", "stop_reason", "status",
+        "opinion", "suspected_code", "not_tested_because", "tried", "repro_script_path",
+        "suspected_files", "problem_seen", "stop_reason", "status",
     }
     run = _Run(
         repo,
@@ -1138,14 +1138,14 @@ def test_round2_cannot_test_keeps_diagnosis_round_1(repo: Path) -> None:
         judged=[_judge("different_failure")],
     )
     result = run.go()
-    assert result.diagnosis_round == 1
+    assert result.opinion_round == 1
     dumped = result.model_dump(mode="json")
     assert set(dumped.keys()) == base_keys
-    assert dumped["stop_reason"] == "proof_does_not_match_report"
+    assert dumped["stop_reason"] == "different_problem"
 
 
-def test_failures_before_first_diagnosis_behave_as_at_base(repo: Path) -> None:
-    # First classify failure (no diagnosis yet) propagates as at base.
+def test_failures_before_first_opinion_behave_as_at_base(repo: Path) -> None:
+    # First classify failure (no opinion yet) propagates as at base.
     run_cls = _Run(
         repo,
         ["'join-dialog'"],
@@ -1156,7 +1156,7 @@ def test_failures_before_first_diagnosis_behave_as_at_base(repo: Path) -> None:
         run_cls.go()
     assert run_cls.state["status"] == RunStatus.FAILED
 
-    # Round-2 failure after SCRIPT_ERROR in round 1 (still no diagnosis) propagates as at base.
+    # Round-2 failure after SCRIPT_ERROR in round 1 (still no opinion) propagates as at base.
     run_script_err = _Run(
         repo,
         [".click()"],
@@ -1178,7 +1178,7 @@ def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path
         found=[_cause(bad_path, QUOTE), _cause()],
     )
     result = run.go()
-    assert (result.bug_proven, result.stop_reason, result.guilty_files) == (True, None, ["src/App.js"])
+    assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, ["src/App.js"])
 
     run_unfixed = _Run(
         repo,
@@ -1188,13 +1188,13 @@ def test_invented_invalid_file_path_is_treated_as_bad_quote(repo: Path, bad_path
         found=[_cause(bad_path, QUOTE), _cause(bad_path, QUOTE)],
     )
     unfixed = run_unfixed.go()
-    assert (unfixed.bug_proven, unfixed.stop_reason, unfixed.guilty_files) == (True, "code_not_found", [])
+    assert (unfixed.problem_seen, unfixed.stop_reason, unfixed.suspected_files) == (True, "code_not_found", [])
 
 
 def test_successful_output_matches_base_keys(repo: Path) -> None:
     base_keys = {
-        "diagnosis", "cause", "not_tested_because", "tried", "repro_script_path",
-        "guilty_files", "bug_proven", "stop_reason", "status",
+        "opinion", "suspected_code", "not_tested_because", "tried", "repro_script_path",
+        "suspected_files", "problem_seen", "stop_reason", "status",
     }
     ok_run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_cause()])
     ok_data = ok_run.go().model_dump(mode="json")
@@ -1208,7 +1208,7 @@ def test_successful_output_matches_base_keys(repo: Path) -> None:
 def test_empty_structured_output_does_not_multiply_call_counts(repo: Path) -> None:
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[None])
     result = run.go()
-    assert result.bug_proven is True and result.stop_reason == "code_search_failed"
+    assert result.problem_seen is True and result.stop_reason == "code_search_failed"
     assert run.asked().count("CodeCause") == 1
 
 
@@ -1242,7 +1242,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     monkeypatch.setenv("INTERNAL_BUG_SECRET", "made-up-traceback-secret-888")
 
     # 1. Bug in our own code with chained __cause__ containing a secret during code search:
-    # keeps proven bug, exits 1, and emits full redacted traceback to stderr and event log.
+    # keeps the seen problem, exits 1, and emits full redacted traceback to stderr and event log.
     def _buggy_compactor(*args: Any, **kwargs: Any) -> Any:
         try:
             raise ValueError("inner cause made-up-traceback-secret-888")
@@ -1271,7 +1271,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     assert "made-up-traceback-secret-888" not in captured.err
     assert "_buggy_compactor" in captured.err and "inner cause [hidden]" in captured.err and "compactor bug" in captured.err
     stage2 = json.loads(captured.out)["stage2"]
-    assert stage2["bug_proven"] is True
+    assert stage2["problem_seen"] is True
     assert stage2["stop_reason"] == "code_search_failed"
     assert stage2["status"] == "failed"
     assert stage2["stage_error"]["error_type"] == "TypeError"
@@ -1281,7 +1281,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     monkeypatch.undo()
     monkeypatch.setenv("INTERNAL_BUG_SECRET", "made-up-traceback-secret-888")
 
-    # 2. ExceptionGroup in second-round planning keeps round-1 diagnosis and logs all sub-exceptions redacted.
+    # 2. ExceptionGroup in second-round planning keeps round-1 opinion and logs all sub-exceptions redacted.
     def _raise_group(*args: Any, **kwargs: Any) -> Any:
         raise ExceptionGroup(
             "multi-fail",
@@ -1303,7 +1303,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     )
     res_group = run_group.go()
     err_group = capsys.readouterr().err
-    assert res_group.diagnosis is not None and res_group.diagnosis_round == 1
+    assert res_group.opinion is not None and res_group.opinion_round == 1
     assert res_group.stop_reason == "reproduce_failed" and res_group.status == RunStatus.FAILED
     assert "made-up-traceback-secret-888" not in err_group
     assert "ExceptionGroup" in err_group and "sub-key [hidden]" in err_group and "sub-val" in err_group
@@ -1312,7 +1312,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     assert "ExceptionGroup" in group_log and "sub-key [hidden]" in group_log
     monkeypatch.undo()
 
-    # 3. Bug inside an agent tool keeps the proven bug and shows the tool's traceback on stderr and in the log.
+    # 3. Bug inside an agent tool keeps the seen problem and shows the tool's traceback on stderr and in the log.
     @tool
     def broken_repo_tool(path: str) -> str:
         """Broken tool simulating a bug inside an agent tool."""
@@ -1331,7 +1331,7 @@ def test_internal_bugs_causes_and_groups_keep_evidence_and_show_redacted_traceba
     ]
     res_tool = run_tool.go()
     err_tool = capsys.readouterr().err
-    assert res_tool.bug_proven is True and res_tool.stop_reason == "code_search_failed"
+    assert res_tool.problem_seen is True and res_tool.stop_reason == "code_search_failed"
     assert res_tool.status == RunStatus.FAILED
     assert "broken_repo_tool" in err_tool and "agent tool exploded" in err_tool
     assert "broken_repo_tool" in run_tool.log.read_text(encoding="utf-8")
@@ -1392,8 +1392,8 @@ def test_cli_reporting_hazards_never_lose_result(
 
     captured = capsys.readouterr()
     stage2 = json.loads(captured.out)["stage2"]
-    assert stage2["bug_proven"] is True
-    assert stage2["diagnosis"]["proof_match"] == "same_failure"
+    assert stage2["problem_seen"] is True
+    assert stage2["opinion"]["proof_match"] == "same_failure"
     if code_search_fails:
         assert exit_code == 1
         assert stage2["stop_reason"] == "code_search_failed"
@@ -1401,7 +1401,7 @@ def test_cli_reporting_hazards_never_lose_result(
     else:
         assert exit_code == 0
         assert stage2["stop_reason"] is None
-        assert stage2["guilty_files"] == ["src/App.js"]
+        assert stage2["suspected_files"] == ["src/App.js"]
         assert stage2["status"] == "complete"
     if hazard == "unwritable_log":
         assert "Warning: could not write event log" in captured.err
@@ -1436,7 +1436,7 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     captured = capsys.readouterr()
     assert exit_code == 1
     stage2 = json.loads(captured.out)["stage2"]
-    assert stage2["bug_proven"] is True
+    assert stage2["problem_seen"] is True
     assert stage2["stop_reason"] == "code_search_failed"
     assert stage2["stage_error"]["error_type"] == "_BadStrError"
     assert "_BadStrError" in captured.err
@@ -1460,14 +1460,14 @@ def test_cli_broken_exception_str_and_lone_surrogate_still_print_json(
     ])
     out2 = capsys.readouterr().out
     assert exit_code2 == 1
-    assert json.loads(out2)["stage2"]["bug_proven"] is True
+    assert json.loads(out2)["stage2"]["problem_seen"] is True
 
 
 def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from src.orchestrator.gates import Stage1Result
+    from src.orchestrator.gates import ReadingResult
 
     intent = BugIntent(
         page="/café",
@@ -1482,7 +1482,7 @@ def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
     exit_code = cli.main(["--text", "Le bouton café est cassé"])
     out = capsys.readouterr().out
     assert exit_code == 0
-    assert out == Stage1Result(intent=intent).model_dump_json(indent=2) + "\n"
+    assert out == ReadingResult(intent=intent).model_dump_json(indent=2) + "\n"
 
     surrogate_intent = BugIntent(
         page="/café",

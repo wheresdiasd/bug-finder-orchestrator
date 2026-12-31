@@ -21,7 +21,7 @@ from src.sandbox.launch import (
     _run_with_heartbeat,
     build_docker_command,
 )
-from src.sandbox.results import JsonObject, PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.results import JsonObject, PageEvidence, AttemptOutcome, BrowserRecord
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
 from src.sandbox.script_validator import ValidatedScript
@@ -33,12 +33,12 @@ MAX_FIELD_ITEMS = 100
 
 _logger = logging.getLogger(__name__)
 
-EXIT_CODE_TO_OUTCOME: dict[int, ReproOutcome] = {
-    0: ReproOutcome.PASSED,
-    1: ReproOutcome.ASSERTION_FAILED,
-    2: ReproOutcome.SCRIPT_ERROR,
-    3: ReproOutcome.ENV_ERROR,
-    4: ReproOutcome.BOUNDARY_BLOCKED,
+EXIT_CODE_TO_OUTCOME: dict[int, AttemptOutcome] = {
+    0: AttemptOutcome.PASSED,
+    1: AttemptOutcome.ASSERTION_FAILED,
+    2: AttemptOutcome.SCRIPT_ERROR,
+    3: AttemptOutcome.ENV_ERROR,
+    4: AttemptOutcome.SETUP_BLOCKED,
 }
 
 
@@ -125,8 +125,8 @@ def run_in_docker(
     repro_code: ValidatedScript,
     *,
     run_cmd: RunCommand | None = None,
-) -> ReproProof:
-    """Write repro.py into attempt_dir, execute inside Docker, and return ReproProof."""
+) -> BrowserRecord:
+    """Write repro.py into attempt_dir, execute inside Docker, and return BrowserRecord."""
     if not isinstance(repro_code, ValidatedScript):
         raise TypeError("The sandbox only runs a ValidatedScript.")
     base = Path(attempt_dir).resolve()
@@ -172,31 +172,31 @@ def run_in_docker(
 
         exit_code = done.exit_code
         if done.timeout_error is not None:
-            outcome = ReproOutcome.ENV_ERROR
+            outcome = AttemptOutcome.ENV_ERROR
             stderr_fallback: str | None = done.timeout_error
         else:
             sentinel, failing_line, failing_statement = _read_result_metadata(artifacts)
             if sentinel == exit_code and exit_code in EXIT_CODE_TO_OUTCOME:
                 outcome = EXIT_CODE_TO_OUTCOME[exit_code]
             else:
-                outcome = ReproOutcome.ENV_ERROR
-            stderr_fallback = (done.stderr or done.stdout) if outcome != ReproOutcome.PASSED else None
+                outcome = AttemptOutcome.ENV_ERROR
+            stderr_fallback = (done.stderr or done.stdout) if outcome != AttemptOutcome.PASSED else None
     except subprocess.TimeoutExpired:
         exit_code = 3
-        outcome = ReproOutcome.ENV_ERROR
+        outcome = AttemptOutcome.ENV_ERROR
         stderr_fallback = f"Playwright container timed out after {DEFAULT_MAX_TIMEOUT_SECONDS}s."
     except RunnerError as exc:
         exit_code = 3
-        outcome = ReproOutcome.ENV_ERROR
+        outcome = AttemptOutcome.ENV_ERROR
         stderr_fallback = str(exc)
     except OSError as exc:
         exit_code = 3
-        outcome = ReproOutcome.ENV_ERROR
+        outcome = AttemptOutcome.ENV_ERROR
         stderr_fallback = f"Failed to start Docker container: {exc}"
 
     failure_png = artifacts / "failure.png"
     trace_zip = artifacts / "trace.zip"
-    return ReproProof(
+    return BrowserRecord(
         outcome=outcome,
         exit_code=exit_code,
         error=_read_error_text(artifacts, stderr_fallback),

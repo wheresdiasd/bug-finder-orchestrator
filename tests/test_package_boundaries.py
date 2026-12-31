@@ -60,10 +60,10 @@ def test_sandbox_never_imports_the_orchestrator(path: Path) -> None:
     [
         "import src.orchestrator",
         "import src.orchestrator.gates as g",
-        "from src.orchestrator.stage2_schemas import ReproProof",
+        "from src.orchestrator.stage2_schemas import BrowserRecord",
         "from src import orchestrator",
         "from .. import orchestrator",
-        "from ..orchestrator.gates import Stage2Result",
+        "from ..orchestrator.gates import RunResult",
         "def f():\n    from src.orchestrator import gates\n",
     ],
 )

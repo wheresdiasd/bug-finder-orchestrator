@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, ConfirmedCause, DiagnosticReport, WayResult
+from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, QuoteCheckedCode, DiagnosticReport, Attempt
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
@@ -158,32 +158,32 @@ def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     return None
 
 
-def _confirmed(root: Path, answer: CodeCause) -> ConfirmedCause:
+def _quote_checked(root: Path, answer: CodeCause) -> QuoteCheckedCode:
     """Return the answer with only the places whose quote is in the file. This is the quote check."""
-    confirmed: list[CodeQuote] = []
+    checked: list[CodeQuote] = []
     for place in answer.causes:
         if _quote_problem(root, place) is not None:
             continue
         resolved = _resolve_source_file(root, place.file)
         if resolved is not None:
-            confirmed.append(CodeQuote(file=resolved.relative_to(root).as_posix(), quote=place.quote, why=place.why))
-    return ConfirmedCause(causes=confirmed, reason=answer.reason)
+            checked.append(CodeQuote(file=resolved.relative_to(root).as_posix(), quote=place.quote, why=place.why))
+    return QuoteCheckedCode(causes=checked, reason=answer.reason)
 
 
 @traced("stage2_investigate", "chain")
 def run_investigate(
     state: SharedState,
     repo_root: str | Path,
-    shown: WayResult,
-    diagnosis: DiagnosticReport,
+    shown: Attempt,
+    opinion: DiagnosticReport,
     tried: list[str],
     feature_map: str = "",
     model: BaseChatModel | None = None,
     logger: EventLogger | None = None,
     max_turns: int = 8,
     prompt_version: str | None = None,
-) -> ConfirmedCause:
-    """Find the code behind the failed step. Only places with a confirmed quote are returned."""
+) -> QuoteCheckedCode:
+    """Find the code behind the failed step. Only places with a checked quote are returned."""
     intent = state.get("intent")
     if intent is None:
         raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
@@ -203,12 +203,12 @@ def run_investigate(
             prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
         )
         agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
-        question = build_investigate_user_message(intent, shown, diagnosis, tried, max_turns=max_turns)
+        question = build_investigate_user_message(intent, shown, opinion, tried, max_turns=max_turns)
         messages, cut_off = _search(agent, question, recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
         answers = [_summarize(llm, messages)]
-        if answers[0].causes and not _confirmed(root, answers[0]).causes:
+        if answers[0].causes and not _quote_checked(root, answers[0]).causes:
             problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
             messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
             answers.append(_summarize(llm, messages))
@@ -221,10 +221,10 @@ def run_investigate(
         })
         raise
 
-    cause = _confirmed(root, answers[-1])
+    code = _quote_checked(root, answers[-1])
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
-        **cause.model_dump(mode="json"),
+        **code.model_dump(mode="json"),
         "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
         "cut_off": cut_off,
     })
-    return cause
+    return code

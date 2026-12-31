@@ -43,8 +43,8 @@ class _FakeChatModel:
         return _FakeStructuredModel(self._intent, self._capture)
 
 
-def test_vague_report_routes_to_exploratory_fallback(tmp_path: Path) -> None:
-    """Vague bug report enters exploratory_fallback with a hypothesis and proceeds."""
+def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
+    """Vague bug report enters details_missing with a hypothesis and proceeds."""
     capture: dict[str, Any] = {}
     expected_intent = BugIntent(
         page="unknown",
@@ -59,11 +59,11 @@ def test_vague_report_routes_to_exploratory_fallback(tmp_path: Path) -> None:
 
     result = run_stage1(state, model=model, logger=logger)
 
-    assert result.status == RunStatus.EXPLORATORY_FALLBACK
+    assert result.status == RunStatus.DETAILS_MISSING
     assert result.proceed_to_stage2 is True
     assert result.intent.possible_failure
     assert len(result.intent.missing_info) == 2
-    assert state["status"] == RunStatus.EXPLORATORY_FALLBACK
+    assert state["status"] == RunStatus.DETAILS_MISSING
     assert state["intent"] == expected_intent
     assert capture["schema"] is BugIntent
     assert isinstance(capture["messages"][0], SystemMessage)
@@ -98,7 +98,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
         model=_FakeChatModel("gpt-4o-mini-test", vague_intent, vague_capture),
         logger=logger,
     )
-    assert vague_result.status == RunStatus.EXPLORATORY_FALLBACK
+    assert vague_result.status == RunStatus.DETAILS_MISSING
     assert vague_result.proceed_to_stage2 is True
 
     # Second run: complete report with screenshot routed via get_model()
@@ -167,7 +167,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     assert records[0]["payload"]["prompt_id"] == "extract_bug_intent"
     assert records[0]["payload"]["prompt_version"] == load_manifest()["extract_bug_intent"]
     assert len(records[0]["payload"]["prompt_hash"]) == 8
-    assert records[1]["payload"]["status"] == "exploratory_fallback"
+    assert records[1]["payload"]["status"] == "details_missing"
     assert records[2]["payload"]["has_image"] is True
     assert records[2]["payload"]["prompt_id"] == "extract_bug_intent"
     assert records[3]["payload"]["status"] == "complete"
@@ -284,7 +284,7 @@ def test_missing_image_file_raises_and_cli_runs(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Missing screenshot raises FileNotFoundError and CLI prints valid Stage1Result JSON."""
+    """Missing screenshot raises FileNotFoundError and CLI prints valid ReadingResult JSON."""
     missing_state = create_initial_state(
         BugReportInput(text="Broken modal", image_path=str(tmp_path / "nope.png"))
     )

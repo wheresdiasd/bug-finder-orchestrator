@@ -16,56 +16,56 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import StageName
-from src.orchestrator.stage2_schemas import CodeQuote, ConfirmedCause, StageFailure, WayResult
-from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof
+from src.orchestrator.stage2_schemas import CodeQuote, QuoteCheckedCode, StageFailure, Attempt
+from src.sandbox.results import SetupProblem, AttemptOutcome, BrowserRecord
 
 ROOT = Path(__file__).parent.parent
 MARK = re.compile(r"# rejected: ([a-z-]+)$")
 FOUND = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<text>.*)\[(?P<code>[a-z-]+)\]$")
 
 CASES: dict[str, str] = {
-    "a_model_answer_is_not_a_confirmed_cause": """
-from src.orchestrator.gates import Stage2Result
-from src.orchestrator.stage2_schemas import CodeCause, ConfirmedCause, WayResult
+    "a_model_answer_is_not_quote_checked_code": """
+from src.orchestrator.gates import RunResult
+from src.orchestrator.stage2_schemas import CodeCause, QuoteCheckedCode, Attempt
 
-def wrong(ways: list[WayResult], answer: CodeCause) -> Stage2Result:
-    return Stage2Result(ways=ways, cause=answer)  # rejected: arg-type
+def wrong(ways: list[Attempt], answer: CodeCause) -> RunResult:
+    return RunResult(ways=ways, suspected_code=answer)  # rejected: arg-type
 
-def wrong_copy(result: Stage2Result, answer: CodeCause) -> Stage2Result:
-    return result.with_cause(answer)  # rejected: arg-type
+def wrong_copy(result: RunResult, answer: CodeCause) -> RunResult:
+    return result.with_suspected_code(answer)  # rejected: arg-type
 
-def right(ways: list[WayResult], checked: ConfirmedCause) -> Stage2Result:
-    return Stage2Result(ways=ways, cause=checked).with_cause(checked)
+def right(ways: list[Attempt], checked: QuoteCheckedCode) -> RunResult:
+    return RunResult(ways=ways, suspected_code=checked).with_suspected_code(checked)
 """,
     "a_copy_names_a_real_field_with_its_own_type": """
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 from src.orchestrator.stage2_schemas import StageFailure
-from src.sandbox.results import ReproOutcome, ReproProof
+from src.sandbox.results import AttemptOutcome, BrowserRecord
 
-def wrong(result: Stage2Result, failure: StageFailure) -> Stage2Result:
+def wrong(result: RunResult, failure: StageFailure) -> RunResult:
     return result.stopped_by(failure, other_round_way=[])  # rejected: call-arg
 
-def wrong_value(proof: ReproProof) -> ReproProof:
-    return proof.with_outcome("passed")  # rejected: arg-type
+def wrong_value(record: BrowserRecord) -> BrowserRecord:
+    return record.with_outcome("passed")  # rejected: arg-type
 
-def right(result: Stage2Result, failure: StageFailure, proof: ReproProof) -> tuple[Stage2Result, ReproProof]:
-    return result.stopped_by(failure, other_round_ways=[]), proof.with_outcome(ReproOutcome.PASSED)
+def right(result: RunResult, failure: StageFailure, record: BrowserRecord) -> tuple[RunResult, BrowserRecord]:
+    return result.stopped_by(failure, other_round_ways=[]), record.with_outcome(AttemptOutcome.PASSED)
 """,
     "a_model_constructor_checks_names_and_types": """
 from src.orchestrator.stage2_schemas import CodeQuote
-from src.sandbox.results import ReproOutcome, ReproProof
+from src.sandbox.results import AttemptOutcome, BrowserRecord
 
-def wrong() -> ReproProof:
-    return ReproProof(outcome="banana", exit_code=1, repro_script_path="r.py", artifacts_dir="a")  # rejected: arg-type
+def wrong() -> BrowserRecord:
+    return BrowserRecord(outcome="banana", exit_code=1, repro_script_path="r.py", artifacts_dir="a")  # rejected: arg-type
 
 def wrong_name() -> CodeQuote:
     return CodeQuote(file="a.js", quote="b", whyy="c")  # rejected: call-arg
 
-def right() -> tuple[ReproProof, CodeQuote]:
-    proof = ReproProof(outcome=ReproOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
-    return proof, CodeQuote(file="a.js", quote="b", why="c")
+def right() -> tuple[BrowserRecord, CodeQuote]:
+    record = BrowserRecord(outcome=AttemptOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
+    return record, CodeQuote(file="a.js", quote="b", why="c")
 """,
     "ask_returns_the_schema_it_was_given": """
 from langchain_core.language_models import BaseChatModel
@@ -89,12 +89,12 @@ def right(evidence: PageEvidence) -> bool:
     return isinstance(status, int) and status >= 400
 """,
     "a_stop_reason_is_one_of_the_listed_reasons": """
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 
-def wrong(result: Stage2Result) -> bool:
+def wrong(result: RunResult) -> bool:
     return result.stop_reason == "setup_problm"  # rejected: comparison-overlap
 
-def right(result: Stage2Result) -> bool:
+def right(result: RunResult) -> bool:
     return result.stop_reason == "setup_problem"
 """,
     "a_log_line_names_a_stage_and_holds_only_json": """
@@ -131,10 +131,10 @@ def right(state: SharedState, feature_map: str, target_url: str, folder: Path) -
 from pathlib import Path
 from src.orchestrator.reproduce import RunnerFn, try_way
 from src.orchestrator.stage2_schemas import PagePlan, WayIn
-from src.sandbox.results import ReproProof
+from src.sandbox.results import BrowserRecord
 from src.sandbox.script_validator import ValidatedScript
 
-def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> ReproProof:
+def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> BrowserRecord:
     raise NotImplementedError
 
 def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
@@ -275,11 +275,11 @@ from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
 
 def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
     guessed = answer.intent.possible_failures.strip()  # rejected: attr-defined
-    return bool(guessed) and judged.diagnosis.confidence >= 0.6  # rejected: union-attr
+    return bool(guessed) and judged.opinion.confidence >= 0.6  # rejected: union-attr
 
 def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
     guessed = answer.intent.possible_failure.strip()
-    return bool(guessed) and judged.diagnosis is not None and judged.diagnosis.confidence >= 0.6
+    return bool(guessed) and judged.opinion is not None and judged.opinion.confidence >= 0.6
 """,
     "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
 from prompt_checks.checks import CheckResult, DiagnosisAnswer, IntentAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
@@ -376,25 +376,25 @@ def test_mypy_rejects_only_the_marked_lines(name: str, rejected: dict[str, dict[
         assert code == marked.get(number, "nothing"), f"line {number}: {lines[number - 1].strip()}\nmypy: {message or 'no error'}"
 
 
-PROOF = ReproProof(outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a")
-WAY = WayResult(label="page", steps=["click pay"], failed_step=0, script="", proof=PROOF)
-RESULT = Stage2Result(ways=[WAY])
-CAUSE = ConfirmedCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
+RECORD = BrowserRecord(outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, repro_script_path="r.py", artifacts_dir="a")
+WAY = Attempt(label="page", steps=["click pay"], failed_step=0, script="", record=RECORD)
+RESULT = RunResult(ways=[WAY])
+CHECKED_CODE = QuoteCheckedCode(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 FAILURE = StageFailure(stage=StageName.CLASSIFY, error_type="RuntimeError", error="no answer")
 # One entry for each method that copies a model with changed fields. The key is `<class>.<method>`.
 COPIES: dict[str, tuple[BaseModel, BaseModel, dict[str, object]]] = {
-    "ReproProof.numbered": (PROOF, PROOF.numbered(3), {"attempt": 3}),
-    "ReproProof.with_outcome": (PROOF, PROOF.with_outcome(ReproOutcome.ENV_ERROR), {"outcome": ReproOutcome.ENV_ERROR}),
-    "ReproProof.blocked_at": (
-        PROOF,
-        PROOF.blocked_at(BoundaryType.APP_TO_ENVIRONMENT, "no key"),
-        {"outcome": ReproOutcome.BOUNDARY_BLOCKED, "blocking_boundary": BoundaryType.APP_TO_ENVIRONMENT, "error": "no key"},
+    "BrowserRecord.numbered": (RECORD, RECORD.numbered(3), {"attempt": 3}),
+    "BrowserRecord.with_outcome": (RECORD, RECORD.with_outcome(AttemptOutcome.ENV_ERROR), {"outcome": AttemptOutcome.ENV_ERROR}),
+    "BrowserRecord.blocked_by": (
+        RECORD,
+        RECORD.blocked_by(SetupProblem.APP_TO_ENVIRONMENT, "no key"),
+        {"outcome": AttemptOutcome.SETUP_BLOCKED, "setup_problem": SetupProblem.APP_TO_ENVIRONMENT, "error": "no key"},
     ),
-    "Stage2Result.with_other_round": (RESULT, RESULT.with_other_round([WAY]), {"other_round_ways": [WAY]}),
-    "Stage2Result.judged_in_round": (RESULT, RESULT.judged_in_round(2), {"diagnosis_round": 2}),
-    "Stage2Result.with_cause": (RESULT, RESULT.with_cause(CAUSE), {"cause": CAUSE}),
-    "Stage2Result.not_tested": (RESULT, RESULT.not_tested("no feature map"), {"not_tested_because": "no feature map"}),
-    "Stage2Result.stopped_by": (
+    "RunResult.with_other_round": (RESULT, RESULT.with_other_round([WAY]), {"other_round_ways": [WAY]}),
+    "RunResult.judged_in_round": (RESULT, RESULT.judged_in_round(2), {"opinion_round": 2}),
+    "RunResult.with_suspected_code": (RESULT, RESULT.with_suspected_code(CHECKED_CODE), {"suspected_code": CHECKED_CODE}),
+    "RunResult.not_tested": (RESULT, RESULT.not_tested("no feature map"), {"not_tested_because": "no feature map"}),
+    "RunResult.stopped_by": (
         RESULT,
         RESULT.stopped_by(FAILURE, [WAY]),
         {"stage_error": FAILURE, "other_round_ways": [WAY]},
@@ -461,7 +461,7 @@ def _untyped_copies(source: str) -> list[int]:
 
 def test_a_changed_copy_is_only_made_inside_the_model() -> None:
     """model_copy(update=...) takes any name and any value, so only a model's own named method may call it."""
-    assert _untyped_copies("def f(proof):\n    return proof.model_copy(update={'outcom': 1})\n") == [2]
+    assert _untyped_copies("def f(record):\n    return record.model_copy(update={'outcom': 1})\n") == [2]
     assert _untyped_copies("class M:\n    def f(self, other):\n        return other.model_copy(update={})\n") == [3]
     assert _untyped_copies("class M:\n    def f(self):\n        return self.model_copy(update={'a': 1})\n") == []
     for folder in ("src", "prompt_checks"):

@@ -23,7 +23,7 @@ from src.sandbox.container_entry import (
 from src.orchestrator.failure_sorting import find_setup_block
 from src.orchestrator.stage2_prompts import _format_page_evidence
 from src.sandbox.docker_runner import run_in_docker
-from src.sandbox.results import BoundaryType, PageEvidence, ReproOutcome
+from src.sandbox.results import SetupProblem, PageEvidence, AttemptOutcome
 from src.sandbox.script_validator import ValidatedScript
 
 PROMO_REPRO_SCRIPT = """from playwright.sync_api import expect
@@ -143,28 +143,28 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
         return subprocess.CompletedProcess(cmd, run_container_repro(cmd[-3], attempt / "repro.py", artifacts), "", "")
 
     try:
-        proof = run_in_docker(demo_server_url, attempt, script, run_cmd=_container)
+        record = run_in_docker(demo_server_url, attempt, script, run_cmd=_container)
     finally:
         outside.shutdown()
         outside.server_close()
     written = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in artifacts.glob("*.json")}
 
     # result.json, error.txt and the two files the reader only reports the path of.
-    assert proof.outcome == ReproOutcome.SCRIPT_ERROR
-    assert proof.failing_statement == 'page.get_by_role("button", name="Pay now").click(timeout=500)'
+    assert record.outcome == AttemptOutcome.SCRIPT_ERROR
+    assert record.failing_statement == 'page.get_by_role("button", name="Pay now").click(timeout=500)'
     assert written["result.json"] == {
-        "exit_code": proof.exit_code,
-        "failing_line": proof.failing_line,
-        "failing_statement": proof.failing_statement,
+        "exit_code": record.exit_code,
+        "failing_line": record.failing_line,
+        "failing_statement": record.failing_statement,
     }
-    assert proof.error == (artifacts / "error.txt").read_text(encoding="utf-8").strip()
-    assert proof.failure_screenshot_path == str(next(artifacts.glob("*.png")))
-    assert proof.trace_path == str(next(artifacts.glob("*.zip")))
+    assert record.error == (artifacts / "error.txt").read_text(encoding="utf-8").strip()
+    assert record.failure_screenshot_path == str(next(artifacts.glob("*.png")))
+    assert record.trace_path == str(next(artifacts.glob("*.zip")))
 
-    # The lists and the page evidence: every key and value that was written is in the proof.
-    assert proof.console_errors == written["console.json"] != []
-    assert proof.network_errors == written["network_errors.json"] != []
-    evidence = proof.page_evidence
+    # The lists and the page evidence: every key and value that was written is in the record.
+    assert record.console_errors == written["console.json"] != []
+    assert record.network_errors == written["network_errors.json"] != []
+    evidence = record.page_evidence
     assert evidence is not None
     assert evidence.model_dump() == written["page_evidence.json"]
     assert all(written["page_evidence.json"].values()), "a part of the evidence stayed empty"
@@ -172,7 +172,7 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
 
     # The keys of every entry. Some of them no code reads by name, but all of them reach the model in the
     # evidence, so a key renamed in the writer alone changes a prompt and must fail here.
-    lists = {"console_errors": proof.console_errors, "network_errors": proof.network_errors} | {
+    lists = {"console_errors": record.console_errors, "network_errors": record.network_errors} | {
         name: part for name, part in written["page_evidence.json"].items() if isinstance(part, list)
     }
     assert {name: sorted({key for entry in entries for key in entry}) for name, entries in lists.items()} == {
@@ -189,13 +189,13 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
     # The keys inside an entry are spelled by the page scripts and by the code that sorts failures and
     # writes the prompt. Each check below needs both spellings to match.
     refused = f"a call to {closed_url}gone (net::ERR_CONNECTION_REFUSED) failed"
-    assert find_setup_block(proof, demo_server_url) == (
-        BoundaryType.APP_TO_THIRD_PARTY,
+    assert find_setup_block(record, demo_server_url) == (
+        SetupProblem.APP_TO_THIRD_PARTY,
         f"the page says 'Verification failed' and {refused}",
     )
     evidence.failed_requests.clear()
-    assert find_setup_block(proof, demo_server_url) == (
-        BoundaryType.APP_TO_THIRD_PARTY,
+    assert find_setup_block(record, demo_server_url) == (
+        SetupProblem.APP_TO_THIRD_PARTY,
         f"the page says 'Verification failed' and a call to {outside_url}missing (404) failed",
     )
     shown = _format_page_evidence(evidence).split("disabled_or_invalid_controls:\n")[1].split("\nstatus_and_alerts:\n")

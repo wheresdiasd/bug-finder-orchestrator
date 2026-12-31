@@ -3,7 +3,7 @@
 from langchain_core.language_models import BaseChatModel
 
 from src.orchestrator.event_logger import EventLogger, log_stage
-from src.orchestrator.gates import Stage1Result
+from src.orchestrator.gates import ReadingResult
 from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
@@ -22,7 +22,7 @@ def run_stage1(
     model: BaseChatModel | None = None,
     logger: EventLogger | None = None,
     prompt_version: str | None = None,
-) -> Stage1Result:
+) -> ReadingResult:
     """Validate input, extract BugIntent, and log completion or failure."""
     report = state["report"]
     has_image = bool(report.image_path)
@@ -40,7 +40,7 @@ def run_stage1(
         log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    result = Stage1Result(intent=intent)
+    result = ReadingResult(intent=intent)
     state["intent"] = intent
     state["status"] = result.status
 
