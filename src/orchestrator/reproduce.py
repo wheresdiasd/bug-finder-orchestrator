@@ -46,9 +46,8 @@ def make_plan(
             build_page_plan_messages(
                 system_prompt, state["report"].text, intent, feature_map, rejected=rejected, problem=problem
             ),
+            who="Reproduce stage",
         )
-        if plan is None:
-            raise RuntimeError("Reproduce stage returned no structured PagePlan.")
         if plan.cannot_test.strip() and not plan.ways_in:
             return plan
         problem = plan_problem(plan, feature_map)

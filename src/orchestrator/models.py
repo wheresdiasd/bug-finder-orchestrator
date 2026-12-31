@@ -196,11 +196,13 @@ def structured_output(
     return llm.with_structured_output(schema)
 
 
-def ask(llm: BaseChatModel, schema: type[Answer], messages: Sequence[BaseMessage]) -> Answer | None:
-    """Ask the model for one answer of the given schema, or None when it gave none.
+def ask(llm: BaseChatModel, schema: type[Answer], messages: Sequence[BaseMessage], *, who: str) -> Answer:
+    """Ask the model for one answer of the given schema. `who` names the asker when no answer comes.
 
     Every model answer enters the pipeline here. LangChain types it as a dict or any model, so it is
     parsed against the schema before a stage sees it.
     """
     answer = structured_output(llm, schema).invoke(messages)
-    return None if answer is None else schema.model_validate(answer)
+    if answer is None:
+        raise RuntimeError(f"{who} returned no structured {schema.__name__}.")
+    return schema.model_validate(answer)

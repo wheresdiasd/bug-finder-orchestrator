@@ -49,9 +49,8 @@ def run_check_target(
             model or get_model(StageName.REPRODUCE),
             PagePlan,
             build_page_plan_messages(prompt.body, state["report"].text, intent, feature_map),
+            who="Reproduce stage",
         )
-        if plan is None:
-            raise RuntimeError("Reproduce stage returned no structured PagePlan.")
         problem = plan_problem(plan, feature_map) if plan.ways_in else None
         return {"plan": plan.model_dump(mode="json"), "problem": problem}
 

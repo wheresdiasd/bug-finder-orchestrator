@@ -94,10 +94,7 @@ def _compact_messages_for_summary(
 
 
 def _summarize(llm: BaseChatModel, messages: list[Any]) -> CodeCause:
-    summary = ask(llm, CodeCause, _compact_messages_for_summary(messages))
-    if summary is None:
-        raise RuntimeError("Investigate stage returned no structured CodeCause.")
-    return summary
+    return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
 
 
 def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:

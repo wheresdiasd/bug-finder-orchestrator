@@ -46,9 +46,8 @@ def run_classify(
                 build_classify_diagnosis_messages(
                     prompt.body, state["report"].text, intent, feature_map, result.tried, shown
                 ),
+                who="Classify stage",
             )
-            if diagnosis is None:
-                raise RuntimeError("Classify stage returned no structured DiagnosticReport.")
         except Exception as exc:
             state["status"] = RunStatus.FAILED
             log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {

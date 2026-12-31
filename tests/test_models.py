@@ -114,8 +114,8 @@ def test_model_presets_and_env_example_hygiene() -> None:
     assert "config/models.env" in env_example_text
 
 
-def test_ask_parses_the_answer_and_passes_none_on() -> None:
-    """ask() returns the schema's own type: an instance as it is, a dict parsed, and None as None."""
+def test_ask_parses_the_answer_and_refuses_none() -> None:
+    """ask() returns the schema's own type: an instance as it is and a dict parsed. No answer is an error."""
     intent = BugIntent(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
     answers: list[Any] = [intent, intent.model_dump(), None]
 
@@ -124,6 +124,7 @@ def test_ask_parses_the_answer_and_passes_none_on() -> None:
             return SimpleNamespace(invoke=lambda messages: answers.pop(0))
 
     model: Any = _Model()
-    assert models.ask(model, BugIntent, []) is intent
-    assert models.ask(model, BugIntent, []) == intent
-    assert models.ask(model, BugIntent, []) is None
+    assert models.ask(model, BugIntent, [], who="Stage 1 model") is intent
+    assert models.ask(model, BugIntent, [], who="Stage 1 model") == intent
+    with pytest.raises(RuntimeError, match=r"^Stage 1 model returned no structured BugIntent\.$"):
+        models.ask(model, BugIntent, [], who="Stage 1 model")
