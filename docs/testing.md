@@ -51,9 +51,8 @@ Here we ask the real AI questions we already know the answers to, and count how 
 
 An AI coding agent can run these for you:
 
-- [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in the docs, and names of types and tests that are no longer in the code.
-- [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) finds AI model names that are wrong or retired.
-- [`verify-mypy-ci`](../.agents/skills/verify-mypy-ci/SKILL.md) makes sure the type check really catches mistakes.
+- [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in every page, and names that are not in the code. The tests run it too.
+- [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) finds AI model names that are wrong or retired. The tests run it too.
 - [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) makes sure the browser and the code that drives it have matching versions.
 - [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) repeats the prompt checks to show how much the AI's answers vary. It costs money.
 - [`pr-human-review`](../.claude/skills/pr-human-review/SKILL.md) lists the risky changes in a pull request that a person should look at.

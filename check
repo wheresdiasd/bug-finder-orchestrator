@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Every check a change must pass. GitHub runs this same file, so a pass here is a pass there.
+#   ./check
+set -uo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+requirements="$(mktemp)"
+trap 'rm -f "$requirements"' EXIT
+failed=()
+
+step() {
+  local name="$1"; shift
+  echo "== $name"
+  "$@" || failed+=("$name")
+}
+audit() {
+  uv export --quiet --frozen --no-emit-project -o "$requirements" &&
+    uv run --no-sync pip-audit --disable-pip -r "$requirements"
+}
+
+uv sync --locked --quiet || exit 1
+step "style" uv run --no-sync ruff check src tests prompt_checks
+step "types" uv run --no-sync mypy
+step "dependencies" audit
+step "tests" uv run --no-sync pytest -q
+[ "${#failed[@]}" -eq 0 ] || { printf 'Failed: %s\n' "${failed[@]}" >&2; exit 1; }

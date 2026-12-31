@@ -1,17 +1,21 @@
 """Append-only structured JSONL event logger."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum
 import json
 from pathlib import Path
 import sys
+import traceback
+from types import TracebackType
 
 from langchain_core.messages.ai import UsageMetadata
 from pydantic import JsonValue
 
 from src.orchestrator.redaction import hide_secrets, hide_secrets_in_text
-from src.orchestrator.schemas import EventType, StageName
+from src.orchestrator.schemas import EventType, RunStatus, StageName
+from src.orchestrator.state import SharedState
 
 
 def safe_error_text(exc: BaseException) -> str:
@@ -23,12 +27,22 @@ def safe_error_text(exc: BaseException) -> str:
 
 
 def write_stderr(text: str) -> None:
-    """Best-effort write to stderr; never raise if stderr is closed or has no reader."""
+    """Write to stderr with keys hidden. Never raise if stderr is closed or has no reader."""
     try:
-        sys.stderr.write(text)
+        sys.stderr.write(hide_secrets_in_text(text))
         sys.stderr.flush()
     except Exception:
         pass
+
+
+def traceback_text(exc: BaseException) -> str:
+    """Return the full traceback of exc. It can hold keys, so give it only to the event log or write_stderr."""
+    return "".join(traceback.format_exception(exc))
+
+
+def print_crash(kind: type[BaseException], exc: BaseException, trace: TracebackType | None) -> None:
+    """Print a crash as Python does, with keys hidden. `load_keys` makes this the process's `sys.excepthook`."""
+    write_stderr(traceback_text(exc))
 
 
 class EventLogger:
@@ -69,7 +83,7 @@ class EventLogger:
         except Exception as exc:
             if not self._warned:
                 self._warned = True
-                write_stderr(f"Warning: could not write event log {self.path}: {hide_secrets_in_text(safe_error_text(exc))}\n")
+                write_stderr(f"Warning: could not write event log {self.path}: {safe_error_text(exc)}\n")
         return record
 
 
@@ -79,3 +93,18 @@ def log_stage(
     """Log a stage event when the run has a log file."""
     if logger is not None:
         logger.log(run_id, stage, event, payload)
+
+
+@contextmanager
+def failure_logged(state: SharedState, logger: EventLogger | None, stage: StageName) -> Iterator[None]:
+    """Mark the run as failed and log the whole error when the work inside raises. The error goes on to the caller."""
+    try:
+        yield
+    except Exception as exc:
+        state["status"] = RunStatus.FAILED
+        log_stage(logger, state["run_id"], stage, EventType.STAGE_FAILED, {
+            "error_type": type(exc).__name__,
+            "error": safe_error_text(exc),
+            "traceback": traceback_text(exc),
+        })
+        raise

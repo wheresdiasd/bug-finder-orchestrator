@@ -27,7 +27,8 @@ from src.sandbox.script_validator import validate_repro_script
 
 def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_path: Path) -> None:
     """Docker command enforces read-only, cap-drop, host UID:GID user, resource caps, and no host network."""
-    expected_user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "pwuser"
+    # conftest.py stands in for a normal user when root runs the tests.
+    expected_user = f"{os.getuid()}:{os.getgid()}" if os.getuid() != 0 else "1000:1000"
     cmd = build_docker_command("http://app:8000/", tmp_path, docker_network="run-net-1", container_name="bf-test-1")
     assert cmd[:3] == ["docker", "run", "--rm"]
     assert "--name" in cmd and cmd[cmd.index("--name") + 1] == "bf-test-1"

@@ -1,5 +1,7 @@
 # Container Sandbox Design
 
+<!-- Not in our code: NetworkMode, HostConfig, SO_PEERCRED, userns_mode, run_sandbox, BF_REQUIRE_USERNS -->
+
 This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, what each container can reach today, and where the remaining host isolation gaps sit. For the step-by-step flow from a bug report to a `BrowserRecord`, see [execution-topology.md](execution-topology.md).
 
 ## 1. Trust Boundaries
