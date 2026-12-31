@@ -1,6 +1,7 @@
 """Shared pytest fixtures."""
 
 import os
+import sys
 
 import pytest
 
@@ -19,3 +20,9 @@ def _tests_never_depend_on_who_runs_them(monkeypatch: pytest.MonkeyPatch) -> Non
     """Coding agents often run as root, and the sandbox rightly refuses root. No test starts a real container as root."""
     if os.getuid() == 0:
         monkeypatch.setattr(launch, "_default_docker_user", lambda: "1000:1000")
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_crash_printer_inside_one_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """load_keys replaces sys.excepthook, so put the first one back after each test."""
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)

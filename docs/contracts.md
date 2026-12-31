@@ -238,6 +238,7 @@ flowchart TD
 | Runner settings | `Settings` | The runner, when it starts |
 | Keys | `GOOGLE_KEYS` | `load_keys`, before any stage |
 | Event log | `EventType` | mypy, and keys are hidden before each write |
+| Errors on the terminal | `write_stderr` | Keys are hidden in it, and `load_keys` sends crashes through it |
 | LangSmith traces | `traced` | Keys are hidden before each upload, or nothing is sent |
 
 ## What the types do not promise

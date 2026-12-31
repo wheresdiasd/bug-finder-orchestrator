@@ -6,15 +6,13 @@ plan steps -> try every way in -> judge a failed step -> find its code
 from __future__ import annotations
 
 from pathlib import Path
-import traceback
 
 from langchain_core.language_models import BaseChatModel
 
 from src.orchestrator.classify import run_classify
-from src.orchestrator.event_logger import EventLogger, safe_error_text, write_stderr
+from src.orchestrator.event_logger import EventLogger, safe_error_text, traceback_text, write_stderr
 from src.orchestrator.gates import RunResult
 from src.orchestrator.investigate import run_investigate
-from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.reproduce import RunnerFn, run_reproduce
 from src.orchestrator.schemas import EventType, RunStatus, StageName
@@ -30,8 +28,8 @@ NO_FEATURE_MAP = "This repository has no feature_map.md, so there is no list of 
 def _record_failure(
     state: SharedState, logger: EventLogger | None, stage: StageName, exc: Exception
 ) -> StageFailure:
-    """Emit the redacted full traceback to stderr and ensure the event log records it."""
-    tb_text = hide_secrets_in_text("".join(traceback.format_exception(exc)))
+    """Print the full traceback and make sure that the event log has it."""
+    tb_text = traceback_text(exc)
     write_stderr(tb_text)
     if logger is not None and state["status"] != RunStatus.FAILED:
         logger.log(
@@ -75,7 +73,7 @@ def run_stage2(
             shown = RunResult(ways=ways).shown
             if rejected.opinion is not None and shown is not None and shown.record.outcome == AttemptOutcome.ENV_ERROR:
                 err_msg = shown.record.error or "Browser run failed with env_error."
-                write_stderr(f"Stage reproduce failed: {hide_secrets_in_text(err_msg)}\n")
+                write_stderr(f"Stage reproduce failed: {err_msg}\n")
                 return RunResult(
                     ways=rejected.ways, other_round_ways=ways,
                     opinion=rejected.opinion, opinion_round=rejected.opinion_round,

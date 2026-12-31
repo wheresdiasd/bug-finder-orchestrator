@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import os
+import subprocess
+import sys
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -11,6 +15,8 @@ import pytest
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.redaction import hide_secrets
+
+ROOT = Path(__file__).parent.parent
 
 
 def _write(tmp_path: Path, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -140,3 +146,59 @@ def test_known_key_formats_after_underscore_are_hidden(raw_text: str, expected: 
 )
 def test_ordinary_identifiers_are_not_hidden(identifier: str) -> None:
     assert hide_secrets(identifier) == identifier
+
+
+def test_a_crash_after_the_keys_load_prints_no_key() -> None:
+    """A stage that fails before the first opinion ends the command with a traceback, which ./bf also saves to a log."""
+    code = (
+        "import os\n"
+        "from src.orchestrator.keys import load_keys\n"
+        "load_keys()\n"
+        "raise RuntimeError('Incorrect API key provided: ' + os.environ['SOME_API_KEY'])\n"
+    )
+    env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
+    env |= {"BF_KEY_SOURCE": "env", "SOME_API_KEY": "made-up-crash-secret"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1
+    assert "Traceback (most recent call last):" in done.stderr
+    assert "RuntimeError: Incorrect API key provided: [hidden]" in done.stderr
+    assert "made-up-crash-secret" not in done.stdout + done.stderr
+
+
+def _own_ways_out(source: str) -> list[int]:
+    """Lines that reach the terminal's error output, or log a failed stage, without the shared function."""
+    lines: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in ("stderr", "__stderr__", "print_exc", "print_exception", "format_exc", "format_exception"):
+            lines.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and any(a.name == "stderr" for a in node.names):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_only_the_event_logger_prints_and_formats_errors() -> None:
+    """Keys got out three times through a new place that wrote text. One module now writes errors, and it hides keys."""
+    for folder in ("src/orchestrator", "prompt_checks"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            if path.name == "event_logger.py":
+                continue
+            lines = _own_ways_out(path.read_text(encoding="utf-8"))
+            assert not lines, (
+                f"{path}: lines {lines} write or format an error. "
+                "Use write_stderr, traceback_text or failure_logged from src/orchestrator/event_logger.py"
+            )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nprint('x', file=sys.stderr)",
+        "import sys\nsys.stderr.write('x')",
+        "from sys import stderr",
+        "import traceback\ntraceback.print_exc()",
+        "import traceback\nx = ''.join(traceback.format_exception(exc))",
+    ],
+)
+def test_the_error_output_check_catches_every_form(source: str) -> None:
+    assert _own_ways_out(source)
+    assert not _own_ways_out("write_stderr(traceback_text(exc))\nprint('answer')")

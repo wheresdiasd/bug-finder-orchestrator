@@ -410,4 +410,6 @@ def test_model_crash_logs_stage_failed(tmp_path: Path) -> None:
         EventType.STAGE_STARTED.value,
         EventType.STAGE_FAILED.value,
     ]
-    assert records[1]["payload"] == {"error_type": "RuntimeError", "error": "API timeout"}
+    payload = records[1]["payload"]
+    assert (payload["error_type"], payload["error"]) == ("RuntimeError", "API timeout")
+    assert "Traceback (most recent call last):" in payload["traceback"]
