@@ -18,6 +18,8 @@ from prompt_checks.datasets import (
     DATASETS_DIR,
     SUPPORTED_PROMPTS,
     CheckCase,
+    PromptId,
+    known_prompt,
     load_dataset,
     sync_langsmith_dataset,
 )
@@ -88,7 +90,7 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
 
 @disable_tracing()
 def run_local_checks(
-    prompt_id: str,
+    prompt_id: PromptId,
     spec: PromptSpec,
     cases: list[CheckCase],
     model_obj: Any,
@@ -180,7 +182,7 @@ def _row_to_case_outcome(row: Any, index: int) -> CaseOutcome:
 
 
 def run_langsmith_checks(
-    prompt_id: str,
+    prompt_id: PromptId,
     spec: PromptSpec,
     cases: list[CheckCase],
     model_obj: Any,
@@ -244,15 +246,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.compare is not None:
         from_v, to_v = args.compare
-        left_spec = load_prompt(args.prompt, version=from_v, prompts_dir=args.prompts_dir)
-        right_spec = load_prompt(args.prompt, version=to_v, prompts_dir=args.prompts_dir)
-        cases = load_dataset(args.prompt, datasets_dir=args.datasets_dir, limit=args.limit)
+        compared = known_prompt(args.prompt)
+        left_spec = load_prompt(compared, version=from_v, prompts_dir=args.prompts_dir)
+        right_spec = load_prompt(compared, version=to_v, prompts_dir=args.prompts_dir)
+        cases = load_dataset(compared, datasets_dir=args.datasets_dir, limit=args.limit)
 
         left_label = args.model or resolve_model_name(StageName(left_spec.stage))
         right_label = args.model or resolve_model_name(StageName(right_spec.stage))
-        left_summary = runner(args.prompt, left_spec, cases, model_obj, left_label)
-        right_summary = runner(args.prompt, right_spec, cases, model_obj, right_label)
-        prompt_diff = diff_prompts(args.prompt, from_v, to_v, prompts_dir=args.prompts_dir)
+        left_summary = runner(compared, left_spec, cases, model_obj, left_label)
+        right_summary = runner(compared, right_spec, cases, model_obj, right_label)
+        prompt_diff = diff_prompts(compared, from_v, to_v, prompts_dir=args.prompts_dir)
 
         print(format_comparison_report(left_summary, right_summary, prompt_diff))
         if args.output is not None:
@@ -266,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [args.prompt]
+    prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [known_prompt(args.prompt)]
     summaries: list[CheckSummary] = []
     reports: list[str] = []
     for prompt_id in prompt_ids:
