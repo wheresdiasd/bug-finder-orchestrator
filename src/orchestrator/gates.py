@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
 from src.orchestrator.schemas import BugIntent, RunStatus, StageName
-from src.orchestrator.stage2_schemas import CodeCause, DiagnosticReport, ProofMatch, StageFailure, TriageTag, WayResult
+from src.orchestrator.stage2_schemas import ConfirmedCause, DiagnosticReport, ProofMatch, StageFailure, TriageTag, WayResult
 from src.sandbox.results import ReproOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
@@ -70,7 +70,7 @@ class Stage2Result(_GateResult):
     other_round_ways: list[WayResult] = Field(default_factory=list, exclude=True, repr=False)
     diagnosis: DiagnosticReport | None = None
     diagnosis_round: int | None = None
-    cause: CodeCause | None = None
+    cause: ConfirmedCause | None = None
     not_tested_because: str = ""
     stage_error: StageFailure | None = None
 
@@ -99,7 +99,7 @@ class Stage2Result(_GateResult):
         """Return this result with the round its judgement belongs to."""
         return self.model_copy(update={"diagnosis_round": round_num})
 
-    def with_cause(self, cause: CodeCause) -> Stage2Result:
+    def with_cause(self, cause: ConfirmedCause) -> Stage2Result:
         """Return this result with the confirmed code behind the failure."""
         return self.model_copy(update={"cause": cause})
 

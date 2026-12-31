@@ -141,6 +141,10 @@ class CodeCause(BaseModel):
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
 
 
+class ConfirmedCause(CodeCause):
+    """A CodeCause in which every quote was found in its file. Only the quote check in investigate.py builds one."""
+
+
 class StageFailure(BaseModel):
     """A recoverable model, transport, or parsing failure recorded when a stage stops early."""
 

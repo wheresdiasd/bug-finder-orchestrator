@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, WayResult
+from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, ConfirmedCause, DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
@@ -145,15 +145,16 @@ def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     return None
 
 
-def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
+def _confirmed(root: Path, answer: CodeCause) -> ConfirmedCause:
+    """Return the answer with only the places whose quote is in the file. This is the quote check."""
     confirmed: list[CodeQuote] = []
     for place in answer.causes:
         if _quote_problem(root, place) is not None:
             continue
         resolved = _resolve_source_file(root, place.file)
         if resolved is not None:
-            confirmed.append(place.model_copy(update={"file": resolved.relative_to(root).as_posix()}))
-    return confirmed
+            confirmed.append(CodeQuote(file=resolved.relative_to(root).as_posix(), quote=place.quote, why=place.why))
+    return ConfirmedCause(causes=confirmed, reason=answer.reason)
 
 
 @traced("stage2_investigate", "chain")
@@ -168,7 +169,7 @@ def run_investigate(
     logger: EventLogger | None = None,
     max_turns: int = 8,
     prompt_version: str | None = None,
-) -> CodeCause:
+) -> ConfirmedCause:
     """Find the code behind the failed step. Only places with a confirmed quote are returned."""
     intent = state["intent"]
     if intent is None:
@@ -194,7 +195,7 @@ def run_investigate(
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
         answers = [_summarize(llm, messages)]
-        if answers[0].causes and not _confirmed(root, answers[0]):
+        if answers[0].causes and not _confirmed(root, answers[0]).causes:
             problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
             messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
             answers.append(_summarize(llm, messages))
@@ -207,7 +208,7 @@ def run_investigate(
         })
         raise
 
-    cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})
+    cause = _confirmed(root, answers[-1])
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
         **cause.model_dump(mode="json"),
         "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
