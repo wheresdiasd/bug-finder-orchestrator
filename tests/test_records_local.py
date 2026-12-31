@@ -705,7 +705,7 @@ def test_bf_says_a_record_was_saved_only_when_it_was(tmp_path: Path, bug_exit: i
         assert "The run record was not saved. What the bug finder printed:" in done.stderr
         assert done.stdout.endswith('{"line": 1}\n\n')
     # The bug finder's exit code is kept. A clean run without an answered, saved record still fails.
-    assert done.returncode == (bug_exit if bug_exit else 0 if rec_exit == save.EXIT_ANSWERED else 1), done.stderr
+    assert done.returncode == (bug_exit if bug_exit else 0 if saved and rec_exit == save.EXIT_ANSWERED else 1), done.stderr
     assert list((tmp_path / "tmp").iterdir()) == [], "the bug finder's output is removed when ./bf ends"
 
 

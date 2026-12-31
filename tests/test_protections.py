@@ -117,7 +117,19 @@ def test_tracing_needs_no_env_file() -> None:
 
 def _launch(tmp_path: Path, *, customer: str | None = "acme\n", site: bool = True) -> subprocess.CompletedProcess[str]:
     """Do `./bf run` with a fake docker command, a started website and a customer name."""
-    for name, body in {"id": "echo 1000", "stat": "echo 0", "docker": "echo docker was called"}.items():
+    fake_docker = (
+        "echo docker was called\n"
+        'case "$*" in *recorder*)\n'
+        '  run_id=""; prev=""\n'
+        '  for arg in "$@"; do\n'
+        '    [ "$prev" = "--run-id" ] && run_id="$arg"\n'
+        '    prev="$arg"\n'
+        '  done\n'
+        '  [ -n "$run_id" ] && printf "{}\\n" > "$BF_RECORDS_DIR/$run_id.json"\n'
+        "  ;;\n"
+        "esac"
+    )
+    for name, body in {"id": "echo 1000", "stat": "echo 0", "docker": fake_docker}.items():
         (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (tmp_path / name).chmod(0o755)
     data = tmp_path / "data"

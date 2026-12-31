@@ -98,13 +98,15 @@ case "${1:-}" in
       --customer "$customer" --application "$application" --app-commit "$app_commit" --report="$text" \
       --started-at "$started_at" --exit-code "$status" --runs-dir "$BF_RUNS_DIR" --records-dir "$BF_RECORDS_DIR" \
       < "$out" || saved=$?
+    record_saved=0
     if { [ "$saved" -eq 0 ] || [ "$saved" -eq 3 ]; } && [ -f "$BF_RECORDS_DIR/$run_id.json" ]; then
+      record_saved=1
       echo "Record: $BF_RECORDS_DIR/$run_id.json" >&2
     else
       echo "The run record was not saved. What the bug finder printed:" >&2
       head -c 1048576 "$out"; echo
     fi
-    [ "$status" -ne 0 ] || [ "$saved" -eq 0 ] || status=1
+    [ "$status" -ne 0 ] || { [ "$saved" -eq 0 ] && [ "$record_saved" -eq 1 ]; } || status=1
     exit "$status" ;;
   status) docker compose ps ;;
   # A running analysis counts as an orphan. Without this option it would go on, and go on costing money.
