@@ -171,7 +171,7 @@ def get_model_by_spec(
         raise ImportError(f"Missing LangChain integration for provider '{provider}'.{hint}") from exc
 
 
-def get_model(stage: StageName | str, has_image: bool = False) -> BaseChatModel:
+def get_model(stage: StageName, has_image: bool = False) -> BaseChatModel:
     """Instantiate a chat model via LangChain's provider-agnostic init_chat_model."""
     tier = _resolve_tier(stage, has_image=has_image)
     _, _, _, default_timeout = TIER_CONFIG[tier]
