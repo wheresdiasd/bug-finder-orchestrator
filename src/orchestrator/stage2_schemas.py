@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.orchestrator.event_logger import safe_error_text
 from src.orchestrator.redaction import hide_secrets_in_text
@@ -92,6 +92,12 @@ class WayResult(BaseModel):
     failed_step: int | None = None
     script: str
     proof: ReproProof
+
+    @model_validator(mode="after")
+    def _failed_step_is_a_step(self) -> WayResult:
+        if self.failed_step is not None and not 0 <= self.failed_step < len(self.steps):
+            raise ValueError("failed_step must be the position of one of the steps")
+        return self
 
     def describe(self) -> str:
         """Return the way with the result of each step."""
