@@ -20,7 +20,7 @@ import pytest
 
 from src.sandbox import docker_runner, runner_client, runner_service, safe_results
 from src.sandbox.docker_runner import run_in_docker
-from src.sandbox.launch import _run_with_heartbeat
+from src.sandbox.launch import ContainerResult, _run_with_heartbeat
 from src.sandbox.results import ReproOutcome
 from src.sandbox.script_validator import ValidatedScript
 
@@ -337,3 +337,109 @@ def test_compose_does_not_override_the_model_file() -> None:
     root = Path(__file__).parent.parent
     assert "_MODEL" not in (root / "compose.yaml").read_text(encoding="utf-8")
     assert "REPRODUCE_MODEL=" in (root / "config" / "models.env").read_text(encoding="utf-8")
+
+
+def _talk(sock: Path, line: bytes) -> bytes:
+    """Send one line to the socket and return the line that comes back."""
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(5)
+        conn.connect(str(sock))
+        conn.sendall(line)
+        with conn.makefile("rb") as handle:
+            return handle.readline()
+
+
+def test_the_two_ends_of_the_socket_agree_on_every_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each end is held to the same written-out line, so neither can rename or reorder a field alone."""
+    request_line = b'{"action": "run", "run_id": "0123456789ab", "attempt": 7, "script": "def repro(page, target_url): pass\\n"}\n'
+    reply_line = b'{"exit_code": 1, "stdout": "out", "stderr": "err", "timeout_error": null}\n'
+    finished = ContainerResult(exit_code=1, stdout="out", stderr="err", timeout_error=None)
+
+    # The bug finder's end, against a stand-in runner that records the request and answers with the line.
+    sock = tmp_path / "stand-in.sock"
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(sock))
+    listener.listen(1)
+    seen: list[bytes] = []
+
+    def _answer() -> None:
+        conn, _ = listener.accept()
+        with conn, conn.makefile("rb") as handle:
+            seen.append(handle.readline())
+            conn.sendall(reply_line)
+
+    answering = threading.Thread(target=_answer, daemon=True)
+    answering.start()
+    monkeypatch.setenv(runner_client.SOCKET_ENV, str(sock))
+    assert runner_client.request("run", tmp_path / "0123456789ab" / "attempt_7", SCRIPT) == finished
+    answering.join(timeout=5)
+    listener.close()
+    assert seen == [request_line]
+    assert runner_service.parse_request(seen[0]) == ("0123456789ab", 7, SCRIPT)
+
+    # The runner's end, asked with the same request line.
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", lambda *_: finished)
+    sock = tmp_path / "runner.sock"
+    server = runner_service.RunnerServer(str(sock), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free())
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        assert _talk(sock, request_line) == reply_line
+        assert _talk(sock, request_line) == b'{"refused": "attempt already exists"}\n'
+    finally:
+        server.shutdown()
+        server.server_close()
+    with pytest.raises(runner_client.RunnerError, match="^Runner refused: attempt already exists$"):
+        runner_client.parse_reply({"refused": "attempt already exists"})
+
+
+def test_the_runner_keeps_the_output_it_trims_in_its_own_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    long = ContainerResult(exit_code=2, stdout="o" * 9000 + "OUT", stderr="e" * 9000 + "ERR", timeout_error=None)
+    monkeypatch.setattr(runner_service, "_run_with_heartbeat", lambda *_: long)
+    reply = runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free())
+    assert runner_client.parse_reply(json.loads(json.dumps(reply))) == ContainerResult(
+        exit_code=2, stdout=("o" * 9000 + "OUT")[-8000:], stderr=("e" * 9000 + "ERR")[-8000:], timeout_error=None
+    )
+
+
+GOOD = {"exit_code": 1, "stdout": "out", "stderr": "err", "timeout_error": None}
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (GOOD, ContainerResult(1, "out", "err", None)),
+        ({**GOOD, "stdout": None, "stderr": None}, ContainerResult(1, "", "", None)),
+        ({**GOOD, "exit_code": "2"}, ContainerResult(2, "out", "err", None)),
+        ({**GOOD, "exit_code": True}, ContainerResult(1, "out", "err", None)),
+        ({**GOOD, "exit_code": 1.9}, ContainerResult(1, "out", "err", None)),
+        ({**GOOD, "timeout_error": "stopped"}, ContainerResult(1, "out", "err", "stopped")),
+        ({**GOOD, "timeout_error": ""}, ContainerResult(1, "out", "err", "")),
+        ({**GOOD, "timeout_error": 0}, ContainerResult(1, "out", "err", "")),
+        ({**GOOD, "stderr": ["not text"]}, ContainerResult(1, "out", "", None)),
+        ({**GOOD, "extra": 1, "refused": ""}, ContainerResult(1, "out", "err", None)),
+    ],
+)
+def test_an_odd_runner_reply_is_read_as_before(reply: dict[str, Any], expected: ContainerResult) -> None:
+    assert runner_client.parse_reply(json.loads(json.dumps(reply))) == expected
+
+
+@pytest.mark.parametrize(
+    "reply, error, text",
+    [
+        ([GOOD], runner_client.RunnerError, "Runner refused: bad reply"),
+        (None, runner_client.RunnerError, "Runner refused: bad reply"),
+        ({**GOOD, "refused": "busy"}, runner_client.RunnerError, "Runner refused: busy"),
+        ({"refused": ["a"]}, runner_client.RunnerError, "Runner refused: ['a']"),
+        ({}, KeyError, "'exit_code'"),
+        ({"exit_code": "x"}, ValueError, "invalid literal for int() with base 10: 'x'"),
+        ({"exit_code": 1, "stderr": "", "timeout_error": None}, KeyError, "'stdout'"),
+        ({"exit_code": 1, "stdout": "", "timeout_error": None}, KeyError, "'stderr'"),
+        ({"exit_code": 1, "stdout": "", "stderr": ""}, KeyError, "'timeout_error'"),
+        ({**GOOD, "exit_code": None}, TypeError, str(pytest.raises(TypeError, int, None).value)),
+        ({**GOOD, "exit_code": [1]}, TypeError, str(pytest.raises(TypeError, int, [1]).value)),
+    ],
+)
+def test_a_reply_that_cannot_be_read_fails_as_before(reply: Any, error: type[Exception], text: str) -> None:
+    with pytest.raises(error) as raised:
+        runner_client.parse_reply(json.loads(json.dumps(reply)))
+    assert str(raised.value) == text
