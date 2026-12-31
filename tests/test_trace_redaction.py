@@ -646,7 +646,7 @@ def test_eval_mode_redacts_dataset_examples_project_metadata_and_feedback_bytes(
     assert uploaded_outputs["expected_status"] == "complete"
     checked = check_case(
         "extract_bug_intent",
-        {"status": "complete", "intent": {"is_bug_report": True}},
+        {"status": "complete", "intent": {"is_bug_report": True, "page": "", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}},
         uploaded_outputs,
     )
     assert checked.passed is True

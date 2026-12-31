@@ -68,13 +68,13 @@ See [features/typecheck-gate.md](features/typecheck-gate.md) for the mapped feat
 ### Key config facts
 
 - `explicit_package_bases = true` in `[tool.mypy]` is required because `src/` has no `__init__.py` while `src/orchestrator/__init__.py` and `src/sandbox/__init__.py` exist (`[tool.uv] package = false`). Without it, `mypy` fails immediately with `Source file found twice under different module names: "orchestrator.classify" and "src.orchestrator.classify"`.
-- `files = ["src", "prompt_checks"]` excludes `tests/` because `tests/` currently has pre-existing mypy errors (30 errors across 7 of 21 files, including missing `types-PyYAML` stubs, monkeypatched methods, test doubles, and unused `type: ignore` comments).
+- `files = ["src", "prompt_checks"]` excludes `tests/` because `tests/` currently has mypy errors under the strict settings (325 errors in 21 of 24 files from `uv run --no-sync mypy tests`, mostly `explicit-any`, `arg-type`, and `attr-defined`, from test doubles and monkeypatched methods).
 
 ## Evidence
 
 Write proof artifacts to `$HOME/.local/share/bug-finder-verification-evidence/ONE-13/`:
 
-- `mypy_output.txt` (stdout, stderr, exit code for `uv run --no-sync mypy`; expects `Success: no issues found in 37 source files`)
+- `mypy_output.txt` (stdout, stderr, exit code for `uv run --no-sync mypy`; expects `Success: no issues found in 38 source files`)
 - `ruff_output.txt` (stdout, stderr, exit code for `uv run --no-sync ruff check src tests prompt_checks`)
 - `pip_audit_output.txt` (stdout, stderr, exit code for locked `pip-audit`)
 - `pytest_output.txt` (stdout, stderr, exit code for `uv run --no-sync pytest -q`)

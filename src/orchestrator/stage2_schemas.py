@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.orchestrator.event_logger import safe_error_text
-from src.orchestrator.redaction import hide_secrets
+from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.schemas import StageName
 from src.sandbox.results import ReproOutcome, ReproProof
 
@@ -93,12 +93,18 @@ class WayResult(BaseModel):
     script: str
     proof: ReproProof
 
+    @model_validator(mode="after")
+    def _failed_step_is_a_step(self) -> WayResult:
+        if self.failed_step is not None and not 0 <= self.failed_step < len(self.steps):
+            raise ValueError("failed_step must be the position of one of the steps")
+        return self
+
     def describe(self) -> str:
         """Return the way with the result of each step."""
         if self.proof.outcome == ReproOutcome.PASSED:
             return f"{self.label}: every step worked ({'; '.join(self.steps)})"
         raw_why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")
-        why = str(hide_secrets(raw_why))[:200]
+        why = hide_secrets_in_text(raw_why)[:200]
         if self.failed_step is None:
             return f"{self.label}: could not be tried ({why})"
         worked = "; ".join(self.steps[: self.failed_step]) or "none"
@@ -141,6 +147,10 @@ class CodeCause(BaseModel):
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
 
 
+class ConfirmedCause(CodeCause):
+    """A CodeCause in which every quote was found in its file. Only the quote check in investigate.py builds one."""
+
+
 class StageFailure(BaseModel):
     """A recoverable model, transport, or parsing failure recorded when a stage stops early."""
 
@@ -153,7 +163,7 @@ class StageFailure(BaseModel):
     @field_validator("error", mode="after")
     @classmethod
     def _redact_error(cls, value: str) -> str:
-        text = str(hide_secrets(value)).strip()
+        text = hide_secrets_in_text(value).strip()
         if len(text) > _MAX_STAGE_ERROR_CHARS:
             return f"{text[:_MAX_STAGE_ERROR_CHARS]}...[truncated]"
         return text

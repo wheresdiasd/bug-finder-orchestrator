@@ -19,17 +19,21 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from types import FrameType
+from typing import Callable, NewType, TypedDict
 
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_TIMEOUT_SECONDS,
     POLL_INTERVAL_SECONDS,
+    REFUSED,
+    ContainerResult,
+    RunRequest,
     _run_with_heartbeat,
     build_docker_command,
 )
 
-FIELDS = {"action", "run_id", "attempt", "script"}
+FIELDS = set(RunRequest._fields)
 RUN_ID_RE = re.compile(r"[0-9a-f]{12}")
 MAX_ATTEMPT = 10
 MAX_SCRIPT_BYTES = 64 * 1024
@@ -44,21 +48,36 @@ WEBSITE_READY_SECONDS = 60
 DOCKER_SECONDS = 30
 
 
+# A run ID that parse_request has checked. It becomes a folder name, so no other text may stand in for it.
+RunId = NewType("RunId", str)
+
+
+class Settings(TypedDict):
+    """Everything the runner takes from its environment. main loads each one before it serves a request."""
+
+    BF_RUNS_DIR: str
+    BF_TARGET_URL: str
+    BF_SANDBOX_IMAGE: str
+    BF_WEBSITE: str
+
+
 class Refused(ValueError):
     """The request is not one this runner allows."""
 
 
-def parse_request(raw: bytes) -> tuple[str, int, str]:
+def parse_request(raw: bytes) -> tuple[RunId, int, str]:
     """Return (run_id, attempt, script), or raise Refused."""
     if len(raw) > MAX_REQUEST_BYTES:
         raise Refused("request too large")
     try:
-        data = json.loads(raw)
+        data: object = json.loads(raw)
     except ValueError:
         raise Refused("not valid JSON") from None
     if not isinstance(data, dict) or set(data) != FIELDS:
         raise Refused("only action, run_id, attempt and script are accepted")
-    action, run_id, attempt, script = data["action"], data["run_id"], data["attempt"], data["script"]
+    # The caller chose these values, so each one is unknown until its own check below passes.
+    sent: dict[str, object] = data
+    action, run_id, attempt, script = (sent[name] for name in RunRequest._fields)
     if action != "run":
         raise Refused("unknown action")
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
@@ -73,10 +92,10 @@ def parse_request(raw: bytes) -> tuple[str, int, str]:
         raise Refused("bad script") from None
     if size > MAX_SCRIPT_BYTES:
         raise Refused("script too large")
-    return run_id, attempt, script
+    return RunId(run_id), attempt, script
 
 
-def prepare_attempt(runs_dir: Path, run_id: str, attempt: int, script: str) -> Path:
+def prepare_attempt(runs_dir: Path, run_id: RunId, attempt: int, script: str) -> Path:
     """Create a new attempt folder. An existing one is refused, so results are never overwritten."""
     run_dir = runs_dir / run_id
     run_dir.mkdir(exist_ok=True)
@@ -147,22 +166,25 @@ def reset_website(name: str) -> None:
 
 
 def handle_request(
-    raw: bytes, settings: dict[str, str], free: queue.SimpleQueue[str], caller_gone: Callable[[], bool] = lambda: False
-) -> dict[str, Any]:
-    """Validate one request, wait for a free website copy, and test it. No two tests share a copy."""
+    raw: bytes, settings: Settings, free: queue.SimpleQueue[str], caller_gone: Callable[[], bool] = lambda: False
+) -> dict[str, object]:
+    """Validate one request, wait for a free website copy, and test it. No two tests share a copy.
+
+    Returns the reply as the JSON object that goes to the caller: the fields of a ContainerResult.
+    """
     run_id, attempt, script = parse_request(raw)
     website = free.get()
     print(f"run {run_id} attempt {attempt}: uses {website}", flush=True)
     try:
-        return _run_test(run_id, attempt, script, website, settings, caller_gone)
+        return _run_test(run_id, attempt, script, website, settings, caller_gone)._asdict()
     finally:
         free.put(website)
 
 
 def _run_test(
-    run_id: str, attempt: int, script: str, website: str, settings: dict[str, str], caller_gone: Callable[[], bool]
-) -> dict[str, Any]:
-    """Run one test with fixed settings and return the raw container result."""
+    run_id: RunId, attempt: int, script: str, website: str, settings: Settings, caller_gone: Callable[[], bool]
+) -> ContainerResult:
+    """Run one test with fixed settings and return the container result, with its output trimmed."""
     runs_dir = Path(settings["BF_RUNS_DIR"])
     if caller_gone():
         raise Refused("caller left")
@@ -186,7 +208,7 @@ def _run_test(
         label=tests_label(settings["BF_WEBSITE"]),
         turnstile_stand_in=True,
     )
-    exit_code, stdout, stderr, timeout_error = _run_with_heartbeat(
+    done = _run_with_heartbeat(
         cmd,
         attempt_dir / "artifacts",
         name,
@@ -198,13 +220,8 @@ def _run_test(
     if folder_too_big(attempt_dir):
         # Checked again after the test ends, since the last write can land between two checks.
         shutil.rmtree(attempt_dir / "artifacts", ignore_errors=True)
-        exit_code, timeout_error = 3, "Browser test wrote too much data; its results were deleted."
-    return {
-        "exit_code": exit_code,
-        "stdout": stdout[-MAX_OUTPUT_CHARS:],
-        "stderr": stderr[-MAX_OUTPUT_CHARS:],
-        "timeout_error": timeout_error,
-    }
+        done = done._replace(exit_code=3, timeout_error="Browser test wrote too much data; its results were deleted.")
+    return done._replace(stdout=done.stdout[-MAX_OUTPUT_CHARS:], stderr=done.stderr[-MAX_OUTPUT_CHARS:])
 
 
 def tests_label(website: str) -> str:
@@ -260,17 +277,18 @@ def _caller_gone(conn: socket.socket) -> bool:
 
 
 class _Handler(socketserver.BaseRequestHandler):
+    server: RunnerServer  # Only RunnerServer creates this handler.
+
     def handle(self) -> None:
         conn: socket.socket = self.request
         try:
-            server: RunnerServer = self.server  # type: ignore[assignment]
-            reply = handle_request(read_request(conn), server.settings, server.free, lambda: _caller_gone(conn))
+            reply = handle_request(read_request(conn), self.server.settings, self.server.free, lambda: _caller_gone(conn))
         except Refused as exc:
-            reply = {"refused": str(exc)}
+            reply = {REFUSED: str(exc)}
         except Exception as exc:  # Keep serving, and tell the caller only the kind of failure.
             print(f"request failed: {type(exc).__name__}: {exc}", flush=True)
-            reply = {"refused": f"internal error ({type(exc).__name__})"}
-        print("refused: " + reply["refused"] if "refused" in reply else "done", flush=True)
+            reply = {REFUSED: f"internal error ({type(exc).__name__})"}
+        print(f"refused: {reply[REFUSED]}" if REFUSED in reply else "done", flush=True)
         try:
             conn.settimeout(REQUEST_DEADLINE_SECONDS)
             conn.sendall(json.dumps(reply).encode() + b"\n")
@@ -283,18 +301,23 @@ class RunnerServer(socketserver.ThreadingUnixStreamServer):
 
     daemon_threads = True  # A running test must not delay a stop; its container is removed there.
 
-    def __init__(self, socket_path: str, settings: dict[str, str], free: queue.SimpleQueue[str]) -> None:
+    def __init__(self, socket_path: str, settings: Settings, free: queue.SimpleQueue[str]) -> None:
         self.settings, self.free = settings, free
         super().__init__(socket_path, _Handler)
 
 
 def main() -> int:
     """Serve requests on a private socket file."""
-    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE", "BF_WEBSITE")}
+    settings = Settings(
+        BF_RUNS_DIR=os.environ["BF_RUNS_DIR"],
+        BF_TARGET_URL=os.environ["BF_TARGET_URL"],
+        BF_SANDBOX_IMAGE=os.environ["BF_SANDBOX_IMAGE"],
+        BF_WEBSITE=os.environ["BF_WEBSITE"],
+    )
     free = free_copies(settings["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
     socket_path = Path(os.environ["BF_RUNNER_SOCKET"])
 
-    def _stop(*_: Any) -> None:
+    def _stop(signum: int, frame: FrameType | None) -> None:
         remove_leftovers(settings["BF_WEBSITE"])
         sys.exit(0)
 

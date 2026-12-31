@@ -11,13 +11,17 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
+
+from langchain_core.language_models import BaseChatModel
 
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import (
     DATASETS_DIR,
     SUPPORTED_PROMPTS,
     CheckCase,
+    PromptId,
+    known_prompt,
     load_dataset,
     sync_langsmith_dataset,
 )
@@ -34,6 +38,9 @@ from src.orchestrator.models import get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import PROMPTS_DIR, PromptSpec, diff_prompts, load_prompt
 from src.orchestrator.schemas import StageName
 from src.orchestrator.tracing import disable_tracing
+
+if TYPE_CHECKING:
+    from langsmith.evaluation._runner import ExperimentResultRow
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -80,18 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _field(obj: Any, name: str, default: Any = None) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
 @disable_tracing()
 def run_local_checks(
-    prompt_id: str,
+    prompt_id: PromptId,
     spec: PromptSpec,
     cases: list[CheckCase],
-    model_obj: Any,
+    model_obj: BaseChatModel | None,
     model_label: str,
 ) -> CheckSummary:
     """Execute deterministic contract checks locally without syncing or uploading to LangSmith."""
@@ -134,31 +135,23 @@ def run_local_checks(
     )
 
 
-def _row_to_case_outcome(row: Any, index: int) -> CaseOutcome:
-    example = _field(row, "example")
-    run = _field(row, "run")
-    metadata = _field(example, "metadata") or {}
-    case_id = str(metadata.get("case_id") or f"case_{index}")
+def _row_to_case_outcome(row: ExperimentResultRow, index: int) -> CaseOutcome:
+    """Read one row of a LangSmith experiment. Every name read here is one that LangSmith's own types declare."""
+    example, run = row["example"], row["run"]
+    case_id = str((example.metadata or {}).get("case_id") or f"case_{index}")
 
-    run_error = _field(run, "error")
+    run_error = run.error
     latency_s = 0.0
-    start_time = _field(run, "start_time")
-    end_time = _field(run, "end_time")
-    if start_time is not None and end_time is not None:
-        latency_s = round((end_time - start_time).total_seconds(), 4)
+    if run.end_time is not None:
+        latency_s = round((run.end_time - run.start_time).total_seconds(), 4)
 
-    eval_container = _field(row, "evaluation_results") or {}
-    eval_items = _field(eval_container, "results", []) or []
     scores: dict[str, float] = {}
     comments: list[str] = []
-    for item in eval_items:
-        key = _field(item, "key")
-        score = _field(item, "score")
-        comment = _field(item, "comment")
-        if key is not None and score is not None:
-            scores[str(key)] = float(score)
-        if comment and str(comment) not in comments:
-            comments.append(str(comment))
+    for item in row["evaluation_results"]["results"]:
+        if item.score is not None:
+            scores[item.key] = float(item.score)
+        if item.comment and item.comment not in comments:
+            comments.append(item.comment)
 
     if run_error:
         passed = False
@@ -175,15 +168,15 @@ def _row_to_case_outcome(row: Any, index: int) -> CaseOutcome:
         scores=scores,
         details="; ".join(comments),
         latency_s=latency_s,
-        error=str(run_error) if run_error else None,
+        error=run_error or None,
     )
 
 
 def run_langsmith_checks(
-    prompt_id: str,
+    prompt_id: PromptId,
     spec: PromptSpec,
     cases: list[CheckCase],
-    model_obj: Any,
+    model_obj: BaseChatModel | None,
     model_label: str,
 ) -> CheckSummary:
     """Sync synthetic check dataset and log deterministic contract checks via LangSmith."""
@@ -200,7 +193,7 @@ def run_langsmith_checks(
     client = Client()
     dataset_name = sync_langsmith_dataset(prompt_id, cases, client)
 
-    def _target(inputs: dict[str, Any]) -> dict[str, Any]:
+    def _target(inputs: dict[str, object]) -> dict[str, object]:
         return run_check_target(prompt_id, inputs, prompt_version=spec.version, model=model_obj)
 
     results = evaluate(
@@ -218,12 +211,12 @@ def run_langsmith_checks(
         model=model_label,
         mode="langsmith",
         outcomes=outcomes,
-        experiment_name=getattr(results, "experiment_name", None),
-        experiment_url=getattr(results, "url", None),
+        experiment_name=results.experiment_name,
+        experiment_url=results.url,
     )
 
 
-def _write_output(path: Path, payload: Any) -> None:
+def _write_output(path: Path, payload: dict[str, object] | list[dict[str, object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -244,15 +237,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.compare is not None:
         from_v, to_v = args.compare
-        left_spec = load_prompt(args.prompt, version=from_v, prompts_dir=args.prompts_dir)
-        right_spec = load_prompt(args.prompt, version=to_v, prompts_dir=args.prompts_dir)
-        cases = load_dataset(args.prompt, datasets_dir=args.datasets_dir, limit=args.limit)
+        compared = known_prompt(args.prompt)
+        left_spec = load_prompt(compared, version=from_v, prompts_dir=args.prompts_dir)
+        right_spec = load_prompt(compared, version=to_v, prompts_dir=args.prompts_dir)
+        cases = load_dataset(compared, datasets_dir=args.datasets_dir, limit=args.limit)
 
         left_label = args.model or resolve_model_name(StageName(left_spec.stage))
         right_label = args.model or resolve_model_name(StageName(right_spec.stage))
-        left_summary = runner(args.prompt, left_spec, cases, model_obj, left_label)
-        right_summary = runner(args.prompt, right_spec, cases, model_obj, right_label)
-        prompt_diff = diff_prompts(args.prompt, from_v, to_v, prompts_dir=args.prompts_dir)
+        left_summary = runner(compared, left_spec, cases, model_obj, left_label)
+        right_summary = runner(compared, right_spec, cases, model_obj, right_label)
+        prompt_diff = diff_prompts(compared, from_v, to_v, prompts_dir=args.prompts_dir)
 
         print(format_comparison_report(left_summary, right_summary, prompt_diff))
         if args.output is not None:
@@ -266,12 +260,19 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [args.prompt]
+    prompt_ids = list(SUPPORTED_PROMPTS) if args.prompt == "all" else [known_prompt(args.prompt)]
+    # Every prompt and every case is loaded before the first run, so a wrong file stops the command before a model is paid.
+    loaded = [
+        (
+            prompt_id,
+            load_prompt(prompt_id, version=args.version, prompts_dir=args.prompts_dir),
+            load_dataset(prompt_id, datasets_dir=args.datasets_dir, limit=args.limit),
+        )
+        for prompt_id in prompt_ids
+    ]
     summaries: list[CheckSummary] = []
     reports: list[str] = []
-    for prompt_id in prompt_ids:
-        spec = load_prompt(prompt_id, version=args.version, prompts_dir=args.prompts_dir)
-        cases = load_dataset(prompt_id, datasets_dir=args.datasets_dir, limit=args.limit)
+    for prompt_id, spec, cases in loaded:
         model_label = args.model or resolve_model_name(StageName(spec.stage))
         summary = runner(prompt_id, spec, cases, model_obj, model_label)
         summaries.append(summary)
@@ -279,12 +280,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print("\n\n".join(reports))
     if args.output is not None:
-        payload: Any = (
-            summaries[0].model_dump(mode="json")
-            if len(summaries) == 1
-            else [s.model_dump(mode="json") for s in summaries]
-        )
-        _write_output(args.output, payload)
+        if len(summaries) == 1:
+            _write_output(args.output, summaries[0].model_dump(mode="json"))
+        else:
+            _write_output(args.output, [s.model_dump(mode="json") for s in summaries])
     return 0
 
 

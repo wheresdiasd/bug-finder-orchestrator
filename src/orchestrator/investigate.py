@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import traceback
-from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
-from langsmith import traceable
 
-from src.orchestrator.event_logger import EventLogger, safe_error_text
-from src.orchestrator.models import get_model, structured_output
+from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
+from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
+    RepoAgent,
     build_investigate_system_prompt,
     create_repo_agent,
     load_architecture_doc_with_path,
@@ -24,97 +24,103 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, DiagnosticReport, WayResult
+from src.orchestrator.stage2_schemas import CodeCause, CodeQuote, ConfirmedCause, DiagnosticReport, WayResult
 from src.orchestrator.state import SharedState
+from src.orchestrator.tracing import traced
 
 PROMPT_ID = "investigate_codebase"
 # Shorter quotes, such as a closing bracket, are in every file and prove nothing.
 MIN_QUOTE_CHARS = 10
 
 
-def _log(logger: EventLogger | None, run_id: str, event: EventType, payload: dict[str, Any]) -> None:
-    if logger is not None:
-        logger.log(run_id, StageName.INVESTIGATE, event, payload)
+def _block_text(block: str | dict[str, object]) -> str:
+    """Return the text of one content block. A block without text, such as a tool call, counts as it prints."""
+    if isinstance(block, dict):
+        text = block.get("text")
+        if isinstance(text, str):
+            return text
+    return str(block)
 
 
-def _message_content_text(content: Any) -> str:
+def _message_content_text(content: str | list[str | dict[str, object]]) -> str:
+    """Return a message's content as text. Providers send one string or a list of blocks."""
     if isinstance(content, str):
         return content
-    if isinstance(content, list):
-        return "\n".join(
-            item["text"] if isinstance(item, dict) and isinstance(item.get("text"), str) else str(item)
-            for item in content
-        )
-    return str(content)
+    return "\n".join(_block_text(block) for block in content)
 
 
-def _replace_tool_content(msg: Any, new_content: str) -> Any:
-    if hasattr(msg, "model_copy"):
-        return msg.model_copy(update={"content": new_content})
-    return ToolMessage(
-        content=new_content,
-        tool_call_id=getattr(msg, "tool_call_id", "unknown"),
-        name=getattr(msg, "name", None),
-    )
+def _replace_tool_content(msg: ToolMessage, new_content: str) -> ToolMessage:
+    """Return the tool message with other content. Its id, name and call id stay, so providers still match it."""
+    copy = msg.model_copy()
+    copy.content = new_content
+    return copy
 
 
 def _compact_messages_for_summary(
-    messages: list[Any],
+    messages: list[BaseMessage],
     *,
     max_tool_chars: int = 8_000,
     max_total_chars: int = 60_000,
-) -> list[Any]:
+) -> list[BaseMessage]:
     """Compact oversized ToolMessage payloads while preserving HumanMessage and AIMessage content."""
-    compacted: list[Any] = []
-    tool_indices: list[int] = []
+    compacted: list[BaseMessage] = []
+    tools: list[tuple[int, ToolMessage]] = []
     lengths: list[int] = []
 
     for idx, msg in enumerate(messages):
-        is_tool = isinstance(msg, ToolMessage) or getattr(msg, "type", None) == "tool"
-        text = _message_content_text(getattr(msg, "content", ""))
-        if is_tool:
-            tool_indices.append(idx)
+        text = _message_content_text(msg.content)
+        if isinstance(msg, ToolMessage):
             if len(text) > max_tool_chars:
                 text = f"{text[:max_tool_chars]}\n...[compacted {len(text) - max_tool_chars} chars]"
                 msg = _replace_tool_content(msg, text)
+            tools.append((idx, msg))
         compacted.append(msg)
         lengths.append(len(text))
 
     total_chars = sum(lengths)
     if total_chars > max_total_chars:
-        for idx in tool_indices:
+        for idx, tool in tools:
             if total_chars <= max_total_chars:
                 break
-            msg = compacted[idx]
-            tool_name = getattr(msg, "name", None) or "tool"
-            tool_id = getattr(msg, "tool_call_id", None) or "unknown"
-            placeholder = f"[compacted earlier {tool_name} output id={tool_id}]"
+            placeholder = f"[compacted earlier {tool.name or 'tool'} output id={tool.tool_call_id or 'unknown'}]"
             if len(placeholder) < lengths[idx]:
-                compacted[idx] = _replace_tool_content(msg, placeholder)
+                compacted[idx] = _replace_tool_content(tool, placeholder)
                 total_chars -= lengths[idx] - len(placeholder)
                 lengths[idx] = len(placeholder)
 
     return compacted
 
 
-def _summarize(llm: Any, messages: list[Any]) -> CodeCause:
-    summary = structured_output(llm, CodeCause).invoke(_compact_messages_for_summary(messages))
-    if summary is None:
-        raise RuntimeError("Investigate stage returned no structured CodeCause.")
-    return summary
+def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> CodeCause:
+    return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
 
 
-def _search(agent: Any, messages: list[Any], recursion_limit: int) -> tuple[list[Any], bool]:
+def _step_messages(step: object) -> list[BaseMessage]:
+    """Return the messages of one streamed step. The agent's own types don't say that a step has any."""
+    if not isinstance(step, dict):
+        raise TypeError(f"The search agent streamed a {type(step).__name__}, not its state.")
+    messages: object = step["messages"]
+    if not isinstance(messages, list):
+        raise TypeError(f"The search agent's messages are a {type(messages).__name__}, not a list.")
+    checked: list[BaseMessage] = []
+    for message in messages:
+        if not isinstance(message, BaseMessage):
+            raise TypeError(f"The search agent's messages hold a {type(message).__name__}, not a message.")
+        checked.append(message)
+    return checked
+
+
+def _search(agent: RepoAgent, question: HumanMessage, recursion_limit: int) -> tuple[list[BaseMessage], bool]:
     """Run the search; return its messages and whether it was cut off by the step limit."""
-    found = messages
+    found: list[BaseMessage] = [question]
     try:
         for step in agent.stream(
-            {"messages": messages}, config={"recursion_limit": recursion_limit}, stream_mode="values"
+            {"messages": [question]}, config={"recursion_limit": recursion_limit}, stream_mode="values"
         ):
-            found = step["messages"]
+            found = _step_messages(step)
     except GraphRecursionError:
         # A tool call that never got its answer is rejected by model providers.
-        while found and getattr(found[-1], "tool_calls", None):
+        while found and isinstance(last := found[-1], AIMessage) and last.tool_calls:
             found = found[:-1]
         return found, True
     return found, False
@@ -152,18 +158,19 @@ def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     return None
 
 
-def _confirmed(root: Path, answer: CodeCause) -> list[CodeQuote]:
+def _confirmed(root: Path, answer: CodeCause) -> ConfirmedCause:
+    """Return the answer with only the places whose quote is in the file. This is the quote check."""
     confirmed: list[CodeQuote] = []
     for place in answer.causes:
         if _quote_problem(root, place) is not None:
             continue
         resolved = _resolve_source_file(root, place.file)
         if resolved is not None:
-            confirmed.append(place.model_copy(update={"file": resolved.relative_to(root).as_posix()}))
-    return confirmed
+            confirmed.append(CodeQuote(file=resolved.relative_to(root).as_posix(), quote=place.quote, why=place.why))
+    return ConfirmedCause(causes=confirmed, reason=answer.reason)
 
 
-@traceable(name="stage2_investigate", run_type="chain")
+@traced("stage2_investigate", "chain")
 def run_investigate(
     state: SharedState,
     repo_root: str | Path,
@@ -171,22 +178,22 @@ def run_investigate(
     diagnosis: DiagnosticReport,
     tried: list[str],
     feature_map: str = "",
-    model: Any = None,
+    model: BaseChatModel | None = None,
     logger: EventLogger | None = None,
     max_turns: int = 8,
     prompt_version: str | None = None,
-) -> CodeCause:
+) -> ConfirmedCause:
     """Find the code behind the failed step. Only places with a confirmed quote are returned."""
     intent = state.get("intent")
     if intent is None:
         raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
 
     root = Path(repo_root).resolve()
-    run_id = state["run_id"]
+    run_id, stage = state["run_id"], StageName.INVESTIGATE
     recursion_limit = max(12, max_turns * 2 + 6)
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     arch_text, arch_path = load_architecture_doc_with_path(root)
-    _log(logger, run_id, EventType.STAGE_STARTED, {
+    log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {
         "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),
     })
 
@@ -197,25 +204,25 @@ def run_investigate(
         )
         agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
         question = build_investigate_user_message(intent, shown, diagnosis, tried, max_turns=max_turns)
-        messages, cut_off = _search(agent, [question], recursion_limit)
+        messages, cut_off = _search(agent, question, recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
         answers = [_summarize(llm, messages)]
-        if answers[0].causes and not _confirmed(root, answers[0]):
+        if answers[0].causes and not _confirmed(root, answers[0]).causes:
             problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
             messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
             answers.append(_summarize(llm, messages))
     except Exception as exc:
         state["status"] = RunStatus.FAILED
-        _log(logger, run_id, EventType.STAGE_FAILED, {
+        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
             "error_type": type(exc).__name__,
             "error": safe_error_text(exc),
             "traceback": "".join(traceback.format_exception(exc)),
         })
         raise
 
-    cause = answers[-1].model_copy(update={"causes": _confirmed(root, answers[-1])})
-    _log(logger, run_id, EventType.STAGE_COMPLETED, {
+    cause = _confirmed(root, answers[-1])
+    log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
         **cause.model_dump(mode="json"),
         "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
         "cut_off": cut_off,

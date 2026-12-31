@@ -7,11 +7,28 @@ from pathlib import Path
 
 from src.orchestrator.prompt_registry import (
     PROMPTS_DIR,
+    active_version,
     diff_prompts,
     list_prompts,
     load_manifest,
     load_prompt,
 )
+
+
+class _Args:
+    """What `build_parser` stores. argparse gives no types, so they are stated once, here, beside the parser.
+
+    `list` stores only the first two, `show` adds the next two, and `diff` stores all but `version`.
+    It is not an `argparse.Namespace`, because that type accepts every attribute name, also a misspelled one.
+    """
+
+    prompts_dir: Path
+    command: str
+    prompt_id: str
+    version: str | None
+    from_version: str
+    to_version: str
+    include_frontmatter: bool
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,13 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    prompts_dir: Path = args.prompts_dir
+    args = build_parser().parse_args(argv, namespace=_Args())
+    prompts_dir = args.prompts_dir
 
     if args.command == "list":
         manifest = load_manifest(prompts_dir)
         for prompt_id, versions in list_prompts(prompts_dir).items():
-            active = manifest.get(prompt_id, "-")
+            found = active_version(manifest, prompt_id)
+            active = "-" if found is None else found
             spec = load_prompt(prompt_id, active if active != "-" else versions[-1], prompts_dir=prompts_dir)
             print(
                 f"{prompt_id:24} active={active:<4} versions={','.join(versions):<10} "

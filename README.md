@@ -92,4 +92,4 @@ You can also [run the bug finder without containers](https://github.com/wheresdi
 ## Read more
 
 - The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) explains how the bug finder works, how to run it, and how we measure its answers.
-- The [technical notes](docs/README.md) show which file does what.
+- The [technical notes](docs/README.md) show which file does what, and what each part of the code promises the next.

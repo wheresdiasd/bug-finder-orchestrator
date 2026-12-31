@@ -3,7 +3,6 @@
 import json
 import os
 import re
-from typing import Any
 
 
 HIDDEN = "[hidden]"
@@ -40,7 +39,7 @@ def hide_secrets_in_text(text: str) -> str:
     return hide_secrets_in_text_with_keys(text, own_secret_keys())
 
 
-def _hide_value(value: Any, keys: tuple[str, ...]) -> Any:
+def _hide_value(value: object, keys: tuple[str, ...]) -> object:
     if isinstance(value, str):
         return hide_secrets_in_text_with_keys(value, keys)
     if isinstance(value, dict):
@@ -57,6 +56,12 @@ def _hide_value(value: Any, keys: tuple[str, ...]) -> Any:
     return value
 
 
-def hide_secrets(value: Any) -> Any:
-    """Return a copy of a JSON-ready value with keys hidden in every string, dict key and number."""
+def hide_secrets(value: object) -> object:
+    """Return a copy of a JSON-ready value with keys hidden in every string, dict key and number.
+
+    The copy is not the type that came in: a number that spells a key comes back as text and a tuple
+    as a list, so the result is an `object` that a reader must check. Text, lists, tuples, dicts and
+    numbers are searched. Any other value, bytes included, is returned as it is, and `json.dumps`
+    then refuses it. For text alone, use `hide_secrets_in_text`, which returns text.
+    """
     return _hide_value(value, own_secret_keys())

@@ -253,3 +253,15 @@ def test_run_with_heartbeat_allows_active_progress_and_kills_hung_process(
     )
     assert code_h == 3
     assert err_h is not None and "hung" in err_h.lower()
+
+
+@pytest.mark.parametrize("stdout, stderr, expected", [("out", "err", "err"), ("out", "", "out"), ("", "", None)])
+def test_run_in_docker_reports_stderr_before_stdout_when_no_error_file_exists(
+    tmp_path: Path, stdout: str, stderr: str, expected: str | None
+) -> None:
+    """The two outputs are both plain text, so only this test tells them apart."""
+    def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=2, stdout=stdout, stderr=stderr)
+
+    proof = run_in_docker("http://demo:8000/", tmp_path / "a", ValidatedScript("def repro(p, u): pass"), run_cmd=_fake_run)
+    assert (proof.outcome, proof.error) == (ReproOutcome.ENV_ERROR, expected)

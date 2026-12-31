@@ -6,14 +6,15 @@ import os
 from pathlib import Path
 
 from langchain_core.callbacks import get_usage_metadata_callback
-from langsmith import traceable
+from pydantic import JsonValue
 
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.keys import load_keys
 from src.orchestrator.schemas import BugReportInput, RunStatus
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.state import create_initial_state
+from src.orchestrator.state import SharedState, create_initial_state
+from src.orchestrator.tracing import traced
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,15 +31,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-@traceable(name="bug_finder_run", run_type="chain")
+@traced("bug_finder_run", "chain")
 def _run_pipeline(
-    state: dict,
+    state: SharedState,
     *,
     repo_path: str | None,
     target_url: str | None,
     artifacts_dir: str,
     logger: EventLogger | None,
-) -> dict | str:
+) -> dict[str, JsonValue] | str:
     stage1_result = run_stage1(state, logger=logger)
     if not repo_path or not stage1_result.proceed_to_stage2:
         return json.dumps(stage1_result.model_dump(mode="json"), indent=2, ensure_ascii=False)
@@ -81,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             # Also logged when the run fails, because those calls are charged too.
             if logger is not None:
-                logger.log(state["run_id"], "run", "usage", {"models": usage.usage_metadata})
+                logger.log_usage(state["run_id"], usage.usage_metadata)
     return 1 if state["status"] == RunStatus.FAILED else 0
 
 

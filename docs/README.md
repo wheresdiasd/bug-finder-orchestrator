@@ -10,6 +10,8 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Setup, keys and the first run | [README](../README.md) |
 | The steps of a run, every command, common errors | [Wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) |
 | Libraries, model choices and settings | [tech-stack.md](tech-stack.md) |
+| What each part of the code promises the next part, and what holds each promise | [contracts.md](contracts.md) |
+| Adding a field, a step action, a stop reason or a prompt | [change-a-contract.md](change-a-contract.md) |
 | Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
 | How a browser test is locked down, and its exit codes | [vps-sandbox-design.md](vps-sandbox-design.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
@@ -29,6 +31,8 @@ A run goes through these files in order. The last column shows which steps are [
 | 4. Judge | `orchestrator/classify.py` | AI decides whether the failed step is the reported bug | No |
 | 5. Find the code | `orchestrator/investigate.py`, `repo_agent.py` | AI searches the website's code. Code checks every quoted line | The search is not. The check is |
 | Decide | `orchestrator/gates.py` | The only place that decides whether a run continues | Yes |
+
+[contracts.md](contracts.md) names the type that each step hands to the next.
 
 The other folders:
 
@@ -50,7 +54,8 @@ The other folders:
 
 - Update the page that describes it in the same pull request. The wiki is a separate repository, so change it when the pull request is merged.
 - Give each fact one home and link to it from other pages.
-- Run the docs check. It finds broken links between files, and names of files that no longer exist:
+- When you change a type that two parts of the code share, follow [change-a-contract.md](change-a-contract.md).
+- Run the docs check. It finds broken links between files, and names of files that no longer exist. In the two contract pages, it also finds names of types and tests that no longer exist:
 
   ```bash
   python3 .agents/skills/verify-docs-sync/scripts/check_docs.py

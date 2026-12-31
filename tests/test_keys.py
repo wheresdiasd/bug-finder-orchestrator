@@ -42,6 +42,7 @@ class FakeGoogle:
         self.values: dict[str, str] = dict(FAKE_KEYS)
         self.status: dict[str, int] = {}
         self.sign_in_status = 200
+        self.sign_in_answer: dict[str, object] = {"access_token": FAKE_TOKEN}
         self.paths: list[str] = []
         google = self
 
@@ -59,7 +60,7 @@ class FakeGoogle:
                 if google.sign_in_status != 200 or not has_certificate:
                     self._answer(400, {"error": "invalid_grant", "error_description": FAKE_TOKEN})
                 else:
-                    self._answer(200, {"access_token": FAKE_TOKEN, "expires_in": 3600, "token_type": "Bearer"})
+                    self._answer(200, {**google.sign_in_answer, "expires_in": 3600, "token_type": "Bearer"})
 
             def do_GET(self) -> None:
                 google.paths.append(self.path)
@@ -194,6 +195,14 @@ def test_access_denied_stops_the_start(google: FakeGoogle) -> None:
 def test_a_refused_certificate_stops_the_start(google: FakeGoogle) -> None:
     google.sign_in_status = 400
     assert "Google refused the certificate" in _refusal()
+    assert google.paths == []
+
+
+@pytest.mark.parametrize("answer", [{}, {"access_token": None}, {"access_token": 12345}])
+def test_a_sign_in_answer_without_a_token_stops_the_start(google: FakeGoogle, answer: dict[str, object]) -> None:
+    """Without the check, the text `None` went to Google as the token, once for each key."""
+    google.sign_in_answer = answer
+    assert "Google's sign-in answer held no access token." in _refusal()
     assert google.paths == []
 
 

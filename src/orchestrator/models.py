@@ -19,10 +19,15 @@ in `.env` (`VISION_MODEL`, `TRIAGE_MODEL`, `CODING_MODEL`). Bare names default t
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import os
-from typing import Any
+from typing import Literal, TypeVar
 
 from langchain.chat_models import init_chat_model
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import Runnable
+from pydantic import BaseModel, JsonValue
 
 from src.orchestrator.schemas import StageName
 
@@ -78,7 +83,10 @@ OPTIONAL_PROVIDER_EXTRAS: dict[str, str] = {
 }
 DEFAULT_MAX_RETRIES = 2
 
-STAGE_TIERS: dict[StageName, str] = {
+Tier = Literal["vision", "triage", "coding"]
+Answer = TypeVar("Answer", bound=BaseModel)
+
+STAGE_TIERS: dict[StageName, Tier] = {
     StageName.EXTRACT_INTENT: "triage",
     StageName.INVESTIGATE: "triage",
     StageName.REPRODUCE: "triage",
@@ -87,19 +95,22 @@ STAGE_TIERS: dict[StageName, str] = {
     StageName.FIX_VERIFY: "coding",
 }
 
-TIER_CONFIG: dict[str, tuple[str, str, str, int]] = {
+TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {
     "vision": ("VISION_MODEL", "OPENAI_VISION_MODEL", VISION_MODEL, 60),
     "triage": ("TRIAGE_MODEL", "OPENAI_TRIAGE_MODEL", TRIAGE_MODEL, 60),
     "coding": ("CODING_MODEL", "OPENAI_CODING_MODEL", CODING_MODEL, 120),
 }
 
 
-def _resolve_tier(stage: StageName | str, has_image: bool = False) -> str:
-    tier = "vision" if has_image else STAGE_TIERS.get(stage)  # type: ignore[arg-type]
-    if tier is None:
-        supported = ", ".join(s.value for s in STAGE_TIERS)
-        raise ValueError(f"Unknown stage {stage!r}; expected one of: {supported}")
-    return tier
+def _resolve_tier(stage: StageName | str, has_image: bool = False) -> Tier:
+    if has_image:
+        return "vision"
+    # Tests and tools also name a stage by its text. StageName(...) refuses text that names no stage.
+    try:
+        return STAGE_TIERS[StageName(stage)]
+    except (ValueError, KeyError):
+        supported = ", ".join(STAGE_TIERS)
+        raise ValueError(f"Unknown stage {stage!r}; expected one of: {supported}") from None
 
 
 def _normalize_spec(spec: str) -> str:
@@ -125,15 +136,9 @@ def get_model_by_spec(
     *,
     timeout: int = 60,
     max_retries: int = DEFAULT_MAX_RETRIES,
-    **kwargs: Any,
-) -> Any:
+) -> BaseChatModel:
     """Instantiate a chat model from an explicit `provider:model` spec."""
     normalized = _normalize_spec(spec)
-    options: dict[str, Any] = {
-        "timeout": timeout,
-        "max_retries": max_retries,
-        **kwargs,
-    }
     provider, model_id = normalized.split(":", 1)
 
     if provider in OPENAI_COMPAT_PROVIDERS:
@@ -146,48 +151,60 @@ def get_model_by_spec(
             model_provider="openai",
             base_url=base_url,
             api_key=api_key,
-            **options,
+            timeout=timeout,
+            max_retries=max_retries,
         )
 
+    google_key = None
     if provider == "google_genai":
-        api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
-        if not api_key:
+        google_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        if not google_key:
             raise ValueError(
                 "GOOGLE_API_KEY or GEMINI_API_KEY must be set in .env to use google_genai: models."
             )
-        options.setdefault("api_key", api_key)
 
     try:
-        return init_chat_model(normalized, **options)
+        if google_key:
+            return init_chat_model(normalized, timeout=timeout, max_retries=max_retries, api_key=google_key)
+        return init_chat_model(normalized, timeout=timeout, max_retries=max_retries)
     except ImportError as exc:
         extra = OPTIONAL_PROVIDER_EXTRAS.get(provider)
         hint = f" Install it with `uv sync --extra {extra}`." if extra else ""
         raise ImportError(f"Missing LangChain integration for provider '{provider}'.{hint}") from exc
 
 
-def get_model(stage: StageName | str, has_image: bool = False, **kwargs: Any) -> Any:
+def get_model(stage: StageName, has_image: bool = False) -> BaseChatModel:
     """Instantiate a chat model via LangChain's provider-agnostic init_chat_model."""
     tier = _resolve_tier(stage, has_image=has_image)
     _, _, _, default_timeout = TIER_CONFIG[tier]
     spec = resolve_model_name(stage, has_image=has_image)
-    return get_model_by_spec(
-        spec,
-        timeout=kwargs.pop("timeout", default_timeout),
-        max_retries=kwargs.pop("max_retries", DEFAULT_MAX_RETRIES),
-        **kwargs,
-    )
+    return get_model_by_spec(spec, timeout=default_timeout)
 
 
-def structured_output(llm: Any, schema: type[Any]) -> Any:
-    """Wrap llm with schema-constrained output, using native json_schema on Anthropic."""
+def structured_output(
+    llm: BaseChatModel, schema: type[BaseModel]
+) -> Runnable[LanguageModelInput, dict[str, JsonValue] | BaseModel | None]:
+    """Wrap llm with schema-constrained output, using native json_schema on Anthropic.
+
+    LangChain's own return type has no None, but a provider that sends an empty reply gives None.
+    """
     # TODO: Remove once langchain-anthropic defaults with_structured_output() to
     # method="json_schema" (or adds claude-sonnet-5-6+ to _supports_forced_tool_choice
     # without unforced tool-call fallback). Tested against langchain-anthropic==1.9.1 / 1.9.2.
-    try:
-        from langchain_anthropic import ChatAnthropic
-    except ImportError:
-        ChatAnthropic = ()  # type: ignore[assignment,misc]
+    from langchain_anthropic import ChatAnthropic
 
     if isinstance(llm, ChatAnthropic):
         return llm.with_structured_output(schema, method="json_schema")
     return llm.with_structured_output(schema)
+
+
+def ask(llm: BaseChatModel, schema: type[Answer], messages: Sequence[BaseMessage], *, who: str) -> Answer:
+    """Ask the model for one answer of the given schema. `who` names the asker when no answer comes.
+
+    Every model answer enters the pipeline here. LangChain types it as a dict or any model, so it is
+    parsed against the schema before a stage sees it.
+    """
+    answer = structured_output(llm, schema).invoke(messages)
+    if answer is None:
+        raise RuntimeError(f"{who} returned no structured {schema.__name__}.")
+    return schema.model_validate(answer)
