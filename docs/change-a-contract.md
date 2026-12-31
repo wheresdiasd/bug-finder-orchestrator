@@ -37,7 +37,7 @@ The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#p
 | 1 | Add the field with a `description` | `schemas.py` or `stage2_schemas.py` | |
 | 2 | Pass it wherever code builds the type | The places that mypy names | mypy: `call-arg` |
 | 3 | Pass it in the tests | The tests that fail | Tests: `Field required` |
-| 4 | For `BugIntent`, add it to every saved case | `prompt_checks/datasets/` | A test names the file and the case |
+| 4 | For `ReportSummary`, add it to every saved case | `prompt_checks/datasets/` | A test names the file and the case |
 | 5 | Add it to the diagram | [contracts.md](contracts.md#what-the-ai-answers) | A test |
 | 6 | Run the paid prompt checks | | **Nothing** |
 

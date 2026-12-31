@@ -19,12 +19,12 @@ from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import RunResult
-from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
+from src.orchestrator.schemas import ReportSummary, BugReportInput, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
     Attempt,
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
-    DiagnosticReport,
+    FailureOpinion,
     QuoteCheckedCode,
     StageFailure,
     TriageTag,
@@ -42,7 +42,7 @@ DOCKER_SOCKET = "/var/run/docker.sock"
 
 def _state() -> SharedState:
     state = create_initial_state(BugReportInput(text="Pay does nothing"), run_id="run-protect")
-    state["intent"] = BugIntent(
+    state["summary"] = ReportSummary(
         page="/", expected_behavior="Pays", actual_behavior="Nothing", possible_failure="Broken handler"
     )
     return state
@@ -54,9 +54,9 @@ def _way(outcome: AttemptOutcome = AttemptOutcome.ASSERTION_FAILED, path: str = 
     return Attempt(label="page", steps=["click pay"], failed_step=failed, script=script, record=record)
 
 
-def _judge(**changes: Any) -> DiagnosticReport:
-    answer = {"proof_match": "same_failure", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
-    return DiagnosticReport(**answer | changes)
+def _judge(**changes: Any) -> FailureOpinion:
+    answer = {"problem_match": "same_problem", "triage_tag": TriageTag.UI_FUNCTIONAL, "confidence": 0.9, "evidence_summary": "e"}
+    return FailureOpinion(**answer | changes)
 
 
 CHECKED_CODE = QuoteCheckedCode(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
@@ -163,8 +163,8 @@ def test_launcher_refuses_root(tmp_path: Path) -> None:
 
 
 def test_missing_model_answers_never_pass_a_gate() -> None:
-    fields = DiagnosticReport.model_fields
-    assert all(fields[name].is_required() for name in ("confidence", "proof_match", "triage_tag"))
+    fields = FailureOpinion.model_fields
+    assert all(fields[name].is_required() for name in ("confidence", "problem_match", "triage_tag"))
 
 
 def test_investigation_agent_is_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,7 +226,7 @@ def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> 
 
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """A later fix step would rerun this script, so the model must not be able to choose it."""
-    assert "repro_script_path" not in DiagnosticReport.model_fields
+    assert "repro_script_path" not in FailureOpinion.model_fields
     result = RunResult(ways=[_way(AttemptOutcome.PASSED, "ok.py"), _way(path="real.py")], opinion=_judge(), suspected_code=CHECKED_CODE)
     assert result.repro_script_path == "real.py" and result.stop_reason is None
     assert RunResult(opinion=_judge(), suspected_code=CHECKED_CODE).stop_reason == "nothing_was_run", "nothing ran, so no fix"
@@ -264,7 +264,7 @@ def test_only_the_quote_check_builds_quote_checked_code() -> None:
             lines = _unchecked_code_uses(path.read_text(encoding="utf-8"), in_check)
             assert not lines, f"{path}: lines {lines} use QuoteCheckedCode outside the quote check"
     with pytest.raises(ValidationError):
-        RunResult(ways=[_way()], opinion=_judge(), suspected_code=CodeCause(causes=CHECKED_CODE.causes))
+        RunResult(ways=[_way()], opinion=_judge(), suspected_code=SuspectedCode(causes=CHECKED_CODE.causes))
 
 
 @pytest.mark.parametrize(
@@ -367,15 +367,15 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         (AttemptOutcome.ASSERTION_FAILED, None, CHECKED_CODE, "not_judged"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="config_env"), CHECKED_CODE, "setup_problem"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="infra_dependency"), CHECKED_CODE, "setup_problem"),
-        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="different_failure"), CHECKED_CODE, "different_problem"),
-        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="unclear"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(problem_match="different_problem"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(problem_match="unclear"), CHECKED_CODE, "different_problem"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="other"), CHECKED_CODE, "not_a_code_bug"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(), None, "code_not_found"),
         (AttemptOutcome.ASSERTION_FAILED, _judge(), CHECKED_CODE, None),
     ],
 )
 def test_gate_2_gives_one_reason_to_stop(
-    outcome: AttemptOutcome | None, judged: DiagnosticReport | None, code: CodeCause | None, reason: str | None
+    outcome: AttemptOutcome | None, judged: FailureOpinion | None, code: SuspectedCode | None, reason: str | None
 ) -> None:
     result = RunResult(ways=[_way(outcome)] if outcome else [], opinion=judged, suspected_code=code)
     assert result.stop_reason == reason
@@ -401,7 +401,7 @@ def test_scripts_cannot_fake_a_failure(body: str) -> None:
 def test_classifier_sees_the_script_that_failed() -> None:
     seen: list[Any] = []
 
-    def _answer(messages: list[Any]) -> DiagnosticReport:
+    def _answer(messages: list[Any]) -> FailureOpinion:
         seen.extend(messages)
         return _judge()
 

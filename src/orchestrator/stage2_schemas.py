@@ -69,7 +69,7 @@ class WayIn(BaseModel):
     )
 
 
-class PagePlan(BaseModel):
+class CheckPlan(BaseModel):
     """What to try on the page. Every way in is followed by the same shared steps."""
 
     ways_in: list[WayIn] = Field(
@@ -112,18 +112,18 @@ class Attempt(BaseModel):
         return f"{failed}. {why}" if self.record.outcome == AttemptOutcome.SETUP_BLOCKED else failed
 
 
-class ProofMatch(str, Enum):
+class ProblemMatch(str, Enum):
     """Whether the failed check shows the bug the user reported."""
 
-    SAME_FAILURE = "same_failure"
-    DIFFERENT_FAILURE = "different_failure"
+    SAME_PROBLEM = "same_problem"
+    DIFFERENT_PROBLEM = "different_problem"
     UNCLEAR = "unclear"
 
 
-class DiagnosticReport(BaseModel):
+class FailureOpinion(BaseModel):
     """The model's judgement of a failed step. Facts that our own code knows do not belong here."""
 
-    proof_match: ProofMatch = Field(description="Does the failed step show the bug the user reported?")
+    problem_match: ProblemMatch = Field(description="Does the failed step show the bug the user reported?")
     triage_tag: TriageTag
     confidence: float = Field(ge=0.0, le=1.0)
     evidence_summary: str = Field(description="Which step failed and what the page showed, quoting the evidence.")
@@ -137,7 +137,7 @@ class CodeQuote(BaseModel):
     why: str = Field(description="How this line makes the step fail.")
 
 
-class CodeCause(BaseModel):
+class SuspectedCode(BaseModel):
     """Where the code goes wrong for the step that failed."""
 
     causes: list[CodeQuote] = Field(
@@ -147,8 +147,8 @@ class CodeCause(BaseModel):
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
 
 
-class QuoteCheckedCode(CodeCause):
-    """A CodeCause in which every quote was found in its file. Only the quote check in investigate.py builds one."""
+class QuoteCheckedCode(SuspectedCode):
+    """A SuspectedCode in which every quote was found in its file. Only the quote check in investigate.py builds one."""
 
 
 class StageFailure(BaseModel):

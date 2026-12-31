@@ -27,13 +27,13 @@ from prompt_checks.run_checks import build_parser
 from prompt_checks.run_checks import main as checks_main
 from prompt_checks.targets import run_check_target
 from src.orchestrator.prompt_registry import load_manifest
-from src.orchestrator.schemas import BugIntent
+from src.orchestrator.schemas import ReportSummary
 from src.orchestrator.stage2_schemas import (
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
-    DiagnosticReport,
-    PagePlan,
-    ProofMatch,
+    FailureOpinion,
+    CheckPlan,
+    ProblemMatch,
     Step,
     StepAction,
     TriageTag,
@@ -64,7 +64,7 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
 
         for case in cases:
             if prompt_id != "extract_bug_intent":
-                BugIntent.model_validate(case.inputs["intent"])
+                ReportSummary.model_validate(case.inputs["summary"])
             if prompt_id == "classify_bug_diagnosis":
                 BrowserRecord.model_validate(case.inputs["record"])
             if prompt_id in ("plan_page_steps", "investigate_codebase"):
@@ -78,7 +78,7 @@ def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
     assert len(good_ids) == 10 and len(cases) == 20
     for good_id in good_ids:
         good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
-        assert good["intent"] == bad["intent"]
+        assert good["summary"] == bad["summary"]
         assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
         differs = {k for k in good["record"] if good["record"][k] != bad["record"][k]}
         assert differs == {"error", "failing_statement"}
@@ -95,7 +95,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {
+            "summary": {
                 "is_bug_report": True,
                 "page": "/checkout",
                 "expected_behavior": "Discount applies",
@@ -118,7 +118,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
+            "summary": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
         },
         {"is_bug_report": False, "expected_status": "not_a_bug"},
     )
@@ -141,11 +141,11 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert check_case("plan_page_steps", {"plan": plan, "problem": None}, {"expect_plan": False}).passed is False
 
     # 3. classify_bug_diagnosis
-    judged = {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+    judged = {"problem_seen": True, "opinion": {"problem_match": "same_problem", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
     wanted = {"problem_seen": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
     assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
     wrong = check_case("classify_bug_diagnosis", judged, {"problem_seen": False, "allowed_tags": ["config_env"], "matches_report": False})
-    assert wrong.scores == {"problem_seen_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
+    assert wrong.scores == {"problem_seen_exact": 0.0, "triage_tag_allowed": 0.0, "problem_match_exact": 0.0}
 
     # 4. investigate_codebase: the first file counts, because that is where a fix starts
     causes = {"causes": [{"file": "server.py", "quote": "", "why": ""}, {"file": "app.js", "quote": "", "why": ""}]}
@@ -180,10 +180,10 @@ def test_local_checks_cli_single_all_and_compare_modes(
         encoding="utf-8",
     )
     for pid, stage, schema in [
-        ("extract_bug_intent", "extract_intent", "BugIntent"),
-        ("plan_page_steps", "reproduce", "PagePlan"),
-        ("classify_bug_diagnosis", "classify", "DiagnosticReport"),
-        ("investigate_codebase", "investigate", "CodeCause"),
+        ("extract_bug_intent", "extract_intent", "ReportSummary"),
+        ("plan_page_steps", "reproduce", "CheckPlan"),
+        ("classify_bug_diagnosis", "classify", "FailureOpinion"),
+        ("investigate_codebase", "investigate", "SuspectedCode"),
     ]:
         pdir = prompts_dir / pid
         pdir.mkdir()
@@ -209,7 +209,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 return {
                     "status": "complete" if is_complete else "not_a_bug",
                     "proceed_to_stage2": True,
-                    "intent": {
+                    "summary": {
                         "is_bug_report": is_complete,
                         "page": "/checkout" if is_complete else "/",
                         "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
@@ -219,7 +219,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
             return {
                 "status": "complete",
                 "proceed_to_stage2": True,
-                "intent": {
+                "summary": {
                     "is_bug_report": True,
                     "page": "/login" if "login" in text.lower() else "/checkout",
                     "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
@@ -227,7 +227,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            return {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+            return {"problem_seen": True, "opinion": {"problem_match": "same_problem", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
         if prompt_id == "plan_page_steps":
             steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
             return {"plan": {"ways_in": [{"label": "page", "steps": []}], "then": steps}, "problem": None}
@@ -407,7 +407,7 @@ def test_the_judge_gets_the_feature_map_of_a_saved_case() -> None:
         def with_structured_output(self, schema: Any, **_: Any) -> Any:
             def _invoke(messages: list[Any]) -> Any:
                 asked.append(messages[1].content)
-                return schema(proof_match="different_failure", triage_tag="other", confidence=1.0, evidence_summary="x")
+                return schema(problem_match="different_problem", triage_tag="other", confidence=1.0, evidence_summary="x")
 
             return SimpleNamespace(invoke=_invoke)
 
@@ -438,10 +438,10 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     )
     step = {"action": "text", "name": "#total", "value": "$80.00"}
     model = _answering({
-        "BugIntent": BugIntent(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
-        "PagePlan": PagePlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
-        "DiagnosticReport": DiagnosticReport(proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
-        "CodeCause": CodeCause(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),
+        "ReportSummary": ReportSummary(page="/checkout", expected_behavior="e", actual_behavior="a", possible_failure="p"),
+        "CheckPlan": CheckPlan(ways_in=[WayIn(label="page", steps=[Step(action=StepAction.CLICK, name="#apply-promo")])], then=[Step.model_validate(step)]),
+        "FailureOpinion": FailureOpinion(problem_match=ProblemMatch.SAME_PROBLEM, triage_tag=TriageTag.UI_FUNCTIONAL, confidence=0.9, evidence_summary="s"),
+        "SuspectedCode": SuspectedCode(causes=[CodeQuote(file="server.py", quote="    normalized = code.strip().upper()", why="w")]),
     })
     scored: dict[str, set[str]] = {}
     for prompt_id in SUPPORTED_PROMPTS:
@@ -454,7 +454,7 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
             "failing_step_not_guessed", "page_keyword_hit",
         },
         "plan_page_steps": {"can_run", "uses_the_feature", "checks_the_result", "says_it_cannot_test"},
-        "classify_bug_diagnosis": {"problem_seen_exact", "triage_tag_allowed", "proof_match_exact", "confidence_calibrated"},
+        "classify_bug_diagnosis": {"problem_seen_exact", "triage_tag_allowed", "problem_match_exact", "confidence_calibrated"},
         "investigate_codebase": {"first_file_exact"},
     }
 
@@ -464,34 +464,34 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
     output = run_check_target("classify_bug_diagnosis", inputs, model=model)
     assert output["opinion"] is None
     unjudged = check_case("classify_bug_diagnosis", output, {"problem_seen": False, "allowed_tags": ["other"], "matches_report": False, "min_confidence": 0.1})
-    assert unjudged.scores == {"problem_seen_exact": 1.0, "triage_tag_allowed": 0.0, "proof_match_exact": 1.0, "confidence_calibrated": 0.0}
+    assert unjudged.scores == {"problem_seen_exact": 1.0, "triage_tag_allowed": 0.0, "problem_match_exact": 1.0, "confidence_calibrated": 0.0}
 
 
 def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> None:
-    intent = {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}
+    summary = {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}
     wanted = {"is_bug_report": True, "expected_status": "complete"}
-    assert check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted).passed is True
+    assert check_case("extract_bug_intent", {"status": "complete", "summary": summary}, wanted).passed is True
     wrong_answers: list[tuple[PromptId, dict[str, Any], dict[str, Any]]] = [
-        ("extract_bug_intent", {"state": "complete", "intent": intent}, wanted),
-        ("extract_bug_intent", {"status": "complete", "intent": intent | {"missing_info": None}}, wanted),
+        ("extract_bug_intent", {"state": "complete", "summary": summary}, wanted),
+        ("extract_bug_intent", {"status": "complete", "summary": summary | {"missing_info": None}}, wanted),
         ("plan_page_steps", {"plan": {"ways_in": [], "then": [], "cannot_test": "no"}}, {"expect_plan": False}),
         ("classify_bug_diagnosis", {"problem_seen": False}, {"problem_seen": False}),
         ("classify_bug_diagnosis", {"proven": False, "opinion": None}, {"problem_seen": False}),
         ("investigate_codebase", {"causes": [{"path": "server.py"}]}, {"first_file": "server.py"}),
         # An answer of another prompt
-        ("investigate_codebase", {"status": "complete", "intent": intent}, {"first_file": "server.py"}),
+        ("investigate_codebase", {"status": "complete", "summary": summary}, {"first_file": "server.py"}),
     ]
     for prompt_id, output, expected in wrong_answers:
         with pytest.raises(ValidationError):
             check_case(prompt_id, output, expected)
     # An optional expectation given as null, which is not the same as one left out
     with pytest.raises(ValidationError, match="leave the name out"):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted | {"failing_step_known": None})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, wanted | {"failing_step_known": None})
     # Expectations of another prompt, or none at all
     with pytest.raises(ValidationError):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"problem_seen": True})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, {"problem_seen": True})
     with pytest.raises(ValidationError):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, {})
     with pytest.raises(ValidationError):
         run_check_target("classify_bug_diagnosis", {"text": "the inputs of extract_bug_intent"})
 

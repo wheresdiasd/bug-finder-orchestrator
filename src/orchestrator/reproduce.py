@@ -17,8 +17,8 @@ from src.orchestrator.models import ask, get_model
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_prompts import build_page_plan_messages
-from src.orchestrator.stage2_schemas import Attempt, PagePlan, WayIn
+from src.orchestrator.stage2_prompts import build_check_plan_messages
+from src.orchestrator.stage2_schemas import Attempt, CheckPlan, WayIn
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
@@ -33,18 +33,18 @@ RunnerFn = Callable[[str, Path, ValidatedScript], BrowserRecord]
 
 def make_plan(
     state: SharedState, feature_map: str, llm: BaseChatModel, system_prompt: str, rejected: RunResult | None = None
-) -> PagePlan:
+) -> CheckPlan:
     """Ask the model for page steps. A plan that can't run is sent back once with the reason."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("Reproduce stage requires state['intent'] from Stage 1.")
+    summary = state.get("summary")
+    if summary is None:
+        raise ValueError("Reproduce stage requires state['summary'] from Stage 1.")
     problem: str | None = None
     for _ in range(2):
         plan = ask(
             llm,
-            PagePlan,
-            build_page_plan_messages(
-                system_prompt, state["report"].text, intent, feature_map, rejected=rejected, problem=problem
+            CheckPlan,
+            build_check_plan_messages(
+                system_prompt, state["report"].text, summary, feature_map, rejected=rejected, problem=problem
             ),
             who="Reproduce stage",
         )
@@ -53,7 +53,7 @@ def make_plan(
         problem = plan_problem(plan, feature_map)
         if problem is None:
             return plan
-    return PagePlan(cannot_test=f"The model gave two plans that can't run. The last problem: {problem}")
+    return CheckPlan(cannot_test=f"The model gave two plans that can't run. The last problem: {problem}")
 
 
 def _sort_result(record: BrowserRecord, first_line: int, step_count: int, target_url: str) -> tuple[BrowserRecord, int | None]:
@@ -81,7 +81,7 @@ def _run_sandbox(
 
 
 def try_way(
-    plan: PagePlan, way: WayIn, attempt: int, target_url: str, artifacts_dir: Path, runner_fn: RunnerFn
+    plan: CheckPlan, way: WayIn, attempt: int, target_url: str, artifacts_dir: Path, runner_fn: RunnerFn
 ) -> Attempt:
     """Do the steps of one way in, on a fresh page."""
     script, first_line = write_script(plan, way)
@@ -94,7 +94,7 @@ def try_way(
 
 
 def _try_all(
-    plan: PagePlan, first_attempt: int, target_url: str, artifacts_dir: Path, runner_fn: RunnerFn
+    plan: CheckPlan, first_attempt: int, target_url: str, artifacts_dir: Path, runner_fn: RunnerFn
 ) -> list[Attempt]:
     """Try every way in, and return the results in the order of the plan."""
 

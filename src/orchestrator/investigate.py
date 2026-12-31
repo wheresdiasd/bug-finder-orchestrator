@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_investigate_user_message,
     build_quote_problem_message,
 )
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, CodeQuote, DiagnosticReport, QuoteCheckedCode
+from src.orchestrator.stage2_schemas import Attempt, CodeQuote, FailureOpinion, QuoteCheckedCode, SuspectedCode
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 
@@ -91,8 +91,8 @@ def _compact_messages_for_summary(
     return compacted
 
 
-def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> CodeCause:
-    return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
+def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> SuspectedCode:
+    return ask(llm, SuspectedCode, _compact_messages_for_summary(messages), who="Investigate stage")
 
 
 def _step_messages(step: object) -> list[BaseMessage]:
@@ -158,7 +158,7 @@ def _quote_problem(root: Path, place: CodeQuote) -> str | None:
     return None
 
 
-def _quote_checked(root: Path, answer: CodeCause) -> QuoteCheckedCode:
+def _quote_checked(root: Path, answer: SuspectedCode) -> QuoteCheckedCode:
     """Return the answer with only the places whose quote is in the file. This is the quote check."""
     checked: list[CodeQuote] = []
     for place in answer.causes:
@@ -175,7 +175,7 @@ def run_investigate(
     state: SharedState,
     repo_root: str | Path,
     shown: Attempt,
-    opinion: DiagnosticReport,
+    opinion: FailureOpinion,
     tried: list[str],
     feature_map: str = "",
     model: BaseChatModel | None = None,
@@ -184,9 +184,9 @@ def run_investigate(
     prompt_version: str | None = None,
 ) -> QuoteCheckedCode:
     """Find the code behind the failed step. Only places with a checked quote are returned."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
+    summary = state.get("summary")
+    if summary is None:
+        raise ValueError("Investigate stage requires state['summary'] from Stage 1.")
 
     root = Path(repo_root).resolve()
     run_id, stage = state["run_id"], StageName.INVESTIGATE
@@ -203,7 +203,7 @@ def run_investigate(
             prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
         )
         agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
-        question = build_investigate_user_message(intent, shown, opinion, tried, max_turns=max_turns)
+        question = build_investigate_user_message(summary, shown, opinion, tried, max_turns=max_turns)
         messages, cut_off = _search(agent, question, recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]

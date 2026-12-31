@@ -1,4 +1,4 @@
-"""Stage 1: validate inputs, extract structured bug intent, and route."""
+"""Stage 1: validate inputs, summarize the report, and route."""
 
 from langchain_core.language_models import BaseChatModel
 
@@ -8,7 +8,7 @@ from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import (
-    BugIntent, EventType, RunStatus, StageName,
+    ReportSummary, EventType, RunStatus, StageName,
 )
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
@@ -23,7 +23,7 @@ def run_stage1(
     logger: EventLogger | None = None,
     prompt_version: str | None = None,
 ) -> ReadingResult:
-    """Validate input, extract BugIntent, and log completion or failure."""
+    """Validate input, extract ReportSummary, and log completion or failure."""
     report = state["report"]
     has_image = bool(report.image_path)
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
@@ -34,14 +34,14 @@ def run_stage1(
     try:
         messages = build_stage1_messages(prompt.body, report)
         llm = model or get_model(StageName.EXTRACT_INTENT, has_image=has_image)
-        intent = ask(llm, BugIntent, messages, who="Stage 1 model")
+        summary = ask(llm, ReportSummary, messages, who="Stage 1 model")
     except Exception as exc:
         state["status"] = RunStatus.FAILED
         log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    result = ReadingResult(intent=intent)
-    state["intent"] = intent
+    result = ReadingResult(summary=summary)
+    state["summary"] = summary
     state["status"] = result.status
 
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))

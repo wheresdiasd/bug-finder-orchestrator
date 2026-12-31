@@ -8,15 +8,15 @@ from src.orchestrator.investigate import run_investigate
 from src.orchestrator.models import get_model, resolve_model_name
 from src.orchestrator.reproduce import run_reproduce
 from src.orchestrator.schemas import (
-    BugIntent,
     BugReportInput,
     EventType,
+    ReportSummary,
     RunStatus,
     StageName,
 )
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, DiagnosticReport, PagePlan, StageFailure, TriageTag
+from src.orchestrator.stage2_schemas import Attempt, CheckPlan, FailureOpinion, StageFailure, SuspectedCode, TriageTag
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.results import AttemptOutcome, BrowserRecord
 
@@ -26,19 +26,19 @@ __all__ = [
     "Attempt",
     "AttemptOutcome",
     "BrowserRecord",
-    "BugIntent",
     "BugReportInput",
-    "CodeCause",
-    "DiagnosticReport",
+    "CheckPlan",
     "EventLogger",
     "EventType",
-    "PagePlan",
+    "FailureOpinion",
     "ReadingResult",
+    "ReportSummary",
     "RunResult",
     "RunStatus",
     "SharedState",
     "StageFailure",
     "StageName",
+    "SuspectedCode",
     "TriageTag",
     "create_initial_state",
     "get_model",

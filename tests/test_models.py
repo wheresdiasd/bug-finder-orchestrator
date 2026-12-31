@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from src.orchestrator import models
-from src.orchestrator.schemas import BugIntent, StageName
+from src.orchestrator.schemas import ReportSummary, StageName
 
 
 def _clear_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,11 +83,11 @@ def test_structured_output_uses_json_schema_for_anthropic(monkeypatch: pytest.Mo
     anthropic_llm = _FakeAnthropic(model="claude-sonnet-5-6", api_key="test-key")
     other_llm = _FakeOther()
 
-    assert models.structured_output(anthropic_llm, BugIntent) == "anthropic-wrapped"
-    assert models.structured_output(other_llm, BugIntent) == "other-wrapped"
+    assert models.structured_output(anthropic_llm, ReportSummary) == "anthropic-wrapped"
+    assert models.structured_output(other_llm, ReportSummary) == "other-wrapped"
     assert recorded == [
-        (BugIntent, {"method": "json_schema"}),
-        (BugIntent, {}),
+        (ReportSummary, {"method": "json_schema"}),
+        (ReportSummary, {}),
     ]
 
 
@@ -115,15 +115,15 @@ def test_model_presets_and_env_example_hygiene() -> None:
 
 def test_ask_parses_the_answer_and_refuses_none() -> None:
     """ask() returns the schema's own type: an instance as it is and a dict parsed. No answer is an error."""
-    intent = BugIntent(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
-    answers: list[Any] = [intent, intent.model_dump(), None]
+    summary = ReportSummary(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
+    answers: list[Any] = [summary, summary.model_dump(), None]
 
     class _Model:
         def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
             return SimpleNamespace(invoke=lambda messages: answers.pop(0))
 
     model: Any = _Model()
-    assert models.ask(model, BugIntent, [], who="Stage 1 model") is intent
-    assert models.ask(model, BugIntent, [], who="Stage 1 model") == intent
-    with pytest.raises(RuntimeError, match=r"^Stage 1 model returned no structured BugIntent\.$"):
-        models.ask(model, BugIntent, [], who="Stage 1 model")
+    assert models.ask(model, ReportSummary, [], who="Stage 1 model") is summary
+    assert models.ask(model, ReportSummary, [], who="Stage 1 model") == summary
+    with pytest.raises(RuntimeError, match=r"^Stage 1 model returned no structured ReportSummary\.$"):
+        models.ask(model, ReportSummary, [], who="Stage 1 model")

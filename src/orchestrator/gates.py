@@ -10,8 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, computed_field, model_serializer
 
-from src.orchestrator.schemas import BugIntent, RunStatus, StageName
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, ProofMatch, QuoteCheckedCode, StageFailure, TriageTag
+from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, ProblemMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
 CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
@@ -56,13 +56,13 @@ class _GateResult(BaseModel):
 class ReadingResult(_GateResult):
     """Gate 1: only real bug reports go on to Stage 2."""
 
-    intent: BugIntent
+    summary: ReportSummary
 
     @computed_field
     @property
     def proceed_to_stage2(self) -> bool:
         """Return True when the report describes a bug."""
-        return self.intent.is_bug_report
+        return self.summary.is_bug_report
 
     @computed_field
     @property
@@ -70,12 +70,12 @@ class ReadingResult(_GateResult):
         """Return not_a_bug, details_missing when details are missing, or complete."""
         if not self.proceed_to_stage2:
             return RunStatus.NOT_A_BUG
-        has_missing = any(item.strip() for item in self.intent.missing_info)
+        has_missing = any(item.strip() for item in self.summary.missing_info)
         return RunStatus.DETAILS_MISSING if has_missing else RunStatus.COMPLETE
 
 
 class RunResult(_GateResult):
-    """Gate 2: a fix needs a failed step that matches the bug report, a code-bug opinion, and a quoted line of code.
+    """Gate 2: a complete run needs a failed step that matches the bug report, a code-bug opinion, and a quoted line of code.
 
     `ways` is what our own sandbox recorded. `opinion` is what the model thinks. `suspected_code` is the model's
     answer after every quote in it was checked against the files. `stage_error` records a recoverable
@@ -84,7 +84,7 @@ class RunResult(_GateResult):
 
     ways: list[Attempt] = Field(default_factory=list, exclude=True, repr=False)
     other_round_ways: list[Attempt] = Field(default_factory=list, exclude=True, repr=False)
-    opinion: DiagnosticReport | None = None
+    opinion: FailureOpinion | None = None
     opinion_round: int | None = None
     suspected_code: QuoteCheckedCode | None = None
     not_tested_because: str = ""
@@ -177,7 +177,7 @@ class RunResult(_GateResult):
             return "not_judged"
         if self.opinion.triage_tag in SETUP_TAGS:
             return "setup_problem"
-        if self.opinion.proof_match != ProofMatch.SAME_FAILURE:
+        if self.opinion.problem_match != ProblemMatch.SAME_PROBLEM:
             return "different_problem"
         if self.opinion.triage_tag not in CODE_BUG_TAGS:
             return "not_a_code_bug"

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus
+from src.orchestrator.schemas import BugReportInput, ReportSummary, RunStatus
 
 
 class SharedState(TypedDict):
@@ -13,7 +13,7 @@ class SharedState(TypedDict):
 
     run_id: str
     report: BugReportInput
-    intent: BugIntent | None
+    summary: ReportSummary | None
     repro_history: list[dict[str, JsonValue]]
     status: RunStatus
 
@@ -26,7 +26,7 @@ def create_initial_state(
     return SharedState(
         run_id=run_id or uuid4().hex[:12],
         report=report,
-        intent=None,
+        summary=None,
         repro_history=[],
         status=RunStatus.INITIALIZED,
     )

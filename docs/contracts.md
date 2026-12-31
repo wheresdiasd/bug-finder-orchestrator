@@ -15,7 +15,7 @@ What each part of the bug finder hands to the next. To change something here, us
 | Suspected code | The lines the AI thinks are wrong. Code only checks that the quoted lines exist |
 | Result | What a run tells the person at the end |
 
-We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `DiagnosticReport` and `proof_match`.
+We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today.
 
 ## One bug report, from start to result
 
@@ -24,12 +24,12 @@ Each arrow names the type that is handed over.
 ```mermaid
 flowchart TD
     report(["Bug report"]) -->|BugReportInput| read["Understand the report"]
-    read -->|BugIntent| plan["Plan the page steps"]
-    plan -->|PagePlan| write["Write the check"]
+    read -->|ReportSummary| plan["Plan the page steps"]
+    plan -->|CheckPlan| write["Write the check"]
     write -->|ValidatedScript| run["Run it in the sandbox"]
     run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
-    judge -->|DiagnosticReport| search["Search the code"]
-    search -->|CodeCause| quotes["Look up every quote in its file"]
+    judge -->|FailureOpinion| search["Search the code"]
+    search -->|SuspectedCode| quotes["Look up every quote in its file"]
     quotes -->|QuoteCheckedCode| gate["Decide"]
     gate -->|RunResult| out(["Printed JSON"])
 
@@ -50,12 +50,12 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | Type | Made by | Checked by | When it is wrong |
 |---|---|---|---|
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
-| `BugIntent` | AI | `ask` | The command stops |
-| `PagePlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
+| `ReportSummary` | AI | `ask` | The command stops |
+| `CheckPlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
 | `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
 | `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
-| `DiagnosticReport` | AI | `ask` | The stage fails |
-| `CodeCause` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
+| `FailureOpinion` | AI | `ask` | The stage fails |
+| `SuspectedCode` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
 | `QuoteCheckedCode` | `_quote_checked` | mypy: no other type fits in the result | The run stops with `code_not_found` |
 | `RunResult` | [gates.py](../src/orchestrator/gates.py) | It calculates every decision itself | A decision passed in is refused |
 
@@ -66,7 +66,7 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 ```mermaid
 classDiagram
     direction LR
-    class BugIntent {
+    class ReportSummary {
         is_bug_report: bool
         page: text
         expected_behavior: text
@@ -74,13 +74,13 @@ classDiagram
         possible_failure: text
         missing_info: list of text
     }
-    class DiagnosticReport {
-        proof_match: ProofMatch
+    class FailureOpinion {
+        problem_match: ProblemMatch
         triage_tag: TriageTag
         confidence: 0 to 1
         evidence_summary: text
     }
-    class CodeCause {
+    class SuspectedCode {
         causes: list of CodeQuote
         reason: text
     }
@@ -89,13 +89,13 @@ classDiagram
         quote: one line of code
         why: text
     }
-    CodeCause --> CodeQuote
+    SuspectedCode --> CodeQuote
 ```
 
 ```mermaid
 classDiagram
     direction LR
-    class PagePlan {
+    class CheckPlan {
         ways_in: 1 to 5 ways
         then: list of Step
         phone_screen: bool
@@ -111,9 +111,9 @@ classDiagram
         name: element
         value: text
     }
-    PagePlan --> WayIn
+    CheckPlan --> WayIn
     WayIn --> Step
-    PagePlan --> Step
+    CheckPlan --> Step
 ```
 
 The AI also reads the `description` of each field. **A changed description is a changed prompt.**
@@ -217,7 +217,7 @@ flowchart TD
 
 | You change | Also change | What tells you |
 |---|---|---|
-| A field of `BugIntent` | The saved prompt cases | A test |
+| A field of `ReportSummary` | The saved prompt cases | A test |
 | A field description that the AI reads | Run the paid prompt checks | **Nothing** |
 | `StepAction` | `_code` in `page_steps.py` | mypy |
 | `StepAction` | `CHECKS`, `_NO_VALUE` and `_NAME_OPTIONAL` | **Nothing** |
@@ -245,7 +245,7 @@ flowchart TD
 
 ## What the types do not promise
 
-- **An intent is there.** mypy accepts a Stage 2 call without one. It raises `ValueError` when it runs.
+- **A summary is there.** mypy accepts a Stage 2 call without one. It raises `ValueError` when it runs.
 - **An evidence key is spelled right.** `entry.get("visble")` passes mypy and finds nothing.
 - **A checked quote is the cause.** The quote check proves only that the line is in the file.
 - **A `RunId` or `QuoteCheckedCode` was checked.** Code can still build one by hand. A test refuses that for `QuoteCheckedCode`.

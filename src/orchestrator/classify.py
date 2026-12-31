@@ -11,8 +11,8 @@ from src.orchestrator.gates import RunResult
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
+from src.orchestrator.stage2_prompts import build_failure_opinion_messages
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
 from src.sandbox.results import AttemptOutcome
@@ -31,9 +31,9 @@ def run_classify(
 ) -> RunResult:
     """Judge a failed step against the report. Any other result is a fact, so no model is asked."""
     result = RunResult(ways=ways)
-    intent, shown, run_id, stage = state.get("intent"), result.shown, state["run_id"], StageName.CLASSIFY
-    if intent is None or shown is None:
-        raise ValueError("Classify stage requires the intent and at least one tried way in.")
+    summary, shown, run_id, stage = state.get("summary"), result.shown, state["run_id"], StageName.CLASSIFY
+    if summary is None or shown is None:
+        raise ValueError("Classify stage requires the summary and at least one tried way in.")
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     prompt_meta = stamp_prompt_metadata(prompt)
     log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {"repro_outcome": shown.record.outcome.value, **prompt_meta})
@@ -42,9 +42,9 @@ def run_classify(
         try:
             opinion = ask(
                 model or get_model(StageName.CLASSIFY),
-                DiagnosticReport,
-                build_classify_diagnosis_messages(
-                    prompt.body, state["report"].text, intent, feature_map, result.tried, shown
+                FailureOpinion,
+                build_failure_opinion_messages(
+                    prompt.body, state["report"].text, summary, feature_map, result.tried, shown
                 ),
                 who="Classify stage",
             )

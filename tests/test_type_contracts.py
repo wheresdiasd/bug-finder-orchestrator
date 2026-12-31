@@ -28,12 +28,12 @@ FOUND = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<text>.*)\[(?P<co
 CASES: dict[str, str] = {
     "a_model_answer_is_not_quote_checked_code": """
 from src.orchestrator.gates import RunResult
-from src.orchestrator.stage2_schemas import Attempt, CodeCause, QuoteCheckedCode
+from src.orchestrator.stage2_schemas import Attempt, SuspectedCode, QuoteCheckedCode
 
-def wrong(ways: list[Attempt], answer: CodeCause) -> RunResult:
+def wrong(ways: list[Attempt], answer: SuspectedCode) -> RunResult:
     return RunResult(ways=ways, suspected_code=answer)  # rejected: arg-type
 
-def wrong_copy(result: RunResult, answer: CodeCause) -> RunResult:
+def wrong_copy(result: RunResult, answer: SuspectedCode) -> RunResult:
     return result.with_suspected_code(answer)  # rejected: arg-type
 
 def right(ways: list[Attempt], checked: QuoteCheckedCode) -> RunResult:
@@ -70,13 +70,13 @@ def right() -> tuple[BrowserRecord, CodeQuote]:
     "ask_returns_the_schema_it_was_given": """
 from langchain_core.language_models import BaseChatModel
 from src.orchestrator.models import ask
-from src.orchestrator.stage2_schemas import DiagnosticReport, PagePlan
+from src.orchestrator.stage2_schemas import FailureOpinion, CheckPlan
 
-def wrong(llm: BaseChatModel) -> PagePlan:
-    return ask(llm, DiagnosticReport, [], who="Reproduce stage")  # rejected: return-value
+def wrong(llm: BaseChatModel) -> CheckPlan:
+    return ask(llm, FailureOpinion, [], who="Reproduce stage")  # rejected: return-value
 
 def right(llm: BaseChatModel) -> int:
-    return len(ask(llm, PagePlan, [], who="Reproduce stage").ways_in)
+    return len(ask(llm, CheckPlan, [], who="Reproduce stage").ways_in)
 """,
     "an_evidence_value_is_checked_before_use": """
 from src.sandbox.results import PageEvidence
@@ -130,17 +130,17 @@ def right(state: SharedState, feature_map: str, target_url: str, folder: Path) -
     "a_browser_runner_takes_address_folder_and_checked_script": """
 from pathlib import Path
 from src.orchestrator.reproduce import RunnerFn, try_way
-from src.orchestrator.stage2_schemas import PagePlan, WayIn
+from src.orchestrator.stage2_schemas import CheckPlan, WayIn
 from src.sandbox.results import BrowserRecord
 from src.sandbox.script_validator import ValidatedScript
 
 def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> BrowserRecord:
     raise NotImplementedError
 
-def wrong(plan: PagePlan, way: WayIn, folder: Path) -> None:
+def wrong(plan: CheckPlan, way: WayIn, folder: Path) -> None:
     try_way(plan, way, 1, "http://site/", folder, swapped)  # rejected: arg-type
 
-def right(plan: PagePlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
+def right(plan: CheckPlan, way: WayIn, folder: Path, runner: RunnerFn) -> None:
     try_way(plan, way, 1, "http://site/", folder, runner)
 """,
     "a_message_list_holds_only_messages": """
@@ -271,31 +271,31 @@ def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> 
     _load_repro_fn(script)(page, target_url)
 """,
     "a_check_reads_only_names_that_its_stage_writes": """
-from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
+from prompt_checks.checks import OpinionAnswer, SummaryAnswer
 
-def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
-    guessed = answer.intent.possible_failures.strip()  # rejected: attr-defined
+def wrong(answer: SummaryAnswer, judged: OpinionAnswer) -> bool:
+    guessed = answer.summary.possible_failures.strip()  # rejected: attr-defined
     return bool(guessed) and judged.opinion.confidence >= 0.6  # rejected: union-attr
 
-def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
-    guessed = answer.intent.possible_failure.strip()
+def right(answer: SummaryAnswer, judged: OpinionAnswer) -> bool:
+    guessed = answer.summary.possible_failure.strip()
     return bool(guessed) and judged.opinion is not None and judged.opinion.confidence >= 0.6
 """,
     "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
-from prompt_checks.checks import CheckResult, DiagnosisAnswer, IntentAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
-from prompt_checks.datasets import DiagnosisExpected, IntentExpected, PlanExpected
+from prompt_checks.checks import CheckResult, OpinionAnswer, SummaryAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
+from prompt_checks.datasets import OpinionExpected, PlanExpected, SummaryExpected
 
-def wrong(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+def wrong(answer: SummaryAnswer, expected: OpinionExpected) -> CheckResult:
     return check_extract_bug_intent(answer, expected)  # rejected: arg-type
 
-def wrong_answer(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+def wrong_answer(answer: SummaryAnswer, expected: OpinionExpected) -> CheckResult:
     return check_classify_bug_diagnosis(answer, expected)  # rejected: arg-type
 
 def wrong_expectation(expected: PlanExpected) -> bool:
     return "#total" in expected.must_chek  # rejected: attr-defined
 
-def right(answer: IntentAnswer, judged: DiagnosisAnswer, intent: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
-    return check_extract_bug_intent(answer, intent).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
+def right(answer: SummaryAnswer, judged: OpinionAnswer, summary: SummaryExpected, opinion: OpinionExpected) -> bool:
+    return check_extract_bug_intent(answer, summary).passed and check_classify_bug_diagnosis(judged, opinion).passed
 """,
     "a_prompt_name_is_one_of_the_listed_names_and_each_has_a_branch": """
 from prompt_checks.checks import CheckResult, check_case

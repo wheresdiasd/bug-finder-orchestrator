@@ -36,15 +36,15 @@ from prompt_checks.run_checks import main as checks_main
 from src.orchestrator.cli import _run_pipeline
 from src.orchestrator.models import get_model, get_model_by_spec, structured_output
 from src.orchestrator.repo_agent import create_repo_agent
-from src.orchestrator.schemas import BugIntent, BugReportInput
+from src.orchestrator.schemas import ReportSummary, BugReportInput
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_repro import run_stage2
 from src.orchestrator.stage2_schemas import (
-    CodeCause,
+    SuspectedCode,
     CodeQuote,
-    DiagnosticReport,
-    PagePlan,
-    ProofMatch,
+    FailureOpinion,
+    CheckPlan,
+    ProblemMatch,
     Step,
     StepAction,
     TriageTag,
@@ -410,23 +410,23 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
     )
 
     def _structured(schema: type[Any], _msgs: Any) -> Any:
-        if schema is PagePlan:
-            return PagePlan(
+        if schema is CheckPlan:
+            return CheckPlan(
                 ways_in=[WayIn(label="direct", route="/", steps=[])],
                 then=[
                     Step(action=StepAction.CLICK, name="#pay"),
                     Step(action=StepAction.TEXT, name="#status", value="Paid"),
                 ],
             )
-        if schema is DiagnosticReport:
-            return DiagnosticReport(
-                proof_match=ProofMatch.SAME_FAILURE,
+        if schema is FailureOpinion:
+            return FailureOpinion(
+                problem_match=ProblemMatch.SAME_PROBLEM,
                 triage_tag=TriageTag.UI_FUNCTIONAL,
                 confidence=0.95,
                 evidence_summary=f"API echoed {FAKE_OPENAI_KEY} and {FAKE_OWN_SECRET}",
             )
-        if schema is CodeCause:
-            return CodeCause(
+        if schema is SuspectedCode:
+            return SuspectedCode(
                 causes=[CodeQuote(file="pay.js", quote="function onPayClick() { return null; }", why="No-op click")]
             )
         raise AssertionError(f"Unexpected schema {schema}")
@@ -464,7 +464,7 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
         )
 
     state = create_initial_state(BugReportInput(text=f"Pay fails with {FAKE_GH_TOKEN}"))
-    state["intent"] = BugIntent(
+    state["summary"] = ReportSummary(
         is_bug_report=True,
         page="/",
         expected_behavior="Status shows Paid",
@@ -646,7 +646,7 @@ def test_eval_mode_redacts_dataset_examples_project_metadata_and_feedback_bytes(
     assert uploaded_outputs["expected_status"] == "complete"
     checked = check_case(
         "extract_bug_intent",
-        {"status": "complete", "intent": {"is_bug_report": True, "page": "", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}},
+        {"status": "complete", "summary": {"is_bug_report": True, "page": "", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}},
         uploaded_outputs,
     )
     assert checked.passed is True
@@ -883,7 +883,7 @@ def test_preexisting_unredacted_client_and_direct_structured_output_still_redact
             possible_failure="Bug",
         ),
     )
-    structured_output(model, BugIntent).invoke([HumanMessage(content=f"Direct {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}")])
+    structured_output(model, ReportSummary).invoke([HumanMessage(content=f"Direct {FAKE_GH_TOKEN} {FAKE_OWN_SECRET}")])
 
     wire_text = langsmith_wire.all_trace_text()
     assert wire_text

@@ -1,4 +1,4 @@
-"""Tests for the verify-docs-sync skill's checks of the links and code names in the docs."""
+"""Tests for the verify-docs-sync skill's checks of the links, retired names and code names in the docs."""
 
 import importlib.util
 import re
@@ -19,6 +19,11 @@ spec.loader.exec_module(check_docs)
 def test_no_page_has_a_broken_link() -> None:
     pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
     assert check_docs.check_links_and_anchors(pages, ROOT)["findings"] == []
+
+
+def test_no_page_has_a_retired_name() -> None:
+    pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
+    assert check_docs.check_stale_terms(pages, ROOT)["findings"] == []
 
 
 def test_the_contract_pages_name_only_types_and_tests_that_exist() -> None:
@@ -56,7 +61,7 @@ def test_the_contract_diagrams_show_the_real_fields() -> None:
     }
     models = {name: next(m for m in (schemas, stage2_schemas, results) if hasattr(m, name)) for name in drawn}
     assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
-    assert {"BugIntent", "PagePlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
+    assert {"ReportSummary", "CheckPlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
 
 
 def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:

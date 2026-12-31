@@ -13,47 +13,47 @@ from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.models import STAGE_TIERS, get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import load_manifest
-from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
+from src.orchestrator.schemas import ReportSummary, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.state import create_initial_state
 
 
 class _FakeStructuredModel:
-    """Test double recording structured invocations and returning a fixed intent."""
+    """Test double recording structured invocations and returning a fixed summary."""
 
-    def __init__(self, intent: BugIntent, capture: dict[str, Any]) -> None:
-        self._intent = intent
+    def __init__(self, summary: ReportSummary, capture: dict[str, Any]) -> None:
+        self._summary = summary
         self._capture = capture
 
-    def invoke(self, messages: list[Any]) -> BugIntent:
+    def invoke(self, messages: list[Any]) -> ReportSummary:
         self._capture["messages"] = messages
-        return self._intent
+        return self._summary
 
 
 class _FakeChatModel:
     """Test double mimicking ChatOpenAI.with_structured_output."""
 
-    def __init__(self, model: str, intent: BugIntent, capture: dict[str, Any]) -> None:
+    def __init__(self, model: str, summary: ReportSummary, capture: dict[str, Any]) -> None:
         self.model_name = model
-        self._intent = intent
+        self._summary = summary
         self._capture = capture
 
-    def with_structured_output(self, schema: type[BugIntent]) -> _FakeStructuredModel:
+    def with_structured_output(self, schema: type[ReportSummary]) -> _FakeStructuredModel:
         self._capture["schema"] = schema
-        return _FakeStructuredModel(self._intent, self._capture)
+        return _FakeStructuredModel(self._summary, self._capture)
 
 
 def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
     """Vague bug report enters details_missing with a hypothesis and proceeds."""
     capture: dict[str, Any] = {}
-    expected_intent = BugIntent(
+    expected_summary = ReportSummary(
         page="unknown",
         expected_behavior="Application works properly",
         actual_behavior="Something is broken",
         possible_failure="Checkout page UI or promo submission API returning an error",
         missing_info=["Which page or route is affected?", "What steps reproduce it?"],
     )
-    model = _FakeChatModel("gpt-4o-mini", expected_intent, capture)
+    model = _FakeChatModel("gpt-4o-mini", expected_summary, capture)
     logger = EventLogger(tmp_path / "events.jsonl")
     state = create_initial_state(BugReportInput(text="it's broken"), run_id="run-vague")
 
@@ -61,11 +61,11 @@ def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
 
     assert result.status == RunStatus.DETAILS_MISSING
     assert result.proceed_to_stage2 is True
-    assert result.intent.possible_failure
-    assert len(result.intent.missing_info) == 2
+    assert result.summary.possible_failure
+    assert len(result.summary.missing_info) == 2
     assert state["status"] == RunStatus.DETAILS_MISSING
-    assert state["intent"] == expected_intent
-    assert capture["schema"] is BugIntent
+    assert state["summary"] == expected_summary
+    assert capture["schema"] is ReportSummary
     assert isinstance(capture["messages"][0], SystemMessage)
     assert isinstance(capture["messages"][1], HumanMessage)
     assert capture["messages"][1].content == "it's broken"
@@ -85,7 +85,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
 
     # First run: vague report without image
     vague_capture: dict[str, Any] = {}
-    vague_intent = BugIntent(
+    vague_summary = ReportSummary(
         page="unknown",
         expected_behavior="Page loads",
         actual_behavior="Blank screen",
@@ -95,7 +95,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     vague_state = create_initial_state(BugReportInput(text="broken"), run_id="run-1")
     vague_result = run_stage1(
         vague_state,
-        model=_FakeChatModel("gpt-4o-mini-test", vague_intent, vague_capture),
+        model=_FakeChatModel("gpt-4o-mini-test", vague_summary, vague_capture),
         logger=logger,
     )
     assert vague_result.status == RunStatus.DETAILS_MISSING
@@ -107,7 +107,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     image_file.write_bytes(image_bytes)
 
     vision_capture: dict[str, Any] = {}
-    complete_intent = BugIntent(
+    complete_summary = ReportSummary(
         page="/checkout",
         expected_behavior="Clicking Pay submits the order",
         actual_behavior="Button stays disabled after valid card entry",
@@ -118,7 +118,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     def _fake_init_chat_model(model: str, **kwargs: Any) -> _FakeChatModel:
         vision_capture["selected_model"] = model
         vision_capture["model_kwargs"] = kwargs
-        return _FakeChatModel(model, complete_intent, vision_capture)
+        return _FakeChatModel(model, complete_summary, vision_capture)
 
     monkeypatch.setattr("src.orchestrator.models.init_chat_model", _fake_init_chat_model)
 
@@ -132,7 +132,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     complete_result = run_stage1(complete_state, logger=logger)
 
     assert complete_result.status == RunStatus.COMPLETE
-    assert complete_result.intent == complete_intent
+    assert complete_result.summary == complete_summary
     assert complete_state["status"] == RunStatus.COMPLETE
     assert vision_capture["selected_model"] == "openai:gpt-4o-vision-test"
     assert vision_capture["model_kwargs"] == {"timeout": 60, "max_retries": 2}
@@ -290,7 +290,7 @@ def test_missing_image_file_raises_and_cli_runs(
     )
     dummy_model = _FakeChatModel(
         "gpt-4o",
-        BugIntent(
+        ReportSummary(
             page="/",
             expected_behavior="ok",
             actual_behavior="err",
@@ -302,7 +302,7 @@ def test_missing_image_file_raises_and_cli_runs(
     with pytest.raises(FileNotFoundError):
         run_stage1(missing_state, model=dummy_model)
 
-    intent = BugIntent(
+    summary = ReportSummary(
         page="/login",
         expected_behavior="Redirects to /dashboard",
         actual_behavior="Shows 500 error",
@@ -311,7 +311,7 @@ def test_missing_image_file_raises_and_cli_runs(
     )
     monkeypatch.setattr(
         "src.orchestrator.models.init_chat_model",
-        lambda model, **kwargs: _FakeChatModel(model, intent, {}),
+        lambda model, **kwargs: _FakeChatModel(model, summary, {}),
     )
     log_file = tmp_path / "cli.jsonl"
     exit_code = cli_main(["--text", "Login fails with 500", "--log-file", str(log_file)])
@@ -319,7 +319,7 @@ def test_missing_image_file_raises_and_cli_runs(
     assert exit_code == 0
     stdout_payload = json.loads(capsys.readouterr().out)
     assert stdout_payload["status"] == "complete"
-    assert stdout_payload["intent"]["page"] == "/login"
+    assert stdout_payload["summary"]["page"] == "/login"
     events = [json.loads(line)["event"] for line in log_file.read_text(encoding="utf-8").splitlines()]
     assert events == ["stage_started", "stage_completed", "usage"]
 
@@ -327,7 +327,7 @@ def test_missing_image_file_raises_and_cli_runs(
 def test_non_bug_report_halts_before_stage2(tmp_path: Path) -> None:
     """Greetings or feature requests return not_a_bug with proceed_to_stage2=False."""
     capture: dict[str, Any] = {}
-    non_bug_intent = BugIntent(
+    non_bug_summary = ReportSummary(
         is_bug_report=False,
         page="Logo",
         expected_behavior="Make the logo blue",
@@ -335,7 +335,7 @@ def test_non_bug_report_halts_before_stage2(tmp_path: Path) -> None:
         possible_failure="Not a bug report",
         missing_info=[],
     )
-    model = _FakeChatModel("gpt-6-luna", non_bug_intent, capture)
+    model = _FakeChatModel("gpt-6-luna", non_bug_summary, capture)
     logger = EventLogger(tmp_path / "events.jsonl")
     state = create_initial_state(BugReportInput(text="Can you make the logo blue?"), run_id="run-feat")
 

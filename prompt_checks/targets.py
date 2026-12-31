@@ -8,7 +8,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 
 from prompt_checks.checks import PlanAnswer
-from prompt_checks.datasets import CodeInputs, DiagnosisInputs, IntentInputs, PlanInputs, PromptId, read_inputs
+from prompt_checks.datasets import CodeInputs, OpinionInputs, PlanInputs, PromptId, SummaryInputs, read_inputs
 from src.orchestrator.classify import run_classify
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.models import ask, get_model
@@ -17,8 +17,8 @@ from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import load_feature_map
 from src.orchestrator.schemas import BugReportInput, StageName
 from src.orchestrator.stage1_intent import run_stage1
-from src.orchestrator.stage2_prompts import build_page_plan_messages
-from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport, PagePlan, ProofMatch, TriageTag
+from src.orchestrator.stage2_prompts import build_check_plan_messages
+from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, CheckPlan, ProblemMatch, TriageTag
 from src.orchestrator.state import create_initial_state
 from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject
 
@@ -38,12 +38,12 @@ def run_check_target(
     Raises ValidationError when the inputs are not those of this prompt.
     """
     case = read_inputs(prompt_id, inputs)
-    if isinstance(case, IntentInputs):
+    if isinstance(case, SummaryInputs):
         state = create_initial_state(BugReportInput(text=case.text, image_path=case.image_path))
         return run_stage1(state, model=model, prompt_version=prompt_version).model_dump(mode="json")
 
     state = create_initial_state(BugReportInput(text=case.report_text))
-    state["intent"] = case.intent
+    state["summary"] = case.summary
     match case:
         case PlanInputs():
             feature_map = load_feature_map((repo_root_base / case.repo_path).resolve())
@@ -51,15 +51,15 @@ def run_check_target(
             stamp_prompt_metadata(prompt)
             plan = ask(
                 model or get_model(StageName.REPRODUCE),
-                PagePlan,
-                build_page_plan_messages(prompt.body, state["report"].text, case.intent, feature_map),
+                CheckPlan,
+                build_check_plan_messages(prompt.body, state["report"].text, case.summary, feature_map),
                 who="Reproduce stage",
             )
             problem = plan_problem(plan, feature_map) if plan.ways_in else None
             # The check reads this same type back, so the two cannot name the answer differently.
             return PlanAnswer(plan=plan, problem=problem).model_dump(mode="json")
 
-        case DiagnosisInputs():
+        case OpinionInputs():
             lines = [line.strip() for line in case.script.splitlines()]
             body = [line for line in lines[lines.index(next(x for x in lines if x.startswith("def repro"))) + 1 :] if line]
             failing = case.record.failing_statement
@@ -77,8 +77,8 @@ def run_check_target(
                 network_errors=case.network_errors, page_evidence=case.page_evidence,
             )
             way = Attempt(label="page", steps=case.steps, failed_step=len(case.steps) - 1, script="", record=record)
-            opinion = DiagnosticReport(
-                proof_match=ProofMatch.SAME_FAILURE, triage_tag=TriageTag.OTHER, confidence=1.0,
+            opinion = FailureOpinion(
+                problem_match=ProblemMatch.SAME_PROBLEM, triage_tag=TriageTag.OTHER, confidence=1.0,
                 evidence_summary=case.evidence_summary,
             )
             code = run_investigate(

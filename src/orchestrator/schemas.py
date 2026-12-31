@@ -39,8 +39,8 @@ class BugReportInput(BaseModel):
     image_path: str | None = None
 
 
-class BugIntent(BaseModel):
-    """Structured reproduction intent extracted from a bug report."""
+class ReportSummary(BaseModel):
+    """A short summary of the bug report, in fixed fields."""
 
     is_bug_report: bool = Field(
         default=True,

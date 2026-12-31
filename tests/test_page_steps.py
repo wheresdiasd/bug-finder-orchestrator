@@ -9,14 +9,14 @@ from typing import Any
 import pytest
 
 from src.orchestrator.page_steps import MAX_WAYS_IN, names_in, plan_problem, write_script
-from src.orchestrator.stage2_schemas import PagePlan, Step, WayIn
+from src.orchestrator.stage2_schemas import CheckPlan, Step, WayIn
 from src.sandbox.runner_service import MAX_ATTEMPT
 
 MAP = "Open `menu-open`, id `#total`, see `src/App.tsx` and `aria-expanded=\"true\"`."
 
 
-def _plan(*steps: dict[str, Any], route: str = "/") -> PagePlan:
-    return PagePlan(ways_in=[WayIn(label="page", route=route, steps=[Step(**step) for step in steps])])
+def _plan(*steps: dict[str, Any], route: str = "/") -> CheckPlan:
+    return CheckPlan(ways_in=[WayIn(label="page", route=route, steps=[Step(**step) for step in steps])])
 
 
 def test_names_are_only_element_names() -> None:
@@ -28,11 +28,11 @@ def test_names_are_only_element_names() -> None:
     [
         (_plan({"action": "click", "name": "menu-open"}, {"action": "text", "name": "#total", "value": "$80"}), None),
         (_plan({"action": "press", "value": "Escape"}, {"action": "address", "value": "#home"}), None),
-        (PagePlan(), "no way in"),
-        (PagePlan(ways_in=[WayIn(label="x")] * (MAX_WAYS_IN + 1)), "more than"),
+        (CheckPlan(), "no way in"),
+        (CheckPlan(ways_in=[WayIn(label="x")] * (MAX_WAYS_IN + 1)), "more than"),
         (_plan({"action": "see", "name": "menu-close"}), "'menu-close' is not an element name"),
         (
-            PagePlan(ways_in=[WayIn(label="x", steps=[Step(action="see", name="#total")])], then=[Step(action="see", name="menu-close")]),
+            CheckPlan(ways_in=[WayIn(label="x", steps=[Step(action="see", name="#total")])], then=[Step(action="see", name="menu-close")]),
             "'menu-close' is not an element name",
         ),
         (_plan({"action": "see"}), "needs an element name"),
@@ -44,7 +44,7 @@ def test_names_are_only_element_names() -> None:
         (_plan({"action": "see", "name": "#total"}, route="//other.example/"), "must be a path"),
     ],
 )
-def test_a_plan_that_cannot_run_says_why(plan: PagePlan, problem: str | None) -> None:
+def test_a_plan_that_cannot_run_says_why(plan: CheckPlan, problem: str | None) -> None:
     found = plan_problem(plan, MAP)
     assert found is None if problem is None else problem in (found or "")
 
@@ -61,7 +61,7 @@ def test_each_step_is_one_line_of_the_test() -> None:
         Step(action="not_see", name="menu-open"), Step(action="text", name="#total", value="$8.00"),
         Step(action="address", value="/a?b=1#c"), Step(action="attribute", name="menu-open", value="aria-expanded=true"),
     ]
-    script, first = write_script(PagePlan(then=steps[1:], phone_screen=True), WayIn(label="x", steps=steps[:1]))
+    script, first = write_script(CheckPlan(then=steps[1:], phone_screen=True), WayIn(label="x", steps=steps[:1]))
     lines = script.splitlines()[first - 1 :]
     assert len(lines) == len(steps)
     assert lines[0].strip() == "page.get_by_test_id('menu-open').click()"
@@ -75,7 +75,7 @@ def test_each_step_is_one_line_of_the_test() -> None:
 @pytest.mark.parametrize("action", ["type", "choose", "press", "text", "address", "attribute"])
 def test_text_from_a_report_cannot_become_code(action: str) -> None:
     evil = "'); import os; os.system('x') #\n    raise SystemExit"
-    script, first = write_script(PagePlan(), WayIn(label="x", route="/" + evil, steps=[Step(action=action, name="#total", value=evil)]))
+    script, first = write_script(CheckPlan(), WayIn(label="x", route="/" + evil, steps=[Step(action=action, name="#total", value=evil)]))
     assert len(script.splitlines()) == first, "one step is one line"
     called = {n.func.attr for n in ast.walk(ast.parse(script)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     assert "system" not in called and "SystemExit" not in {n.id for n in ast.walk(ast.parse(script)) if isinstance(n, ast.Name)}
