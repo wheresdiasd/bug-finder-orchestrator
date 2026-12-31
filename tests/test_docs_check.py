@@ -36,7 +36,7 @@ def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
         "`PagePlan`, bug_proven and `ReproProof.outcome` do not.\n"
         "```mermaid\nplan[\"Plan (PagePlan)\"]\n```\n"
         "```python\nx = OnlyInAnExample\n```\n"
-        "Up to 500 MiB in `30s`. See https://example.com/NotAName.\n",
+        "Up to 500 MiB in `30s`. Docker calls it `HostConfig`. See https://example.com/NotAName.\n",
         encoding="utf-8",
     )
     findings = check_docs.check_code_names([page], ROOT)["findings"]
@@ -60,3 +60,12 @@ def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:
     page = (ROOT / "docs/contracts.md").read_text(encoding="utf-8")
     diagram = page.split("## Why a run stops")[1].split("\n## ")[0]
     assert [reason for reason in get_args(NoBugReason) if f'"{reason}"' not in diagram] == []
+
+
+def test_a_contract_page_names_only_things_in_the_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Built from two parts, because this name must not look like one that a commit removed.
+    page = tmp_path / "page.md"
+    page.write_text("`Browser" + "Recrod` is a typing mistake.\n", encoding="utf-8")
+    assert check_docs.check_code_names([page], ROOT)["passed"]
+    monkeypatch.setattr(check_docs, "CONTRACT_PAGES", (str(page),))
+    assert not check_docs.check_code_names([page], ROOT)["passed"]

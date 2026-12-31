@@ -20,9 +20,13 @@ NOT_PAGES = "src/orchestrator/prompts/"
 # Skill pages also name the shell variables and scratch files of their own examples.
 SKILL_FOLDERS = (".agents/", ".claude/")
 
+# These two pages promise real names only. Other pages also name parts of Docker, libraries and plans.
+CONTRACT_PAGES = ("docs/contracts.md", "docs/change-a-contract.md")
+
 # Words that can only be a name from the code: `BrowserRecord`, `problem_seen`, `_code`, `BF_COPIES`.
 CODE_NAME_RE = re.compile(r"(?<![\w/.-])(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|_*[A-Za-z][A-Za-z0-9]*_\w+|_+[A-Za-z]\w*)\b")
-# A whole code span that is one word, such as `escalated`, and not a value such as `30s`.
+# A whole code span that is one word, such as `passed`, and not a value such as `30s`. Read in the contract pages only,
+# because elsewhere `Image` can be a word of Docker's.
 WORD_SPAN_RE = re.compile(r"`([A-Za-z]\w*)`")
 URL_RE = re.compile(r"https?://\S+")
 NOT_CODE_NAMES = frozenset({"KiB", "MiB", "GiB", "__builtins__"})
@@ -170,12 +174,36 @@ def tracked_pages(repo_root: Path) -> list[Path]:
     return [repo_root / f for f in _tracked_files(repo_root) if f.endswith(".md") and not f.startswith(NOT_PAGES)]
 
 
+def _is_code(name: str) -> bool:
+    # This file and its test name things that are gone.
+    return not name.endswith((".md", ".lock", "check_docs.py", "test_docs_check.py"))
+
+
+def _words_that_left_the_code(repo_root: Path) -> set[str]:
+    """Every word in a line that a commit removed from the code. Git keeps this list, so nobody has to."""
+    log = ["git", "-C", str(repo_root), "log", "--no-merges", "--no-ext-diff", "--no-color", "--no-renames",
+           "--unified=0", "--format=", "-p", "HEAD"]
+    done = subprocess.run(log, capture_output=True, text=True, errors="replace", check=True)
+    words: set[str] = set()
+    counts = False
+    for line in done.stdout.splitlines():
+        if line.startswith("diff --git "):
+            counts = _is_code(line)
+        elif counts and line.startswith("-"):
+            words.update(re.findall(r"\w+", line))
+    return words
+
+
+def _is_shallow(repo_root: Path) -> bool:
+    command = ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip() == "true"
+
+
 def _code_words(repo_root: Path) -> set[str]:
     """Every word in a tracked file that is not a page, and in the paths of those files."""
     words: set[str] = set()
     for name in _tracked_files(repo_root):
-        # This file and its test name things that are gone.
-        if name.endswith((".md", ".lock", "check_docs.py", "test_docs_check.py")):
+        if not _is_code(name):
             continue
         words.update(re.findall(r"\w+", name))
         try:
@@ -186,8 +214,11 @@ def _code_words(repo_root: Path) -> set[str]:
 
 
 def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
-    """A name from the code that a page uses, in a sentence or a diagram, must still be a word in the code."""
+    """No page may use a name that left the code, in a sentence or a diagram. A contract page may use only real names."""
+    if _is_shallow(repo_root):
+        return _result("code_names", False, ["this clone has no history to compare with. Run: git fetch --unshallow"])
     known = _code_words(repo_root) | NOT_CODE_NAMES | set(dir(builtins))
+    gone = _words_that_left_the_code(repo_root)
     findings: list[str] = []
     for doc in doc_paths:
         lines = _read_lines(doc)
@@ -203,8 +234,9 @@ def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
 
         for lineno, line in _strip_code_blocks(lines, keep_diagrams=True):
             text = URL_RE.sub("", line)
-            for name in dict.fromkeys(CODE_NAME_RE.findall(text) + WORD_SPAN_RE.findall(text)):
-                if name not in known:
+            strict = label in CONTRACT_PAGES
+            for name in dict.fromkeys(CODE_NAME_RE.findall(text) + (WORD_SPAN_RE.findall(text) if strict else [])):
+                if name not in known and (strict or name in gone):
                     findings.append(f"{label}:{lineno}: `{name}` is not in the code. Use the name that replaced it")
 
     return _result("code_names", not findings, findings)
