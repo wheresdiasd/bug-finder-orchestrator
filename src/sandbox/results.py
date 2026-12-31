@@ -1,10 +1,11 @@
 """Result types the sandbox produces from a containerized Playwright attempt."""
 
 from enum import Enum
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field
 
-# One entry of evidence, as the browser test wrote it. Nothing about its keys or values is promised.
-JsonObject = dict[str, JsonValue]
+# One entry of evidence, as the browser test wrote it. Nothing about its values is promised, so a
+# reader must check a value before it uses it, and pydantic stores the entry without looking inside.
+JsonObject = dict[str, object]
 
 
 class BoundaryType(str, Enum):

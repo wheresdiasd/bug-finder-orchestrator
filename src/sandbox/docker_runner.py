@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import JsonValue, ValidationError
+from pydantic import ValidationError
 
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -54,7 +54,7 @@ def _clean_text(text: str) -> str:
     return text[:limit].encode("utf-8", errors="replace").decode("utf-8")
 
 
-def _clean(value: JsonValue) -> JsonValue:
+def _clean(value: object) -> object:
     """Trim untrusted JSON and drop characters that can't be stored, so it can't crash or flood a run."""
     if isinstance(value, str):
         return _clean_text(value)
@@ -65,17 +65,16 @@ def _clean(value: JsonValue) -> JsonValue:
     return value
 
 
-def _load_json(artifacts_dir: Path, name: str) -> JsonValue:
+def _load_json(artifacts_dir: Path, name: str) -> object:
     """Return what an evidence file holds, or None when it is missing, too large or not JSON.
 
-    Every evidence file enters here. json.loads returns Any, and JSON text can only hold a JsonValue,
-    so this is the one place that gives that value its type. Callers must check its shape.
+    Every evidence file enters here. Nothing is known about the value, so callers must check its shape.
     """
     text = read_result_text(artifacts_dir, name)
     if text is None:
         return None
     try:
-        loaded: JsonValue = json.loads(text, parse_constant=lambda _: None)
+        loaded: object = json.loads(text, parse_constant=lambda _: None)
         return _clean(loaded)
     except (ValueError, RecursionError):
         return None
@@ -86,7 +85,7 @@ def _read_json_list(artifacts_dir: Path, name: str) -> list[JsonObject]:
     return [item for item in data if isinstance(item, dict)][:MAX_LOG_ITEMS] if isinstance(data, list) else []
 
 
-def _small_int(value: JsonValue) -> int | None:
+def _small_int(value: object) -> int | None:
     return value if type(value) is int and abs(value) < 1_000_000 else None
 
 

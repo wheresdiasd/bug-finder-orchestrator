@@ -30,6 +30,9 @@ def _truncate(text: str, limit: int) -> str:
 def _format_page_evidence(evidence: PageEvidence | None) -> str:
     if not evidence:
         return ""
+    # The prompt shows entries as JSON text. A JSON-mode dump first turns a value that JSON can't hold,
+    # such as a number too large to store, into null. Reading it back keeps the fields typed.
+    evidence = PageEvidence.model_validate(evidence.model_dump(mode="json"))
     lines: list[str] = []
     if evidence.page_url:
         lines.append(f"url: {evidence.page_url}")

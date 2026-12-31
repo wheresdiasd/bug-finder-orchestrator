@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from pydantic import JsonValue
-
 from src.sandbox.results import BoundaryType, ReproOutcome, ReproProof, is_visible
 
 _ENV_HINT_RE = re.compile(
@@ -22,7 +20,7 @@ _THIRD_PARTY_HINT_RE = re.compile(
 )
 
 
-def _origin(url: JsonValue) -> tuple[str, str, int] | None:
+def _origin(url: object) -> tuple[str, str, int] | None:
     if not url or not isinstance(url, str):
         return None
     try:
