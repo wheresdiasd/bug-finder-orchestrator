@@ -10,10 +10,10 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Setup, keys and the first run | [README](../README.md) |
 | The steps of a run, every command, common errors | [Wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki) |
 | Libraries, model choices and settings | [tech-stack.md](tech-stack.md) |
-| What each part of the code promises the next part, and what holds each promise | [contracts.md](contracts.md) |
+| The words we use, what each part of the code promises the next, and what holds each promise | [contracts.md](contracts.md) |
 | Adding a field, a step action, a stop reason or a prompt | [change-a-contract.md](change-a-contract.md) |
 | Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
-| How a browser test is locked down, and its exit codes | [vps-sandbox-design.md](vps-sandbox-design.md) |
+| How a check is locked down, and its exit codes | [vps-sandbox-design.md](vps-sandbox-design.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
 
 ## Find your way in the code
@@ -25,11 +25,11 @@ A run goes through these files in order. The last column shows which steps are [
 | Start | `orchestrator/cli.py` | Reads the options, loads the keys, and prints the answer | Yes |
 | 1. Read the report | `orchestrator/stage1_intent.py` | AI turns the report into a `BugIntent` | No |
 | Steps 2 to 5 | `orchestrator/stage2_repro.py` | Runs the steps below in order | The order is |
-| 2. Plan | `orchestrator/reproduce.py`, `page_steps.py` | AI plans the steps. Code checks them against the feature map and writes the browser test | The plan is not. The check and the browser test are |
-| 3. Try the page | `sandbox/docker_runner.py`, then `runner_service.py` | Sends the test to the runner, which starts a locked-down browser | Yes, but a slow page can change the result |
+| 2. Plan | `orchestrator/reproduce.py`, `page_steps.py` | AI plans the steps. Code compares them with the feature map and writes the check | The plan is not. The comparison and the writing are |
+| 3. Try the page | `sandbox/docker_runner.py`, then `runner_service.py` | Sends the check to the runner, which starts a locked-down browser | Yes, but a slow page can change the result |
 | Sort failures | `orchestrator/failure_sorting.py` | Code marks a missing setting or outside service as a setup problem | Yes |
-| 4. Judge | `orchestrator/classify.py` | AI decides whether the failed step is the reported bug | No |
-| 5. Find the code | `orchestrator/investigate.py`, `repo_agent.py` | AI searches the website's code. Code checks every quoted line | The search is not. The check is |
+| 4. Opinion | `orchestrator/classify.py` | AI says whether the failed step is the reported bug | No |
+| 5. Find the code | `orchestrator/investigate.py`, `repo_agent.py` | AI searches the website's code. Code looks up every quoted line | The search is not. The lookup is |
 | Decide | `orchestrator/gates.py` | The only place that decides whether a run continues | Yes |
 
 [contracts.md](contracts.md) names the type that each step hands to the next.

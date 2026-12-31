@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import get_model, get_model_by_spec, resolve_model_name
+from src.orchestrator.models import STAGE_TIERS, get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import BugIntent, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
@@ -43,8 +43,8 @@ class _FakeChatModel:
         return _FakeStructuredModel(self._intent, self._capture)
 
 
-def test_vague_report_routes_to_exploratory_fallback(tmp_path: Path) -> None:
-    """Vague bug report enters exploratory_fallback with a hypothesis and proceeds."""
+def test_vague_report_routes_to_details_missing(tmp_path: Path) -> None:
+    """Vague bug report enters details_missing with a hypothesis and proceeds."""
     capture: dict[str, Any] = {}
     expected_intent = BugIntent(
         page="unknown",
@@ -59,11 +59,11 @@ def test_vague_report_routes_to_exploratory_fallback(tmp_path: Path) -> None:
 
     result = run_stage1(state, model=model, logger=logger)
 
-    assert result.status == RunStatus.EXPLORATORY_FALLBACK
+    assert result.status == RunStatus.DETAILS_MISSING
     assert result.proceed_to_stage2 is True
     assert result.intent.possible_failure
     assert len(result.intent.missing_info) == 2
-    assert state["status"] == RunStatus.EXPLORATORY_FALLBACK
+    assert state["status"] == RunStatus.DETAILS_MISSING
     assert state["intent"] == expected_intent
     assert capture["schema"] is BugIntent
     assert isinstance(capture["messages"][0], SystemMessage)
@@ -98,7 +98,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
         model=_FakeChatModel("gpt-4o-mini-test", vague_intent, vague_capture),
         logger=logger,
     )
-    assert vague_result.status == RunStatus.EXPLORATORY_FALLBACK
+    assert vague_result.status == RunStatus.DETAILS_MISSING
     assert vague_result.proceed_to_stage2 is True
 
     # Second run: complete report with screenshot routed via get_model()
@@ -167,7 +167,7 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     assert records[0]["payload"]["prompt_id"] == "extract_bug_intent"
     assert records[0]["payload"]["prompt_version"] == load_manifest()["extract_bug_intent"]
     assert len(records[0]["payload"]["prompt_hash"]) == 8
-    assert records[1]["payload"]["status"] == "exploratory_fallback"
+    assert records[1]["payload"]["status"] == "details_missing"
     assert records[2]["payload"]["has_image"] is True
     assert records[2]["payload"]["prompt_id"] == "extract_bug_intent"
     assert records[3]["payload"]["status"] == "complete"
@@ -180,15 +180,17 @@ def test_get_model_tiers_defaults_and_env_overrides(
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
     for var in (
         "VISION_MODEL", "TRIAGE_MODEL", "CODING_MODEL",
-        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL",
+        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL", "INVESTIGATE_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 
     vision_default = get_model(StageName.EXTRACT_INTENT, has_image=True)
     triage_default = get_model(StageName.EXTRACT_INTENT, has_image=False)
     repro_default = get_model("classify", has_image=False)
-    plan_default = get_model(StageName.PLAN_FIX, has_image=False)
-    verify_default = get_model("fix_verify", has_image=False)
+    # No stage uses the coding tier today, so the test puts one on it.
+    monkeypatch.setitem(STAGE_TIERS, StageName.INVESTIGATE, "coding")
+    coding_default = get_model(StageName.INVESTIGATE, has_image=False)
+    coding_by_text = get_model("investigate", has_image=False)
 
     assert isinstance(vision_default, ChatOpenAI)
     assert vision_default.model_name == "gpt-6-luna"
@@ -196,9 +198,9 @@ def test_get_model_tiers_defaults_and_env_overrides(
     assert vision_default.max_retries == 2
     assert triage_default.model_name == "gpt-6-luna"
     assert repro_default.model_name == "gpt-6-luna"
-    assert plan_default.model_name == "gpt-6.1-terra"
-    assert plan_default.request_timeout == 120.0
-    assert verify_default.model_name == "gpt-6.1-terra"
+    assert coding_default.model_name == "gpt-6.1-terra"
+    assert coding_default.request_timeout == 120.0
+    assert coding_by_text.model_name == "gpt-6.1-terra"
 
     monkeypatch.setenv("OPENAI_VISION_MODEL", "gpt-6.1-terra")
     monkeypatch.setenv("OPENAI_TRIAGE_MODEL", "gpt-6-luna")
@@ -206,13 +208,13 @@ def test_get_model_tiers_defaults_and_env_overrides(
 
     assert get_model(StageName.EXTRACT_INTENT, has_image=True).model_name == "gpt-6.1-terra"
     assert get_model(StageName.CLASSIFY).model_name == "gpt-6-luna"
-    assert get_model("plan_fix").model_name == "gpt-6.2-sol"
-    assert get_model(StageName.FIX_VERIFY).model_name == "gpt-6.2-sol"
+    assert get_model("investigate").model_name == "gpt-6.2-sol"
+    assert get_model(StageName.INVESTIGATE).model_name == "gpt-6.2-sol"
 
     monkeypatch.setenv("CODING_MODEL", "anthropic:claude-sonnet-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
-    assert resolve_model_name(StageName.PLAN_FIX) == "anthropic:claude-sonnet-5-5"
-    anthropic_model = get_model(StageName.PLAN_FIX)
+    assert resolve_model_name(StageName.INVESTIGATE) == "anthropic:claude-sonnet-5-5"
+    anthropic_model = get_model(StageName.INVESTIGATE)
     assert anthropic_model.model == "claude-sonnet-5-5"
 
     monkeypatch.setenv("TRIAGE_MODEL", "google_genai:gemini-3.8-flash")
@@ -282,7 +284,7 @@ def test_missing_image_file_raises_and_cli_runs(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Missing screenshot raises FileNotFoundError and CLI prints valid Stage1Result JSON."""
+    """Missing screenshot raises FileNotFoundError and CLI prints valid ReadingResult JSON."""
     missing_state = create_initial_state(
         BugReportInput(text="Broken modal", image_path=str(tmp_path / "nope.png"))
     )

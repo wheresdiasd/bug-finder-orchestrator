@@ -1,4 +1,4 @@
-"""Pydantic schemas and enums for Stage 2: the page steps, the judgement, and the code behind a failure."""
+"""Pydantic schemas and enums for Stage 2: the page steps, the opinion, and the code behind a failure."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from src.orchestrator.event_logger import safe_error_text
 from src.orchestrator.redaction import hide_secrets_in_text
 from src.orchestrator.schemas import StageName
-from src.sandbox.results import ReproOutcome, ReproProof
+from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 _MAX_STAGE_ERROR_CHARS = 1000
 
@@ -84,32 +84,32 @@ class PagePlan(BaseModel):
     )
 
 
-class WayResult(BaseModel):
+class Attempt(BaseModel):
     """What happened when our code tried one way in."""
 
     label: str
     steps: list[str]
     failed_step: int | None = None
     script: str
-    proof: ReproProof
+    record: BrowserRecord
 
     @model_validator(mode="after")
-    def _failed_step_is_a_step(self) -> WayResult:
+    def _failed_step_is_a_step(self) -> Attempt:
         if self.failed_step is not None and not 0 <= self.failed_step < len(self.steps):
             raise ValueError("failed_step must be the position of one of the steps")
         return self
 
     def describe(self) -> str:
         """Return the way with the result of each step."""
-        if self.proof.outcome == ReproOutcome.PASSED:
+        if self.record.outcome == AttemptOutcome.PASSED:
             return f"{self.label}: every step worked ({'; '.join(self.steps)})"
-        raw_why = next(iter((self.proof.error or "").splitlines()), "no error was recorded")
+        raw_why = next(iter((self.record.error or "").splitlines()), "no error was recorded")
         why = hide_secrets_in_text(raw_why)[:200]
         if self.failed_step is None:
             return f"{self.label}: could not be tried ({why})"
         worked = "; ".join(self.steps[: self.failed_step]) or "none"
         failed = f"{self.label}: FAILED at '{self.steps[self.failed_step]}'. Steps that worked before it: {worked}"
-        return f"{failed}. {why}" if self.proof.outcome == ReproOutcome.BOUNDARY_BLOCKED else failed
+        return f"{failed}. {why}" if self.record.outcome == AttemptOutcome.SETUP_BLOCKED else failed
 
 
 class ProofMatch(str, Enum):
@@ -147,7 +147,7 @@ class CodeCause(BaseModel):
     reason: str = Field(default="", description="Short explanation, or what was checked when nothing was found.")
 
 
-class ConfirmedCause(CodeCause):
+class QuoteCheckedCode(CodeCause):
     """A CodeCause in which every quote was found in its file. Only the quote check in investigate.py builds one."""
 
 

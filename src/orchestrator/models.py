@@ -91,8 +91,6 @@ STAGE_TIERS: dict[StageName, Tier] = {
     StageName.INVESTIGATE: "triage",
     StageName.REPRODUCE: "triage",
     StageName.CLASSIFY: "triage",
-    StageName.PLAN_FIX: "coding",
-    StageName.FIX_VERIFY: "coding",
 }
 
 TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {

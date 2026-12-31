@@ -25,7 +25,6 @@ def _clear_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "INVESTIGATE_MODEL",
         "REPRODUCE_MODEL",
         "CLASSIFY_MODEL",
-        "PLAN_FIX_MODEL",
     ]
     for key in keys:
         monkeypatch.delenv(key, raising=False)

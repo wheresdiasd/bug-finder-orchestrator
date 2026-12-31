@@ -20,7 +20,7 @@ from src.sandbox.container_entry import (
     run_container_repro,
 )
 from src.sandbox.docker_runner import _run_with_heartbeat, build_docker_command, run_in_docker
-from src.sandbox.results import ReproOutcome
+from src.sandbox.results import AttemptOutcome
 from src.sandbox.script_validator import ValidatedScript
 from src.sandbox.script_validator import validate_repro_script
 
@@ -51,19 +51,19 @@ def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_pat
 @pytest.mark.parametrize(
     ("exit_code", "expected_outcome"),
     [
-        (0, ReproOutcome.PASSED),
-        (1, ReproOutcome.ASSERTION_FAILED),
-        (2, ReproOutcome.SCRIPT_ERROR),
-        (3, ReproOutcome.ENV_ERROR),
-        (4, ReproOutcome.BOUNDARY_BLOCKED),
-        (125, ReproOutcome.ENV_ERROR),
-        (137, ReproOutcome.ENV_ERROR),
+        (0, AttemptOutcome.PASSED),
+        (1, AttemptOutcome.ASSERTION_FAILED),
+        (2, AttemptOutcome.SCRIPT_ERROR),
+        (3, AttemptOutcome.ENV_ERROR),
+        (4, AttemptOutcome.SETUP_BLOCKED),
+        (125, AttemptOutcome.ENV_ERROR),
+        (137, AttemptOutcome.ENV_ERROR),
     ],
 )
 def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
-    tmp_path: Path, exit_code: int, expected_outcome: ReproOutcome
+    tmp_path: Path, exit_code: int, expected_outcome: AttemptOutcome
 ) -> None:
-    """Exit codes 0/1/2/3/4 map strictly to ReproOutcome and unexpected codes map to env_error."""
+    """Exit codes 0/1/2/3/4 map strictly to AttemptOutcome and unexpected codes map to env_error."""
     attempt_dir = tmp_path / "attempt_1"
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
@@ -78,21 +78,21 @@ def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
         (artifacts / "trace.zip").write_bytes(b"PK\x03\x04")
         return SimpleNamespace(returncode=exit_code, stdout="", stderr="stderr detail")
 
-    proof = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
+    record = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
 
-    assert proof.outcome == expected_outcome
-    assert proof.exit_code == exit_code
-    assert Path(proof.repro_script_path).is_file()
-    assert len(proof.console_errors) == 1
-    assert len(proof.network_errors) == 1
-    assert proof.trace_path == str(attempt_dir / "artifacts" / "trace.zip")
-    assert proof.failing_line is None
-    assert proof.failing_statement is None
-    assert proof.page_evidence is None
+    assert record.outcome == expected_outcome
+    assert record.exit_code == exit_code
+    assert Path(record.repro_script_path).is_file()
+    assert len(record.console_errors) == 1
+    assert len(record.network_errors) == 1
+    assert record.trace_path == str(attempt_dir / "artifacts" / "trace.zip")
+    assert record.failing_line is None
+    assert record.failing_statement is None
+    assert record.page_evidence is None
     if exit_code in (1, 2):
-        assert proof.failure_screenshot_path == str(attempt_dir / "artifacts" / "failure.png")
+        assert record.failure_screenshot_path == str(attempt_dir / "artifacts" / "failure.png")
     else:
-        assert proof.failure_screenshot_path is None
+        assert record.failure_screenshot_path is None
 
 
 def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -> None:
@@ -112,14 +112,14 @@ def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -
         )
         return SimpleNamespace(returncode=1, stdout="", stderr="AssertionError")
 
-    proof = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
-    assert proof.outcome == ReproOutcome.ASSERTION_FAILED
-    assert proof.failing_line == 7
-    assert proof.failing_statement == "expect(btn).to_be_enabled()"
-    assert proof.page_evidence is not None
-    assert proof.page_evidence.page_url == "http://demo:8000/"
-    assert proof.page_evidence.interactive_controls[0]["disabled"] is True
-    assert proof.page_evidence.status_and_alerts[0]["text"] == "Service unavailable"
+    record = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
+    assert record.outcome == AttemptOutcome.ASSERTION_FAILED
+    assert record.failing_line == 7
+    assert record.failing_statement == "expect(btn).to_be_enabled()"
+    assert record.page_evidence is not None
+    assert record.page_evidence.page_url == "http://demo:8000/"
+    assert record.page_evidence.interactive_controls[0]["disabled"] is True
+    assert record.page_evidence.status_and_alerts[0]["text"] == "Service unavailable"
 
     corrupt_dir = tmp_path / "attempt_corrupt"
 
@@ -129,9 +129,9 @@ def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -
         (artifacts / "page_evidence.json").write_text("{not valid json", encoding="utf-8")
         return SimpleNamespace(returncode=2, stdout="", stderr="Error")
 
-    corrupt_proof = run_in_docker("http://demo:8000/", corrupt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_corrupt)
-    assert corrupt_proof.outcome == ReproOutcome.SCRIPT_ERROR
-    assert corrupt_proof.page_evidence is None
+    corrupt_record = run_in_docker("http://demo:8000/", corrupt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_corrupt)
+    assert corrupt_record.outcome == AttemptOutcome.SCRIPT_ERROR
+    assert corrupt_record.page_evidence is None
 
 
 def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> None:
@@ -139,17 +139,17 @@ def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> 
     def _timeout(cmd: list[str], **kwargs: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
 
-    proof_to = run_in_docker("http://demo:8000/", tmp_path / "a1", ValidatedScript("def repro(p, u): pass"), run_cmd=_timeout)
-    assert proof_to.outcome == ReproOutcome.ENV_ERROR
-    assert proof_to.exit_code == 3
-    assert "timed out" in (proof_to.error or "").lower()
+    timeout_record = run_in_docker("http://demo:8000/", tmp_path / "a1", ValidatedScript("def repro(p, u): pass"), run_cmd=_timeout)
+    assert timeout_record.outcome == AttemptOutcome.ENV_ERROR
+    assert timeout_record.exit_code == 3
+    assert "timed out" in (timeout_record.error or "").lower()
 
     def _oserror(cmd: list[str], **kwargs: Any) -> Any:
         raise FileNotFoundError("docker not found")
 
-    proof_err = run_in_docker("http://demo:8000/", tmp_path / "a2", ValidatedScript("def repro(p, u): pass"), run_cmd=_oserror)
-    assert proof_err.outcome == ReproOutcome.ENV_ERROR
-    assert proof_err.exit_code == 3
+    oserror_record = run_in_docker("http://demo:8000/", tmp_path / "a2", ValidatedScript("def repro(p, u): pass"), run_cmd=_oserror)
+    assert oserror_record.outcome == AttemptOutcome.ENV_ERROR
+    assert oserror_record.exit_code == 3
 
 
 def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_path: Path) -> None:
@@ -157,10 +157,10 @@ def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_pa
     def _crash_exit_1(cmd: list[str], **kwargs: Any) -> Any:
         return SimpleNamespace(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'playwright'")
 
-    proof = run_in_docker("http://demo:8000/", tmp_path / "crash", ValidatedScript("def repro(p, u): pass"), run_cmd=_crash_exit_1)
-    assert proof.outcome == ReproOutcome.ENV_ERROR
-    assert proof.exit_code == 1
-    assert "ModuleNotFoundError" in (proof.error or "")
+    record = run_in_docker("http://demo:8000/", tmp_path / "crash", ValidatedScript("def repro(p, u): pass"), run_cmd=_crash_exit_1)
+    assert record.outcome == AttemptOutcome.ENV_ERROR
+    assert record.exit_code == 1
+    assert "ModuleNotFoundError" in (record.error or "")
 
 
 def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path) -> None:
@@ -263,5 +263,5 @@ def test_run_in_docker_reports_stderr_before_stdout_when_no_error_file_exists(
     def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
         return SimpleNamespace(returncode=2, stdout=stdout, stderr=stderr)
 
-    proof = run_in_docker("http://demo:8000/", tmp_path / "a", ValidatedScript("def repro(p, u): pass"), run_cmd=_fake_run)
-    assert (proof.outcome, proof.error) == (ReproOutcome.ENV_ERROR, expected)
+    record = run_in_docker("http://demo:8000/", tmp_path / "a", ValidatedScript("def repro(p, u): pass"), run_cmd=_fake_run)
+    assert (record.outcome, record.error) == (AttemptOutcome.ENV_ERROR, expected)

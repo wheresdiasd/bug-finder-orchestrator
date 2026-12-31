@@ -20,7 +20,7 @@ def test_the_contract_pages_name_only_types_and_tests_that_exist() -> None:
     pages = [ROOT / page for page in check_docs.CODE_NAME_DOCS]
     assert check_docs.check_code_names(pages, ROOT)["findings"] == []
     named = {name for page in pages for name in check_docs.TYPE_NAME_RE.findall(page.read_text(encoding="utf-8"))}
-    assert {"ReproProof", "ConfirmedCause", "Stage2Result"} <= named, "the check must find the names it compares"
+    assert {"BrowserRecord", "QuoteCheckedCode", "RunResult"} <= named, "the check must find the names it compares"
 
 
 def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
@@ -28,7 +28,7 @@ def test_a_name_that_left_the_code_is_reported(tmp_path: Path) -> None:
     gone_test = "test_no_" + "such_test"
     page = tmp_path / "page.md"
     page.write_text(
-        "`ReproProof` and `Step.action` exist, and so does `test_event_log_hides_keys`.\n"
+        "`BrowserRecord` and `Step.action` exist, and so does `test_event_log_hides_keys`.\n"
         f"`ReproProff` and `{gone_test}` do not.\n"
         "```python\nx = `OnlyInAnExample`\n```\n"
         "`BF_RUNS_DIR`, `stop_reason` and `Field required` are not type names.\n",
@@ -51,7 +51,7 @@ def test_the_contract_diagrams_show_the_real_fields() -> None:
     }
     models = {name: next(m for m in (schemas, stage2_schemas, results) if hasattr(m, name)) for name in drawn}
     assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
-    assert {"BugIntent", "PagePlan", "ReproProof", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
+    assert {"BugIntent", "PagePlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
 
 
 def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:

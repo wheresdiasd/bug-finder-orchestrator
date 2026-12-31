@@ -53,7 +53,7 @@ from src.orchestrator.stage2_schemas import (
 from src.orchestrator.state import create_initial_state
 from src.orchestrator.tracing import IMAGE_HIDDEN
 from src.sandbox.docker_runner import run_in_docker
-from src.sandbox.results import PageEvidence, ReproOutcome, ReproProof
+from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 from src.sandbox.script_validator import ValidatedScript
 
 FAKE_GH_TOKEN = "ghp_" + "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"
@@ -439,9 +439,9 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
         ],
     )
 
-    def _fake_runner(target_url: str, attempt_dir: Path, script: ValidatedScript) -> ReproProof:
-        return ReproProof(
-            outcome=ReproOutcome.ASSERTION_FAILED,
+    def _fake_runner(target_url: str, attempt_dir: Path, script: ValidatedScript) -> BrowserRecord:
+        return BrowserRecord(
+            outcome=AttemptOutcome.ASSERTION_FAILED,
             exit_code=1,
             error=f"AssertionError with {FAKE_GH_TOKEN}",
             repro_script_path=str(attempt_dir / "repro.py"),
@@ -480,7 +480,7 @@ def test_stage2_page_evidence_response_bodies_and_repo_source_redact_secrets(
         model=model,
         runner_fn=_fake_runner,
     )
-    assert result.proceed_to_stage3 is True
+    assert result.stop_reason is None
 
     runs = langsmith_wire.all_runs()
     names = {r.get("name") for r in runs}
@@ -1279,12 +1279,12 @@ def test_standalone_run_in_docker_emits_no_langsmith_traces(
         (artifacts / "error.txt").write_text(f"AssertionError {FAKE_GH_TOKEN}", encoding="utf-8")
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
-    proof = run_in_docker(
+    record = run_in_docker(
         "http://127.0.0.1:5173/",
         attempt_dir,
         ValidatedScript("def repro(page, target_url):\n    pass\n"),
         run_cmd=_fake_cmd,
     )
-    assert proof.outcome == ReproOutcome.ASSERTION_FAILED
+    assert record.outcome == AttemptOutcome.ASSERTION_FAILED
     langsmith_wire.flush()
     assert langsmith_wire.requests == []

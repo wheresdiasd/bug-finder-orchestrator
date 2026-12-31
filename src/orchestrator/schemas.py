@@ -11,8 +11,6 @@ class StageName(str, Enum):
     INVESTIGATE = "investigate"
     REPRODUCE = "reproduce"
     CLASSIFY = "classify"
-    PLAN_FIX = "plan_fix"
-    FIX_VERIFY = "fix_verify"
 
 
 class RunStatus(str, Enum):
@@ -20,9 +18,9 @@ class RunStatus(str, Enum):
 
     INITIALIZED = "initialized"
     COMPLETE = "complete"
-    EXPLORATORY_FALLBACK = "exploratory_fallback"
+    DETAILS_MISSING = "details_missing"
     NOT_A_BUG = "not_a_bug"
-    ESCALATED = "escalated"
+    NEEDS_A_PERSON = "needs_a_person"
     FAILED = "failed"
 
 

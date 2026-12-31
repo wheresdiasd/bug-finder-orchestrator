@@ -7,8 +7,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from src.orchestrator.investigate import _compact_messages_for_summary
 from src.orchestrator.schemas import BugIntent
 from src.orchestrator.stage2_prompts import build_investigate_user_message
-from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
-from src.sandbox.results import ReproOutcome, ReproProof
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
+from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 
 def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning() -> None:
@@ -56,11 +56,11 @@ def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning
 def test_the_search_is_told_what_failed_and_where_paths_start() -> None:
     """Models otherwise invent a root such as /workspace and run out of search turns."""
     intent = BugIntent(page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown")
-    proof = ReproProof(
-        outcome=ReproOutcome.ASSERTION_FAILED, exit_code=1, error="Locator hidden", repro_script_path="r.py", artifacts_dir="a",
+    record = BrowserRecord(
+        outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, error="Locator hidden", repro_script_path="r.py", artifacts_dir="a",
         console_errors=[{"type": "error", "text": "open is not a function"}],
     )
-    shown = WayResult(label="header", steps=["click menu", "see panel"], failed_step=1, script="", proof=proof)
+    shown = Attempt(label="header", steps=["click menu", "see panel"], failed_step=1, script="", record=record)
     judged = DiagnosticReport(proof_match="same_failure", triage_tag="ui_functional", confidence=1, evidence_summary="PANEL HIDDEN")
     text = build_investigate_user_message(intent, shown, judged, [shown.describe()], max_turns=8).content
     for part in ("repository root, which is `/`", "FAILED at 'see panel'", "Locator hidden", "open is not a function", "PANEL HIDDEN"):

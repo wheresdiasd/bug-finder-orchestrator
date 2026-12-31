@@ -41,7 +41,7 @@ class CheckResult(BaseModel):
 # writes is an error, not a score. Every field is required for that reason, also where the stage's
 # own model has a default. The field types are the stage's own, so only the top names are repeated.
 class IntentAnswer(BaseModel):
-    """What a check reads from a Stage1Result."""
+    """What a check reads from a ReadingResult."""
 
     intent: BugIntent
     status: RunStatus
@@ -55,14 +55,14 @@ class PlanAnswer(BaseModel):
 
 
 class DiagnosisAnswer(BaseModel):
-    """What a check reads from a Stage2Result."""
+    """What a check reads from a RunResult."""
 
-    bug_proven: bool
-    diagnosis: DiagnosticReport | None
+    problem_seen: bool
+    opinion: DiagnosticReport | None
 
 
 class CodeAnswer(BaseModel):
-    """What a check reads from the code search's confirmed cause."""
+    """What a check reads from the code search's suspected code."""
 
     causes: list[CodeQuote]
 
@@ -100,20 +100,20 @@ def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> 
 
 
 def check_classify_bug_diagnosis(answer: DiagnosisAnswer, expected: DiagnosisExpected) -> CheckResult:
-    """Check the judgement of a failed step, and that Gate 2 follows from it."""
-    diag = answer.diagnosis
+    """Check the opinion on a failed step, and that Gate 2 follows from it."""
+    opinion = answer.opinion
     scores: dict[str, float] = {
-        "bug_proven_exact": 1.0 if answer.bug_proven == expected.bug_proven else 0.0,
+        "problem_seen_exact": 1.0 if answer.problem_seen == expected.problem_seen else 0.0,
     }
     # A step that was never judged has no tag, does not match the report, and has no confidence.
     if expected.allowed_tags is not None:
-        allowed = diag is not None and diag.triage_tag in expected.allowed_tags
+        allowed = opinion is not None and opinion.triage_tag in expected.allowed_tags
         scores["triage_tag_allowed"] = 1.0 if allowed else 0.0
     if expected.matches_report is not None:
-        matches = diag is not None and diag.proof_match == ProofMatch.SAME_FAILURE
+        matches = opinion is not None and opinion.proof_match == ProofMatch.SAME_FAILURE
         scores["proof_match_exact"] = 1.0 if matches == expected.matches_report else 0.0
     if expected.min_confidence is not None:
-        clear = (diag.confidence if diag is not None else 0.0) >= expected.min_confidence
+        clear = (opinion.confidence if opinion is not None else 0.0) >= expected.min_confidence
         scores["confidence_calibrated"] = 1.0 if clear else 0.0
     return _build_result(scores)
 
@@ -137,7 +137,7 @@ def check_plan_page_steps(answer: PlanAnswer, expected: PlanExpected | NoPlanExp
 
 
 def check_investigate_codebase(answer: CodeAnswer, expected: CodeExpected) -> CheckResult:
-    """Check that the first confirmed file is the one with the mistake."""
+    """Check that the first suspected file is the one with the mistake."""
     files = [cause.file for cause in answer.causes]
     return _build_result({"first_file_exact": 1.0 if files[:1] == [expected.first_file] else 0.0})
 

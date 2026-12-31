@@ -39,7 +39,7 @@ from src.orchestrator.stage2_schemas import (
     TriageTag,
     WayIn,
 )
-from src.sandbox.results import ReproProof
+from src.sandbox.results import BrowserRecord
 from src.sandbox.script_validator import ValidatedScript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -66,7 +66,7 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
             if prompt_id != "extract_bug_intent":
                 BugIntent.model_validate(case.inputs["intent"])
             if prompt_id == "classify_bug_diagnosis":
-                ReproProof.model_validate(case.inputs["proof"])
+                BrowserRecord.model_validate(case.inputs["record"])
             if prompt_id in ("plan_page_steps", "investigate_codebase"):
                 assert (REPO_ROOT / case.inputs["repo_path"]).is_dir()
 
@@ -80,10 +80,10 @@ def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
         good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
         assert good["intent"] == bad["intent"]
         assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
-        differs = {k for k in good["proof"] if good["proof"][k] != bad["proof"][k]}
+        differs = {k for k in good["record"] if good["record"][k] != bad["record"][k]}
         assert differs == {"error", "failing_statement"}
         for inputs in (good, bad):
-            assert inputs["script"].splitlines()[inputs["proof"]["failing_line"] - 1].strip() == inputs["proof"]["failing_statement"]
+            assert inputs["script"].splitlines()[inputs["record"]["failing_line"] - 1].strip() == inputs["record"]["failing_statement"]
             assert ValidatedScript(inputs["script"])
 
 
@@ -141,11 +141,11 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
     assert check_case("plan_page_steps", {"plan": plan, "problem": None}, {"expect_plan": False}).passed is False
 
     # 3. classify_bug_diagnosis
-    judged = {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
-    wanted = {"bug_proven": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
+    judged = {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+    wanted = {"problem_seen": True, "allowed_tags": ["ui_functional"], "matches_report": True, "min_confidence": 0.6}
     assert check_case("classify_bug_diagnosis", judged, wanted).passed is True
-    wrong = check_case("classify_bug_diagnosis", judged, {"bug_proven": False, "allowed_tags": ["config_env"], "matches_report": False})
-    assert wrong.scores == {"bug_proven_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
+    wrong = check_case("classify_bug_diagnosis", judged, {"problem_seen": False, "allowed_tags": ["config_env"], "matches_report": False})
+    assert wrong.scores == {"problem_seen_exact": 0.0, "triage_tag_allowed": 0.0, "proof_match_exact": 0.0}
 
     # 4. investigate_codebase: the first file counts, because that is where a fix starts
     causes = {"causes": [{"file": "server.py", "quote": "", "why": ""}, {"file": "app.js", "quote": "", "why": ""}]}
@@ -227,7 +227,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 },
             }
         if prompt_id == "classify_bug_diagnosis":
-            return {"bug_proven": True, "diagnosis": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
+            return {"problem_seen": True, "opinion": {"proof_match": "same_failure", "triage_tag": "ui_functional", "confidence": 0.9, "evidence_summary": ""}}
         if prompt_id == "plan_page_steps":
             steps = [{"action": "click", "name": n} for n in ("#promo-code", "#apply-promo")] + [{"action": "text", "name": "#total"}]
             return {"plan": {"ways_in": [{"label": "page", "steps": []}], "then": steps}, "problem": None}
@@ -454,17 +454,17 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
             "failing_step_not_guessed", "page_keyword_hit",
         },
         "plan_page_steps": {"can_run", "uses_the_feature", "checks_the_result", "says_it_cannot_test"},
-        "classify_bug_diagnosis": {"bug_proven_exact", "triage_tag_allowed", "proof_match_exact", "confidence_calibrated"},
+        "classify_bug_diagnosis": {"problem_seen_exact", "triage_tag_allowed", "proof_match_exact", "confidence_calibrated"},
         "investigate_codebase": {"first_file_exact"},
     }
 
-    # A step that passed is never judged. The check scores that as "no judgement" and does not fail on it.
+    # A step that passed is never judged. The check scores that as "no opinion" and does not fail on it.
     passed_case = load_dataset("classify_bug_diagnosis", limit=1)[0]
-    inputs = passed_case.inputs | {"proof": passed_case.inputs["proof"] | {"outcome": "passed"}}
+    inputs = passed_case.inputs | {"record": passed_case.inputs["record"] | {"outcome": "passed"}}
     output = run_check_target("classify_bug_diagnosis", inputs, model=model)
-    assert output["diagnosis"] is None
-    unjudged = check_case("classify_bug_diagnosis", output, {"bug_proven": False, "allowed_tags": ["other"], "matches_report": False, "min_confidence": 0.1})
-    assert unjudged.scores == {"bug_proven_exact": 1.0, "triage_tag_allowed": 0.0, "proof_match_exact": 1.0, "confidence_calibrated": 0.0}
+    assert output["opinion"] is None
+    unjudged = check_case("classify_bug_diagnosis", output, {"problem_seen": False, "allowed_tags": ["other"], "matches_report": False, "min_confidence": 0.1})
+    assert unjudged.scores == {"problem_seen_exact": 1.0, "triage_tag_allowed": 0.0, "proof_match_exact": 1.0, "confidence_calibrated": 0.0}
 
 
 def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> None:
@@ -475,8 +475,8 @@ def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> N
         ("extract_bug_intent", {"state": "complete", "intent": intent}, wanted),
         ("extract_bug_intent", {"status": "complete", "intent": intent | {"missing_info": None}}, wanted),
         ("plan_page_steps", {"plan": {"ways_in": [], "then": [], "cannot_test": "no"}}, {"expect_plan": False}),
-        ("classify_bug_diagnosis", {"bug_proven": False}, {"bug_proven": False}),
-        ("classify_bug_diagnosis", {"proven": False, "diagnosis": None}, {"bug_proven": False}),
+        ("classify_bug_diagnosis", {"problem_seen": False}, {"problem_seen": False}),
+        ("classify_bug_diagnosis", {"proven": False, "opinion": None}, {"problem_seen": False}),
         ("investigate_codebase", {"causes": [{"path": "server.py"}]}, {"first_file": "server.py"}),
         # An answer of another prompt
         ("investigate_codebase", {"status": "complete", "intent": intent}, {"first_file": "server.py"}),
@@ -489,7 +489,7 @@ def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> N
         check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted | {"failing_step_known": None})
     # Expectations of another prompt, or none at all
     with pytest.raises(ValidationError):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"bug_proven": True})
+        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"problem_seen": True})
     with pytest.raises(ValidationError):
         check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {})
     with pytest.raises(ValidationError):
@@ -533,12 +533,12 @@ def test_a_wrong_saved_case_stops_the_dataset_from_loading(
         load_dataset(prompt_id, datasets_dir=tmp_path, limit=1)
 
 
-def test_a_misspelt_name_inside_a_saved_proof_or_case_stops_the_dataset_from_loading(tmp_path: Path) -> None:
+def test_a_misspelt_name_inside_a_saved_record_or_case_stops_the_dataset_from_loading(tmp_path: Path) -> None:
     good = load_dataset("classify_bug_diagnosis")[0]
     path = tmp_path / "classify_bug_diagnosis.jsonl"
-    proof = good.inputs["proof"]
-    assert isinstance(proof, dict)
-    path.write_text(_one_line(good, inputs=good.inputs | {"proof": proof | {"page_evidnce": {}}}), encoding="utf-8")
+    record = good.inputs["record"]
+    assert isinstance(record, dict)
+    path.write_text(_one_line(good, inputs=good.inputs | {"record": record | {"page_evidnce": {}}}), encoding="utf-8")
     with pytest.raises(ValueError, match="page_evidnce"):
         load_dataset("classify_bug_diagnosis", datasets_dir=tmp_path)
     path.write_text(json.dumps(good.model_dump() | {"tag": ["pair"]}), encoding="utf-8")

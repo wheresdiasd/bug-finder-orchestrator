@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from src.sandbox.container_entry import (
-    EXIT_BOUNDARY_BLOCKED,
+    EXIT_SETUP_BLOCKED,
     INTERACTIVE_CONTROLS_JS,
     MAX_ARIA_SNAPSHOT_CHARS,
     MAX_FAILED_REQUESTS,
@@ -66,9 +66,9 @@ class _FakePage:
         return self._controls
 
 
-def test_exit_boundary_blocked_constant() -> None:
-    """EXIT_BOUNDARY_BLOCKED is exposed with exit code 4."""
-    assert EXIT_BOUNDARY_BLOCKED == 4
+def test_exit_setup_blocked_constant() -> None:
+    """EXIT_SETUP_BLOCKED is exposed with exit code 4."""
+    assert EXIT_SETUP_BLOCKED == 4
 
 
 def test_evidence_js_checks_visibility_and_sorts_visible_alerts_first() -> None:

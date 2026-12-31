@@ -8,23 +8,21 @@ from pydantic import BaseModel, Field
 JsonObject = dict[str, object]
 
 
-class BoundaryType(str, Enum):
-    """Architectural boundaries crossed along a reported bug's execution path."""
+class SetupProblem(str, Enum):
+    """What in the setup, outside the website's own code, stopped a step."""
 
-    UI_TO_CLIENT = "ui_to_client"
-    CLIENT_TO_BACKEND = "client_to_backend"
     APP_TO_THIRD_PARTY = "app_to_third_party"
     APP_TO_ENVIRONMENT = "app_to_environment"
 
 
-class ReproOutcome(str, Enum):
-    """Strict reproduction outcomes mapped from container exit codes (0/1/2/3/4)."""
+class AttemptOutcome(str, Enum):
+    """Strict outcomes of one attempt, mapped from container exit codes (0/1/2/3/4)."""
 
     PASSED = "passed"
     ASSERTION_FAILED = "assertion_failed"
     SCRIPT_ERROR = "script_error"
     ENV_ERROR = "env_error"
-    BOUNDARY_BLOCKED = "boundary_blocked"
+    SETUP_BLOCKED = "setup_blocked"
 
 
 class PageEvidence(BaseModel):
@@ -44,10 +42,10 @@ def is_visible(entry: JsonObject) -> bool:
     return entry.get("visible", True) is True
 
 
-class ReproProof(BaseModel):
-    """Typed proof parsed from a single containerized Playwright attempt."""
+class BrowserRecord(BaseModel):
+    """What the browser did in a single containerized Playwright attempt."""
 
-    outcome: ReproOutcome
+    outcome: AttemptOutcome
     exit_code: int
     error: str | None = None
     attempt: int = Field(default=1, ge=1)
@@ -60,20 +58,20 @@ class ReproProof(BaseModel):
     page_evidence: PageEvidence | None = None
     failing_line: int | None = None
     failing_statement: str | None = None
-    blocking_boundary: BoundaryType | None = None
+    setup_problem: SetupProblem | None = None
 
     # A copy with a changed field is only made through the methods below, where the checker sees the
     # field's name and type. model_copy(update=...) takes any name and any value.
-    def numbered(self, attempt: int) -> "ReproProof":
-        """Return this proof as the result of the given attempt."""
+    def numbered(self, attempt: int) -> "BrowserRecord":
+        """Return this record as the result of the given attempt."""
         return self.model_copy(update={"attempt": attempt})
 
-    def with_outcome(self, outcome: ReproOutcome) -> "ReproProof":
-        """Return this proof with the outcome our own code decided on."""
+    def with_outcome(self, outcome: AttemptOutcome) -> "BrowserRecord":
+        """Return this record with the outcome our own code decided on."""
         return self.model_copy(update={"outcome": outcome})
 
-    def blocked_at(self, boundary: BoundaryType, error: str) -> "ReproProof":
-        """Return this proof as a setup problem at the given boundary."""
+    def blocked_by(self, problem: SetupProblem, error: str) -> "BrowserRecord":
+        """Return this record as stopped by the given setup problem."""
         return self.model_copy(
-            update={"outcome": ReproOutcome.BOUNDARY_BLOCKED, "blocking_boundary": boundary, "error": error}
+            update={"outcome": AttemptOutcome.SETUP_BLOCKED, "setup_problem": problem, "error": error}
         )

@@ -21,7 +21,7 @@ import pytest
 from src.sandbox import docker_runner, runner_client, runner_service, safe_results
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import ContainerResult, _run_with_heartbeat
-from src.sandbox.results import ReproOutcome
+from src.sandbox.results import AttemptOutcome
 from src.sandbox.script_validator import ValidatedScript
 
 
@@ -57,9 +57,9 @@ def test_linked_result_files_are_ignored(tmp_path: Path, name: str) -> None:
         (attempt / "artifacts" / name).symlink_to(secret)
         return SimpleNamespace(returncode=2, stdout="", stderr="plain error")
 
-    proof = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack)
-    assert "FAKE-KEY" not in proof.model_dump_json()
-    assert proof.failure_screenshot_path is None and proof.trace_path is None
+    record = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_attack)
+    assert "FAKE-KEY" not in record.model_dump_json()
+    assert record.failure_screenshot_path is None and record.trace_path is None
 
 
 def test_linked_artifacts_folder_is_ignored(tmp_path: Path) -> None:
@@ -182,15 +182,15 @@ def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv("BF_TARGET_URL", "http://127.0.0.1:5173/")
     run = runs / "0123456789ab"
     try:
-        proof = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT)
-        assert (proof.outcome, proof.failing_line) == (ReproOutcome.ASSERTION_FAILED, 3)
-        assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT).outcome == ReproOutcome.ENV_ERROR
+        record = run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT)
+        assert (record.outcome, record.failing_line) == (AttemptOutcome.ASSERTION_FAILED, 3)
+        assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_1", SCRIPT).outcome == AttemptOutcome.ENV_ERROR
         with pytest.raises(ValueError, match="only tests"):
             run_in_docker("http://example.com/", run / "attempt_3", SCRIPT)
     finally:
         server.shutdown()
         server.server_close()
-    assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", SCRIPT).outcome == ReproOutcome.ENV_ERROR
+    assert run_in_docker("http://127.0.0.1:5173/", run / "attempt_4", SCRIPT).outcome == AttemptOutcome.ENV_ERROR
 
 
 def test_tests_run_together_but_never_share_a_website_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,10 +302,10 @@ def test_strange_numbers_do_not_crash_a_run(tmp_path: Path, value: str) -> None:
         (attempt / "artifacts" / "result.json").write_text(body, encoding="utf-8")
         return SimpleNamespace(returncode=1, stdout="", stderr="e")
 
-    proof = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_fake)
-    assert proof.failing_line is None
-    assert len(proof.failing_statement or "") <= 2000
-    proof.model_dump_json()
+    record = run_in_docker("http://demo/", attempt, SCRIPT, run_cmd=_fake)
+    assert record.failing_line is None
+    assert len(record.failing_statement or "") <= 2000
+    record.model_dump_json()
 
 
 def test_each_folder_gets_its_own_docker_project(tmp_path: Path) -> None:

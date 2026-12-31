@@ -18,21 +18,21 @@ from pydantic import ValidationError
 from src.orchestrator import investigate
 from src.orchestrator.classify import run_classify
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import BugIntent, BugReportInput, RunStatus, StageName
 from src.orchestrator.stage2_schemas import (
+    Attempt,
     CodeCause,
     CodeQuote,
-    ConfirmedCause,
     DiagnosticReport,
+    QuoteCheckedCode,
     StageFailure,
     TriageTag,
-    WayResult,
 )
 from src.orchestrator.state import SharedState, create_initial_state
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.launch import build_docker_command
-from src.sandbox.results import ReproOutcome, ReproProof
+from src.sandbox.results import AttemptOutcome, BrowserRecord
 from src.sandbox.script_validator import InvalidScriptError, ValidatedScript
 
 ROOT = Path(__file__).parent.parent
@@ -48,10 +48,10 @@ def _state() -> SharedState:
     return state
 
 
-def _way(outcome: ReproOutcome = ReproOutcome.ASSERTION_FAILED, path: str = "r.py", script: str = "") -> WayResult:
-    proof = ReproProof(outcome=outcome, exit_code=1, repro_script_path=path, artifacts_dir="a")
-    failed = None if outcome == ReproOutcome.PASSED else 0
-    return WayResult(label="page", steps=["click pay"], failed_step=failed, script=script, proof=proof)
+def _way(outcome: AttemptOutcome = AttemptOutcome.ASSERTION_FAILED, path: str = "r.py", script: str = "") -> Attempt:
+    record = BrowserRecord(outcome=outcome, exit_code=1, repro_script_path=path, artifacts_dir="a")
+    failed = None if outcome == AttemptOutcome.PASSED else 0
+    return Attempt(label="page", steps=["click pay"], failed_step=failed, script=script, record=record)
 
 
 def _judge(**changes: Any) -> DiagnosticReport:
@@ -59,7 +59,7 @@ def _judge(**changes: Any) -> DiagnosticReport:
     return DiagnosticReport(**answer | changes)
 
 
-CAUSE = ConfirmedCause(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
+CHECKED_CODE = QuoteCheckedCode(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 
 
 @pytest.mark.parametrize("name", ["bug-finder", "runner", "website"])
@@ -219,21 +219,21 @@ def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> 
     way = _way()
     steps = ["open page", "click pay"]
     for inside in (None, 0, 1):
-        assert WayResult(label="page", steps=steps, failed_step=inside, script="", proof=way.proof).failed_step == inside
+        assert Attempt(label="page", steps=steps, failed_step=inside, script="", record=way.record).failed_step == inside
     with pytest.raises(ValidationError, match="failed_step must be the position of one of the steps"):
-        WayResult(label="page", steps=steps, failed_step=failed_step, script="", proof=way.proof)
+        Attempt(label="page", steps=steps, failed_step=failed_step, script="", record=way.record)
 
 
 def test_only_the_sandbox_says_which_script_ran() -> None:
-    """The fixer will rerun this script as proof, so the model must not be able to choose it."""
+    """A later fix step would rerun this script, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
-    result = Stage2Result(ways=[_way(ReproOutcome.PASSED, "ok.py"), _way(path="real.py")], diagnosis=_judge(), cause=CAUSE)
-    assert result.repro_script_path == "real.py" and result.proceed_to_stage3 is True
-    assert Stage2Result(diagnosis=_judge(), cause=CAUSE).proceed_to_stage3 is False, "no proof, no fix"
+    result = RunResult(ways=[_way(AttemptOutcome.PASSED, "ok.py"), _way(path="real.py")], opinion=_judge(), suspected_code=CHECKED_CODE)
+    assert result.repro_script_path == "real.py" and result.stop_reason is None
+    assert RunResult(opinion=_judge(), suspected_code=CHECKED_CODE).stop_reason == "nothing_was_run", "nothing ran, so no fix"
 
 
-def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[int]:
-    """Lines that use ConfirmedCause as more than a type. Inside the function `quote_check` it may be built."""
+def _unchecked_code_uses(source: str, quote_check: str | None = None) -> list[int]:
+    """Lines that use QuoteCheckedCode as more than a type. Inside the function `quote_check` it may be built."""
     tree = ast.parse(source)
     allowed: set[int] = set()
     for node in ast.walk(tree):
@@ -249,58 +249,57 @@ def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[i
     names = [
         n
         for n in ast.walk(tree)
-        if (isinstance(n, ast.Name) and n.id == "ConfirmedCause" or isinstance(n, ast.Attribute) and n.attr == "ConfirmedCause")
+        if (isinstance(n, ast.Name) and n.id == "QuoteCheckedCode" or isinstance(n, ast.Attribute) and n.attr == "QuoteCheckedCode")
         and id(n) not in allowed
     ]
-    renamed = [n for n in ast.walk(tree) if isinstance(n, ast.alias) and n.name == "ConfirmedCause" and n.asname]
+    renamed = [n for n in ast.walk(tree) if isinstance(n, ast.alias) and n.name == "QuoteCheckedCode" and n.asname]
     return sorted(node.lineno for node in names + renamed)
 
 
-def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
-    """Gate 2 names guilty files from a ConfirmedCause, so a model's own answer must never become one."""
+def test_only_the_quote_check_builds_quote_checked_code() -> None:
+    """Gate 2 names suspected files from a QuoteCheckedCode, so a model's own answer must never become one."""
     for folder in ("src", "prompt_checks"):
         for path in sorted((ROOT / folder).rglob("*.py")):
-            in_check = "_confirmed" if path.name == "investigate.py" else None
-            lines = _unchecked_cause_uses(path.read_text(encoding="utf-8"), in_check)
-            assert not lines, f"{path}: lines {lines} use ConfirmedCause outside the quote check"
+            in_check = "_quote_checked" if path.name == "investigate.py" else None
+            lines = _unchecked_code_uses(path.read_text(encoding="utf-8"), in_check)
+            assert not lines, f"{path}: lines {lines} use QuoteCheckedCode outside the quote check"
     with pytest.raises(ValidationError):
-        Stage2Result(ways=[_way()], diagnosis=_judge(), cause=CodeCause(causes=CAUSE.causes))
+        RunResult(ways=[_way()], opinion=_judge(), suspected_code=CodeCause(causes=CHECKED_CODE.causes))
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        "x = ConfirmedCause(causes=[])",
-        "x = ConfirmedCause.model_validate(answer)",
-        "x = ConfirmedCause.model_construct(causes=[])",
-        "make = ConfirmedCause",
-        "from src.orchestrator import stage2_schemas as sc\nx = sc.ConfirmedCause(causes=[])",
-        "import src.orchestrator.stage2_schemas\nmake = src.orchestrator.stage2_schemas.ConfirmedCause",
-        "from src.orchestrator.stage2_schemas import ConfirmedCause as C",
-        "class Mine(ConfirmedCause): ...",
-        "def f() -> ConfirmedCause:\n    return ConfirmedCause()",
+        "x = QuoteCheckedCode(causes=[])",
+        "x = QuoteCheckedCode.model_validate(answer)",
+        "x = QuoteCheckedCode.model_construct(causes=[])",
+        "make = QuoteCheckedCode",
+        "from src.orchestrator import stage2_schemas as sc\nx = sc.QuoteCheckedCode(causes=[])",
+        "import src.orchestrator.stage2_schemas\nmake = src.orchestrator.stage2_schemas.QuoteCheckedCode",
+        "from src.orchestrator.stage2_schemas import QuoteCheckedCode as C",
+        "class Mine(QuoteCheckedCode): ...",
+        "def f() -> QuoteCheckedCode:\n    return QuoteCheckedCode()",
     ],
 )
-def test_the_confirmed_cause_check_catches_every_form(source: str) -> None:
-    assert _unchecked_cause_uses(source)
-    assert not _unchecked_cause_uses("def f(c: ConfirmedCause) -> ConfirmedCause | None:\n    x: ConfirmedCause = c\n    return x")
-    assert not _unchecked_cause_uses("def f(c: sc.ConfirmedCause) -> sc.ConfirmedCause | None:\n    x: sc.ConfirmedCause = c\n    return x")
+def test_the_quote_checked_code_check_catches_every_form(source: str) -> None:
+    assert _unchecked_code_uses(source)
+    assert not _unchecked_code_uses("def f(c: QuoteCheckedCode) -> QuoteCheckedCode | None:\n    x: QuoteCheckedCode = c\n    return x")
+    assert not _unchecked_code_uses("def f(c: sc.QuoteCheckedCode) -> sc.QuoteCheckedCode | None:\n    x: sc.QuoteCheckedCode = c\n    return x")
 
 
 @pytest.mark.parametrize(
     "decision",
     [
-        {"proceed_to_stage3": True},
         {"status": "complete"},
-        {"bug_proven": True},
-        {"guilty_files": ["a.js"]},
+        {"problem_seen": True},
+        {"suspected_files": ["a.js"]},
         {"stop_reason": None},
         {"rounds_tried": {"round_1": ["x"]}},
     ],
 )
 def test_a_decision_cannot_be_passed_in(decision: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        Stage2Result(ways=[_way()], diagnosis=_judge(), **decision)
+        RunResult(ways=[_way()], opinion=_judge(), **decision)
 
 
 @pytest.mark.parametrize(
@@ -315,9 +314,8 @@ def test_stage_error_never_looks_like_full_success(
     stage: StageName, expected_reason: str
 ) -> None:
     failure = StageFailure(stage=stage, error_type="ModelRateLimitError", error="429")
-    result = Stage2Result(ways=[_way()], diagnosis=_judge(), cause=CAUSE, stage_error=failure)
+    result = RunResult(ways=[_way()], opinion=_judge(), suspected_code=CHECKED_CODE, stage_error=failure)
     assert result.stop_reason == expected_reason
-    assert result.proceed_to_stage3 is False
     assert result.status == RunStatus.FAILED
     assert result.wrong_steps_because is None
 
@@ -359,30 +357,30 @@ def test_event_log_hides_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(
-    ("outcome", "judged", "cause", "reason"),
+    ("outcome", "judged", "code", "reason"),
     [
-        (None, _judge(), CAUSE, "nothing_was_run"),
-        (ReproOutcome.PASSED, _judge(), CAUSE, "not_reproduced"),
-        (ReproOutcome.BOUNDARY_BLOCKED, _judge(), CAUSE, "setup_problem"),
-        (ReproOutcome.SCRIPT_ERROR, _judge(), CAUSE, "could_not_test"),
-        (ReproOutcome.ENV_ERROR, _judge(), CAUSE, "could_not_test"),
-        (ReproOutcome.ASSERTION_FAILED, None, CAUSE, "not_judged"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="config_env"), CAUSE, "setup_problem"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="infra_dependency"), CAUSE, "setup_problem"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(proof_match="different_failure"), CAUSE, "proof_does_not_match_report"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(proof_match="unclear"), CAUSE, "proof_does_not_match_report"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(triage_tag="other"), CAUSE, "not_a_code_bug"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(), None, "code_not_found"),
-        (ReproOutcome.ASSERTION_FAILED, _judge(), CAUSE, None),
+        (None, _judge(), CHECKED_CODE, "nothing_was_run"),
+        (AttemptOutcome.PASSED, _judge(), CHECKED_CODE, "problem_not_seen"),
+        (AttemptOutcome.SETUP_BLOCKED, _judge(), CHECKED_CODE, "setup_problem"),
+        (AttemptOutcome.SCRIPT_ERROR, _judge(), CHECKED_CODE, "could_not_test"),
+        (AttemptOutcome.ENV_ERROR, _judge(), CHECKED_CODE, "could_not_test"),
+        (AttemptOutcome.ASSERTION_FAILED, None, CHECKED_CODE, "not_judged"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="config_env"), CHECKED_CODE, "setup_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="infra_dependency"), CHECKED_CODE, "setup_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="different_failure"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(proof_match="unclear"), CHECKED_CODE, "different_problem"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(triage_tag="other"), CHECKED_CODE, "not_a_code_bug"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(), None, "code_not_found"),
+        (AttemptOutcome.ASSERTION_FAILED, _judge(), CHECKED_CODE, None),
     ],
 )
 def test_gate_2_gives_one_reason_to_stop(
-    outcome: ReproOutcome | None, judged: DiagnosticReport | None, cause: CodeCause | None, reason: str | None
+    outcome: AttemptOutcome | None, judged: DiagnosticReport | None, code: CodeCause | None, reason: str | None
 ) -> None:
-    result = Stage2Result(ways=[_way(outcome)] if outcome else [], diagnosis=judged, cause=cause)
+    result = RunResult(ways=[_way(outcome)] if outcome else [], opinion=judged, suspected_code=code)
     assert result.stop_reason == reason
-    assert result.proceed_to_stage3 is (reason is None)
-    assert result.bug_proven is (reason in (None, "code_not_found"))
+    assert (result.status == RunStatus.COMPLETE) is (reason is None)
+    assert result.problem_seen is (reason in (None, "code_not_found"))
 
 
 @pytest.mark.parametrize(
@@ -407,7 +405,7 @@ def test_classifier_sees_the_script_that_failed() -> None:
         seen.extend(messages)
         return _judge()
 
-    ways = [_way(ReproOutcome.PASSED, script="WORKING SCRIPT"), _way(script="FAILED SCRIPT")]
+    ways = [_way(AttemptOutcome.PASSED, script="WORKING SCRIPT"), _way(script="FAILED SCRIPT")]
     model = SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=_answer))
     run_classify(_state(), ways, model=model)
     assert "FAILED SCRIPT" in seen[1].content and "WORKING SCRIPT" not in seen[1].content

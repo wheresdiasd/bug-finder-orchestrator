@@ -5,9 +5,9 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 | I want to | Go to |
 |---|---|
 | Add a field to an AI answer | [AI answer](#add-a-field-to-an-ai-answer) |
-| Add a field to a browser result | [Browser result](#add-a-field-to-a-browser-result) |
+| Add a field to a browser record | [Browser record](#add-a-field-to-a-browser-record) |
 | Add a field to the runner's request or reply | [Runner](#add-a-field-to-the-runners-request-or-reply) |
-| Add a field to the final result | [Final result](#add-a-field-to-the-final-result) |
+| Add a field to the result | [Result](#add-a-field-to-the-result) |
 | Add a step action | [Step action](#add-a-step-action) |
 | Add a stop reason | [Stop reason](#add-a-stop-reason) |
 | Add or edit a prompt | [Prompt](#add-or-edit-a-prompt) |
@@ -43,12 +43,12 @@ The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#p
 
 Steps 2 to 4 are only for a field without a default.
 
-## Add a field to a browser result
+## Add a field to a browser record
 
 | # | Do | Where | If you forget |
 |---|---|---|---|
 | 1 | Write the key | `container_entry.py` | |
-| 2 | Add the field, with a default | `PageEvidence` or `ReproProof` | A test names the key |
+| 2 | Add the field, with a default | `PageEvidence` or `BrowserRecord` | A test names the key |
 | 3 | For `result.json`, read the key | `_read_result_metadata` | **Nothing** |
 | 4 | Add the key to the comparison | `test_the_reader_takes_everything_the_browser_container_writes` | That test |
 | 5 | Show it to the AI | `stage2_prompts.py` | **Nothing** |
@@ -66,12 +66,12 @@ Steps 2 to 4 are only for a field without a default.
 | 5 | For a reply, add it to `GOOD` and every `ContainerResult(...)` | `tests/` | The test file does not load |
 | 6 | Build the images, then start the website again | `./bf build`, `./bf start <website-branch>` | **Nothing** |
 
-## Add a field to the final result
+## Add a field to the result
 
 | # | Do | Where | If you forget |
 |---|---|---|---|
-| 1 | Add evidence as a field, or a decision as a `@computed_field` | `Stage2Result`, in `gates.py` | |
-| 2 | To set it later, add a method beside `with_cause` | `gates.py` | A test refuses `model_copy` elsewhere |
+| 1 | Add evidence as a field, or a decision as a `@computed_field` | `RunResult`, in `gates.py` | |
+| 2 | To set it later, add a method beside `with_suspected_code` | `gates.py` | A test refuses `model_copy` elsewhere |
 | 3 | List that method in `COPIES` | `tests/test_type_contracts.py` | A test names the method |
 | 4 | Add the printed key | `test_successful_output_matches_base_keys` | That test |
 | 5 | Update the example and the wiki | `README.md` | **Nothing** |
@@ -89,7 +89,7 @@ Steps 2 to 4 are only for a field without a default.
 | 7 | Test it | `test_each_step_is_one_line_of_the_test` and `test_text_from_a_report_cannot_become_code` | **Nothing** |
 | 8 | Run the paid prompt checks | `plan_page_steps` | **Nothing** |
 
-`repr()` in step 2 stops text from a report from becoming code.
+`repr()` in step 2 stops text from a bug report from becoming code.
 
 ## Add a stop reason
 
@@ -129,18 +129,18 @@ For a new AI task, also do this:
 Add a small program to `CASES` in `tests/test_type_contracts.py`. Mark each line that mypy must reject, and put the correct version beside it.
 
 ```python
-"a_way_result_names_its_proof": """
-from src.orchestrator.stage2_schemas import WayResult
+"an_attempt_names_its_record": """
+from src.orchestrator.stage2_schemas import Attempt
 
-def wrong(way: WayResult) -> str:
-	return way.proof.outcom.value  # rejected: attr-defined
+def wrong(way: Attempt) -> str:
+	return way.record.outcom.value  # rejected: attr-defined
 
-def right(way: WayResult) -> str:
-	return way.proof.outcome.value
+def right(way: Attempt) -> str:
+	return way.record.outcome.value
 """,
 ```
 
-Run it with `uv run pytest -q tests/test_type_contracts.py -k a_way_result`.
+Run it with `uv run pytest -q tests/test_type_contracts.py -k an_attempt`.
 
 ## When mypy complains
 

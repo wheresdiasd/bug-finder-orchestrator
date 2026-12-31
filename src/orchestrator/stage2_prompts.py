@@ -6,9 +6,9 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from src.orchestrator.gates import Stage2Result
+from src.orchestrator.gates import RunResult
 from src.orchestrator.schemas import BugIntent
-from src.orchestrator.stage2_schemas import DiagnosticReport, WayResult
+from src.orchestrator.stage2_schemas import Attempt, DiagnosticReport
 from src.sandbox.results import PageEvidence, is_visible
 
 INVESTIGATE_SUMMARIZE_INSTRUCTION = (
@@ -79,14 +79,14 @@ def _format_page_evidence(evidence: PageEvidence | None) -> str:
     return "\n".join(lines)
 
 
-def _what_failed(shown: WayResult) -> str:
-    proof = shown.proof
-    parts = [shown.describe(), f"Error:\n{_truncate(proof.error or '(none)', _MAX_ERROR_CHARS)}"]
-    if proof.console_errors:
-        parts.append(f"Console errors:\n{json.dumps(proof.console_errors[:10], ensure_ascii=False)}")
-    if proof.network_errors:
-        parts.append(f"Failed network calls:\n{json.dumps(proof.network_errors[:10], ensure_ascii=False)}")
-    if page := _format_page_evidence(proof.page_evidence):
+def _what_failed(shown: Attempt) -> str:
+    record = shown.record
+    parts = [shown.describe(), f"Error:\n{_truncate(record.error or '(none)', _MAX_ERROR_CHARS)}"]
+    if record.console_errors:
+        parts.append(f"Console errors:\n{json.dumps(record.console_errors[:10], ensure_ascii=False)}")
+    if record.network_errors:
+        parts.append(f"Failed network calls:\n{json.dumps(record.network_errors[:10], ensure_ascii=False)}")
+    if page := _format_page_evidence(record.page_evidence):
         parts.append(f"The page after the step failed:\n{page}")
     return "\n\n".join(parts)
 
@@ -108,7 +108,7 @@ def build_page_plan_messages(
     intent: BugIntent,
     feature_map: str,
     *,
-    rejected: Stage2Result | None = None,
+    rejected: RunResult | None = None,
     problem: str | None = None,
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to plan the page steps, or to correct a plan that was wrong."""
@@ -128,14 +128,14 @@ def build_page_plan_messages(
 
 
 def build_investigate_user_message(
-    intent: BugIntent, shown: WayResult, diagnosis: DiagnosticReport, tried: list[str], *, max_turns: int
+    intent: BugIntent, shown: Attempt, opinion: DiagnosticReport, tried: list[str], *, max_turns: int
 ) -> HumanMessage:
     """Tell the read-only search agent which step failed and what the page showed."""
     parts = [
         f"BugIntent:\n{intent.model_dump_json(indent=2)}",
         "Every way into the feature that was tried in a real browser:\n" + "\n".join(tried),
         f"Find the code behind this failure:\n{_what_failed(shown)}",
-        f"What the reviewer saw:\n{diagnosis.evidence_summary}",
+        f"What the reviewer saw:\n{opinion.evidence_summary}",
         REPO_PATH_NOTE,
         f"Search budget: at most {max_turns} turns. Open several files in one turn.",
     ]
@@ -143,7 +143,7 @@ def build_investigate_user_message(
 
 
 def build_classify_diagnosis_messages(
-    system_prompt: str, report_text: str, intent: BugIntent, feature_map: str, tried: list[str], shown: WayResult
+    system_prompt: str, report_text: str, intent: BugIntent, feature_map: str, tried: list[str], shown: Attempt
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to judge whether the failed step is the reported bug."""
     parts = [
@@ -151,7 +151,7 @@ def build_classify_diagnosis_messages(
         _report(report_text, intent),
         "Every way that was tried:\n" + "\n".join(tried),
         f"The browser test that failed:\n{shown.script}",
-        f"Failed line: {shown.proof.failing_statement}",
+        f"Failed line: {shown.record.failing_statement}",
         f"What failed:\n{_what_failed(shown)}",
     ]
     return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
