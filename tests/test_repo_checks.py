@@ -1,6 +1,7 @@
 """Checks of the repository itself: one command runs everything, and no check is left for someone to remember."""
 
 import importlib.util
+import ipaddress
 import re
 import subprocess
 from pathlib import Path
@@ -39,3 +40,47 @@ def test_every_skill_script_is_run_by_a_test() -> None:
     assert MODEL_CHECK in scripts, "the test must find the scripts it compares"
     unused = [name for name in scripts if not re.search(rf"[\"/]{re.escape(Path(name).name)}\"", tests)]
     assert not unused, f"run {unused} from a test in tests/, or delete it"
+
+
+# A home folder, a server's name at our host, or an address on the internet. The parts keep this file from matching itself.
+PRIVATE = re.compile(r"/(?:home|Users)/\w[\w.-]*/|[\w-]+\.hstgr\.(?:cloud|io)|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+
+
+def _private_details(text: str) -> list[str]:
+    found = PRIVATE.findall(text)
+    return [item for item in found if not re.fullmatch(r"[\d.]+", item) or _is_public_address(item)]
+
+
+def _is_public_address(item: str) -> bool:
+    try:
+        return ipaddress.ip_address(item).is_global
+    except ValueError:
+        return False
+
+
+def test_no_file_names_a_private_folder_or_server() -> None:
+    """This repository is public. Docs named our server and home folders twice, and both times they were removed later."""
+    done = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True)
+    findings: list[str] = []
+    for name in filter(None, done.stdout.split("\0")):
+        path = ROOT / name
+        if not path.is_file() or name == "uv.lock":
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            findings += [f"{name}:{number}: {item}" for item in _private_details(line)]
+    assert not findings, "use $HOME or a path from the repository's root, and leave out servers:\n" + "\n".join(findings)
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("saved in /" + "home/dev/.local/share", True),
+        ("open /" + "Users/someone/notes", True),
+        ("runs on srv1." + "hstgr.cloud", True),
+        ("ssh to 8.8." + "8.8 first", True),
+        ("saved in $HOME/.local/share", False),
+        ("the site at http://127.0.0.1:5173/ and version 1.2.3", False),
+    ],
+)
+def test_the_private_details_check_finds_each_kind(text: str, hidden: bool) -> None:
+    assert bool(_private_details(text)) is hidden
