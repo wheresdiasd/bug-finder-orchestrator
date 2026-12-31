@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mini Waitlist</title>
+  </head>
+  <body>
+    <main>
+      <h1 data-testid="hero-heading">Mini Waitlist</h1>
+      <p>Sign up to get early access.</p>
+      <button type="button" data-testid="join-btn">Join the waitlist</button>
+
+      <div role="dialog" aria-label="Waitlist signup" data-testid="join-dialog" hidden>
+        <h2>Waitlist signup</h2>
+        <label for="join-email">Email</label>
+        <input id="join-email" type="email" data-testid="join-email" placeholder="you@example.com" />
+      </div>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
