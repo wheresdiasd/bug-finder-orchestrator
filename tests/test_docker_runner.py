@@ -40,6 +40,7 @@ def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_pat
     assert "--network" in cmd and cmd[cmd.index("--network") + 1] == "run-net-1"
     assert "--network=host" not in cmd
     assert not any(".env" in arg or "OPENAI_API_KEY" in arg for arg in cmd)
+    assert not any("BF_TURNSTILE_STAND_IN" in arg for arg in cmd)
 
     with pytest.raises(ValueError, match="--network=host"):
         build_docker_command("http://app:8000/", tmp_path, docker_network="host")

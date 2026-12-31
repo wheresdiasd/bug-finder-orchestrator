@@ -96,6 +96,7 @@ def test_pipes_and_oversized_files_are_safe(tmp_path: Path, monkeypatch: pytest.
         _request(network="host"),
         _request(target_url="http://example.com"),
         _request(attempt_dir="/etc"),
+        _request(turnstile_stand_in=True),
         _request(action="exec"),
         _request(action="save"),
         _request(run_id="../../etc"),
@@ -130,6 +131,7 @@ def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.M
     assert cmd[-3:] == ["http://127.0.0.1:5173/", "/work/repro.py", "/work/artifacts"]
     assert cmd[cmd.index("--network") + 1] == "container:site-1"
     assert cmd[cmd.index("-v") + 1] == f"{tmp_path}/0123456789ab/attempt_1:/work:rw"
+    assert not any("BF_TURNSTILE_STAND_IN" in arg for arg in cmd)
     with pytest.raises(runner_service.Refused, match="already exists"):
         runner_service.handle_request(_request(), settings, _free())
 
