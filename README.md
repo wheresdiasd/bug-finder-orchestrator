@@ -1,12 +1,12 @@
 # Bug finder
 
-You give the bug finder a bug report in plain words and a copy of a website. It tries the reported feature in a real browser. If a step fails and that step is the reported bug, it names the files and lines that cause it.
+You give the bug finder a bug report in plain words and a website's code. It starts a test site from that code and tries the reported feature in a real browser. If a step fails and that step is the reported bug, it names the files and lines it suspects.
 
 It does not fix the bug yet. The website container is also built for one website, so [another website needs its own](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries#container-settings).
 
-![Five steps in a row: read the report, plan steps, try them in a browser, judge a failed step, and find the code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png)
+![Five steps in a row: read the report, plan steps, try them in a browser, give an opinion on a failed step, and find the code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png)
 
-The AI plans steps and judges results, but it never clicks anything. Plain code does the steps and decides whether a run continues. The code is deterministic, but the AI is not, so the same report can get a different answer in another run.
+The AI plans steps and gives opinions on failed ones, but it never clicks anything. Plain code does the steps and decides whether a run continues. The code is deterministic, but the AI is not, so the same report can get a different answer in another run.
 
 ## Quick start
 
@@ -25,17 +25,17 @@ You need:
 
 `./bf run` costs money, because it calls paid AI models. One measured run cost about $0.06. The other three commands are free.
 
-On a computer with less than 16 GB of memory, [start fewer website copies](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings).
+On a computer with less than 16 GB of memory, [start fewer test sites](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings).
 
 ### What you get
 
-`./bf run` prints a JSON answer. This is a shortened real one, for a report that said only that joining the waitlist does not work:
+`./bf run` prints a JSON answer. This is a real one, shortened and shown with today's names, for a bug report that said only that joining the waitlist does not work:
 
 ```json
 {
   "run_id": "6f90d8947e2d",
   "stage2": {
-    "cause": {
+    "suspected_code": {
       "causes": [
         {
           "file": "src/JourneyNavigation.tsx",
@@ -47,14 +47,14 @@ On a computer with less than 16 GB of memory, [start fewer website copies](https
       "hero button: every step worked (...)",
       "header button: FAILED at 'see waitlist-email'. Steps that worked before it: click waitlist-open-header"
     ],
-    "guilty_files": ["src/JourneyNavigation.tsx"],
-    "bug_proven": true,
+    "suspected_files": ["src/JourneyNavigation.tsx"],
+    "problem_seen": true,
     "stop_reason": null
   }
 }
 ```
 
-Read `stop_reason` first. `null` means that the bug was proven and its code was found. [How a run can end](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works#how-a-run-can-end) explains every other value.
+Read `stop_reason` first. `null` means that the problem was seen and suspected code was found. A checked quote is not proof of the cause. [How a run can end](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works#how-a-run-can-end) explains every other value.
 
 [Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app) explains the settings, the logs and the common errors.
 

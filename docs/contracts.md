@@ -2,7 +2,22 @@
 
 What each part of the bug finder hands to the next. To change something here, use [Change a contract](change-a-contract.md).
 
-## One proven bug, from report to result
+## Words we use
+
+| Word | What it means |
+|---|---|
+| Bug report | What a person told us is wrong. We never call our own output a report |
+| Run | Everything done for one bug report, from start to result |
+| Test site | The website we start to try things on. Today it differs from the site visitors use |
+| Check | Browser steps that end with what should happen |
+| Attempt | One time we tried a check. It records what the browser did |
+| Opinion | What the AI thinks about a step that failed |
+| Suspected code | The lines the AI thinks are wrong. Code only checks that the quoted lines exist |
+| Result | What a run tells the person at the end |
+
+We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today. The AI still reads a few older names, such as `DiagnosticReport` and `proof_match`.
+
+## One bug report, from start to result
 
 Each arrow names the type that is handed over.
 
@@ -10,13 +25,13 @@ Each arrow names the type that is handed over.
 flowchart TD
     report(["Bug report"]) -->|BugReportInput| read["Understand the report"]
     read -->|BugIntent| plan["Plan the page steps"]
-    plan -->|PagePlan| write["Write the browser test"]
+    plan -->|PagePlan| write["Write the check"]
     write -->|ValidatedScript| run["Run it in the sandbox"]
-    run -->|"ReproProof, inside a WayResult"| judge["Judge the failed step"]
+    run -->|"BrowserRecord, inside an Attempt"| judge["Give an opinion on the failed step"]
     judge -->|DiagnosticReport| search["Search the code"]
     search -->|CodeCause| quotes["Look up every quote in its file"]
-    quotes -->|ConfirmedCause| gate["Decide"]
-    gate -->|Stage2Result| out(["Printed JSON"])
+    quotes -->|QuoteCheckedCode| gate["Decide"]
+    gate -->|RunResult| out(["Printed JSON"])
 
     classDef ai fill:#6d28d9,stroke:#4c1d95,color:#ffffff
     classDef code fill:#047857,stroke:#064e3b,color:#ffffff
@@ -37,12 +52,12 @@ mypy reads the code without running it and reports a value of the wrong kind. py
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
 | `BugIntent` | AI | `ask` | The command stops |
 | `PagePlan` | AI | `ask`, then `plan_problem` | The AI gets one more try |
-| `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The test never runs |
-| `ReproProof` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken test gives `env_error`, never a bug |
+| `ValidatedScript` | [page_steps.py](../src/orchestrator/page_steps.py) | The safety rules in [script_validator.py](../src/sandbox/script_validator.py) | The check never runs |
+| `BrowserRecord` | [docker_runner.py](../src/sandbox/docker_runner.py) | pydantic | A broken check gives `env_error`, never a bug |
 | `DiagnosticReport` | AI | `ask` | The stage fails |
-| `CodeCause` | AI | `_confirmed`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
-| `ConfirmedCause` | `_confirmed` | mypy: no other type fits in the result | The run stops with `code_not_found` |
-| `Stage2Result` | [gates.py](../src/orchestrator/gates.py) | It calculates every decision itself | A decision passed in is refused |
+| `CodeCause` | AI | `_quote_checked`, in [investigate.py](../src/orchestrator/investigate.py) | The AI gets one more try |
+| `QuoteCheckedCode` | `_quote_checked` | mypy: no other type fits in the result | The run stops with `code_not_found` |
+| `RunResult` | [gates.py](../src/orchestrator/gates.py) | It calculates every decision itself | A decision passed in is refused |
 
 `ask`, in [models.py](../src/orchestrator/models.py), is the only way in for an AI answer.
 
@@ -120,7 +135,7 @@ sequenceDiagram
         B-->>R: exit code and output
         R-->>A: ContainerResult (exit_code, stdout, stderr, timeout_error)
     end
-    A->>A: builds the ReproProof
+    A->>A: builds the BrowserRecord
 ```
 
 - The browser container is not trusted. A missing or odd evidence file counts as empty.
@@ -129,15 +144,15 @@ sequenceDiagram
 ```mermaid
 classDiagram
     direction LR
-    class WayResult {
+    class Attempt {
         label: text
         steps: list of text
         failed_step: position or none
         script: text
-        proof: ReproProof
+        record: BrowserRecord
     }
-    class ReproProof {
-        outcome: ReproOutcome
+    class BrowserRecord {
+        outcome: AttemptOutcome
         exit_code: number
         error: text or none
         attempt: number
@@ -150,7 +165,7 @@ classDiagram
         page_evidence: PageEvidence or none
         failing_line: number or none
         failing_statement: text or none
-        blocking_boundary: BoundaryType or none
+        setup_problem: SetupProblem or none
     }
     class PageEvidence {
         page_url: text or none
@@ -161,32 +176,32 @@ classDiagram
         failed_requests: list
         network_responses: list
     }
-    WayResult --> ReproProof
-    ReproProof --> PageEvidence
+    Attempt --> BrowserRecord
+    BrowserRecord --> PageEvidence
 ```
 
 ## Why a run stops
 
-`Stage2Result` asks these questions in order. The first "no" is the `stop_reason`.
+`RunResult` asks these questions in order. The first "no" is the `stop_reason`.
 
 ```mermaid
 flowchart TD
     a["Did every stage finish?"] -->|no| a1["reproduce_failed<br>classify_failed<br>code_search_failed"]
-    a -->|yes| b["Did a browser test run?"]
+    a -->|yes| b["Did a check run?"]
     b -->|no| b1["nothing_was_run"]
     b -->|yes| c["Did a step fail?"]
-    c -->|"no, all worked"| c1["not_reproduced"]
+    c -->|"no, all worked"| c1["problem_not_seen"]
     c -->|"no, setup is broken"| c2["setup_problem"]
-    c -->|"no, the test broke"| c3["could_not_test"]
-    c -->|yes| d["Was it judged?"]
+    c -->|"no, the check broke"| c3["could_not_test"]
+    c -->|yes| d["Is there an opinion?"]
     d -->|no| d1["not_judged"]
     d -->|yes| e["Is the setup fine?"]
     e -->|no| c2
     e -->|yes| f["Is it the reported bug?"]
-    f -->|no| f1["proof_does_not_match_report"]
+    f -->|no| f1["different_problem"]
     f -->|yes| g["Is it a bug in the code?"]
     g -->|no| g1["not_a_code_bug"]
-    g -->|yes| h["Bug proven. Was a quote confirmed?"]
+    g -->|yes| h["Problem seen. Is the quoted line in its file?"]
     h -->|no| h1["code_not_found"]
     h -->|yes| ok(["no stop reason"])
 
@@ -232,8 +247,8 @@ flowchart TD
 
 - **An intent is there.** mypy accepts a Stage 2 call without one. It raises `ValueError` when it runs.
 - **An evidence key is spelled right.** `entry.get("visble")` passes mypy and finds nothing.
-- **A confirmed quote is the cause.** The check proves only that the line is in the file.
-- **A `RunId` or `ConfirmedCause` was checked.** Code can still build one by hand. A test refuses that for `ConfirmedCause`.
+- **A checked quote is the cause.** The quote check proves only that the line is in the file.
+- **A `RunId` or `QuoteCheckedCode` was checked.** Code can still build one by hand. A test refuses that for `QuoteCheckedCode`.
 - **The tests are typed.** mypy does not read `tests/`.
 
 ## Where mypy takes a value on trust

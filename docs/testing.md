@@ -16,7 +16,7 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 
 **Integration tests** check that the pieces work together. The mocked model answers in the format our code expects from the real one. Whether the real one gives good answers is for the [prompt checks](#scoring-the-ai).
 
-- Example: the mocked model plans the steps and the mocked browser says they all worked. The run must end with "not reproduced", without calling the model again.
+- Example: the mocked model plans the steps and the mocked browser says they all worked. The run must end with "problem not seen", without calling the model again.
 
 **Safety tests** check that nobody has loosened the limits on what the app can reach. If one fails, fix your change, not the test.
 
@@ -29,7 +29,7 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 **Browser and Docker tests** use a real browser and real containers. A mocked browser only does what we tell it to, so it can't show that the real one opens the page, clicks, and saves a screenshot. They can fail on a slow computer, so try again first.
 
 - Browser example: a real browser types `SAVE20` in the [demo shop](#demo-shop). The total must become $80 but doesn't, so the failure must be saved with a screenshot and the server error.
-- Docker example: two bug finders run on one computer and one stops. The other one's browser test must keep running.
+- Docker example: two bug finders run on one computer and one stops. The other one's check must keep running.
 
 ## Scoring the AI
 

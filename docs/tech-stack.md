@@ -29,7 +29,7 @@ Each AI task looks for its model in this order: its own setting, its tier's sett
 | Read the report | `EXTRACT_INTENT_MODEL` | `TRIAGE_MODEL` |
 | Read a report with a screenshot | None | `VISION_MODEL` |
 | Plan the page steps | `REPRODUCE_MODEL` | `TRIAGE_MODEL` |
-| Judge the failed step | `CLASSIFY_MODEL` | `TRIAGE_MODEL` |
+| Opinion on the failed step | `CLASSIFY_MODEL` | `TRIAGE_MODEL` |
 | Find the code | `INVESTIGATE_MODEL` | `TRIAGE_MODEL` |
 
 With a screenshot, `VISION_MODEL` replaces `EXTRACT_INTENT_MODEL`. No task uses `CODING_MODEL` yet, because it is for the fix stage.
