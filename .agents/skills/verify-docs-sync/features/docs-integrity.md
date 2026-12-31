@@ -5,7 +5,7 @@ Docs integrity ensures the README and the current technical pages link only to r
 ## Sub-features
 
 - `relative-links-and-anchors` confirms every relative markdown link in those pages resolves to an existing file and matching GFM heading anchor.
-- `stale-terms` rejects `\brunner\.py\b`, `repro_checkout\.py`, `srv2261724\.hstgr\.cloud`, `repro_exec\.py`, `STEP_HANDLERS`, and `v1\.58\.0` anywhere in those pages.
+- `stale-terms` rejects `\brunner\.py\b`, `repro_checkout\.py`, `srv2261724\.hstgr\.cloud`, `repro_exec\.py`, `STEP_HANDLERS`, `v1\.58\.0`, and, as whole words, the retired code names `bug_proven`, `not_reproduced`, `proof_does_not_match_report`, `guilty_files`, `ConfirmedCause`, `ReproProof`, `WayResult`, `ReproOutcome`, `boundary_blocked`, `BOUNDARY_BLOCKED`, `BoundaryType`, `blocking_boundary`, `Stage1Result`, `Stage2Result`, `exploratory_fallback`, `EXPLORATORY_FALLBACK`, `escalated`, `ESCALATED`, `diagnosis_round`, `with_cause`, `PLAN_FIX`, `plan_fix_failed`, `FIX_VERIFY`, `fix_verify_failed`, `UI_TO_CLIENT`, `ui_to_client`, `CLIENT_TO_BACKEND`, `client_to_backend` and `proceed_to_stage3` anywhere in those pages.
 - `em-dashes` rejects U+2014 em dash characters anywhere in those pages.
 - `code-names` rejects, in the pages of `CODE_NAME_DOCS`, a code span that is a capitalized name and is not a word in `src/` or `prompt_checks/`, and a code span that starts with `test_` and is not a word in `tests/`.
 - `negative-probe` proves the checker exits non-zero when given a broken link, a stale term, or a type name that is not in the code.
@@ -34,5 +34,5 @@ Preconditions:
 - Heading anchor matching follows lowercase GFM slugging (punctuation removed, whitespace mapped to `-`, duplicate suffixes `-1`, `-2`). If a target markdown file uses HTML `<a id="...">` anchors, the checker will report a missing anchor.
 - When passing `--docs` with a file under `/tmp/`, relative links resolve against `/tmp/`.
 - `code-names` checks every page passed with `--docs`. Without `--docs` it checks only the pages of `CODE_NAME_DOCS`, because other pages also name the types of libraries.
-- `code-names` compares only the first name of a dotted span, so `Stage2Result.no_such_field` passes. It skips fenced code blocks, and a span that holds a call or a space.
+- `code-names` compares only the first name of a dotted span, so `RunResult.no_such_field` passes. It skips fenced code blocks, and a span that holds a call or a space.
 - `tests/test_docs_check.py` runs `code-names` on the contract pages in every pull request.

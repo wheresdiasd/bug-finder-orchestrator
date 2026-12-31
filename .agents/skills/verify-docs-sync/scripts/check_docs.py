@@ -25,14 +25,24 @@ DEFAULT_DOCS: tuple[str, ...] = (
     "docs/try-the-page-first.md",
 )
 
+# Names that left the code. Matched as whole words, so `bug_proven` does not match `bug_proven_exact`.
+RETIRED_NAMES: tuple[str, ...] = (
+    "bug_proven", "not_reproduced", "proof_does_not_match_report", "guilty_files", "ConfirmedCause",
+    "ReproProof", "WayResult", "ReproOutcome", "boundary_blocked", "BOUNDARY_BLOCKED", "BoundaryType",
+    "blocking_boundary", "Stage1Result", "Stage2Result", "exploratory_fallback", "EXPLORATORY_FALLBACK",
+    "escalated", "ESCALATED", "diagnosis_round", "with_cause", "PLAN_FIX", "plan_fix_failed",
+    "FIX_VERIFY", "fix_verify_failed", "UI_TO_CLIENT", "ui_to_client", "CLIENT_TO_BACKEND",
+    "client_to_backend", "proceed_to_stage3",
+)
 STALE_TERMS_RE = re.compile(
     r"\brunner\.py\b|repro_checkout\.py|srv2261724\.hstgr\.cloud|repro_exec\.py|STEP_HANDLERS|v1\.58\.0"
+    rf"|\b(?:{'|'.join(RETIRED_NAMES)})\b"
 )
 EM_DASH = "\u2014"
 
 # The pages whose code names are compared with the code. Other pages also name libraries' types.
 CODE_NAME_DOCS: tuple[str, ...] = ("docs/contracts.md", "docs/change-a-contract.md")
-# A whole code span that is a capitalized name, such as `ReproProof` or `Step.action`, or a test name.
+# A whole code span that is a capitalized name, such as `BrowserRecord` or `Step.action`, or a test name.
 TYPE_NAME_RE = re.compile(r"`([A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*)(?:\.\w+)*`")
 TEST_NAME_RE = re.compile(r"`(test_\w+)`")
 
