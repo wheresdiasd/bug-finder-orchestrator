@@ -7,7 +7,7 @@
 
 Give it a bug report in plain words and a website's code. It starts a test site from that code and tries the reported feature in a real browser. If a step fails and that step is the reported bug, it names the files and lines it suspects.
 
-> [!IMPORTANT]
+> [!NOTE]
 > **Two limits today.** It does not fix the bug. Its website container is built for one website, so [another website needs its own](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries#container-settings).
 
 [![Five steps in a row: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, and find the suspected code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](docs/assets/one-run.svg)](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works)
@@ -33,7 +33,7 @@ You need:
 ./bf stop
 ```
 
-> [!WARNING]
+> [!CAUTION]
 > **`./bf run` costs money**, because it calls paid AI models. One measured run cost about $0.06. The other three commands are free.
 
 On a computer with less than 16 GB of memory, [start fewer test sites](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings).
@@ -100,11 +100,11 @@ Each badge opens the file where we use or set it up.
 
 | Part | Built with |
 |---|---|
-| AI models | [![Claude](https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=white)](config/models.env) [![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)](config/models.env) |
-| AI steps | [![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white)](src/orchestrator/models.py) [![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?logo=langgraph&logoColor=white)](src/orchestrator/investigate.py) [![Deep Agents](https://img.shields.io/badge/Deep_Agents-1C3C3C)](src/orchestrator/repo_agent.py) [![Pydantic](https://img.shields.io/badge/Pydantic-E92063?logo=pydantic&logoColor=white)](src/orchestrator/schemas.py) |
-| Browser and containers | [![Playwright](https://img.shields.io/badge/Playwright-2B7D3A)](docker/playwright-sandbox/Dockerfile) [![Docker Compose](https://img.shields.io/badge/Docker_Compose-1D63ED?logo=docker&logoColor=white)](compose.yaml) |
-| Keys and traces | [![Google Secret Manager](https://img.shields.io/badge/Google_Secret_Manager-1A73E8?logo=googlecloud&logoColor=white)](src/orchestrator/keys.py) [![LangSmith](https://img.shields.io/badge/LangSmith-1C3C3C)](src/orchestrator/tracing.py) |
-| Language and checks | [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)](pyproject.toml) [![uv](https://img.shields.io/badge/uv-6B4FBB?logo=uv&logoColor=white)](pyproject.toml) [![pytest](https://img.shields.io/badge/pytest-0A7EA4?logo=pytest&logoColor=white)](docs/testing.md) [![Ruff](https://img.shields.io/badge/Ruff-30173D?logo=ruff&logoColor=white)](pyproject.toml) [![mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB2)](pyproject.toml) [![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-24292F?logo=githubactions&logoColor=white)](.github/workflows/tests.yml) |
+| AI models | [![Claude](https://img.shields.io/badge/Claude-334155?logo=claude&logoColor=white)](config/models.env) [![Gemini](https://img.shields.io/badge/Gemini-334155?logo=googlegemini&logoColor=white)](config/models.env) |
+| AI steps | [![LangChain](https://img.shields.io/badge/LangChain-334155?logo=langchain&logoColor=white)](src/orchestrator/models.py) [![LangGraph](https://img.shields.io/badge/LangGraph-334155?logo=langgraph&logoColor=white)](src/orchestrator/investigate.py) [![Deep Agents](https://img.shields.io/badge/Deep_Agents-334155)](src/orchestrator/repo_agent.py) [![Pydantic](https://img.shields.io/badge/Pydantic-334155?logo=pydantic&logoColor=white)](src/orchestrator/schemas.py) |
+| Browser and containers | [![Playwright](https://img.shields.io/badge/Playwright-334155)](docker/playwright-sandbox/Dockerfile) [![Docker Compose](https://img.shields.io/badge/Docker_Compose-334155?logo=docker&logoColor=white)](compose.yaml) |
+| Keys and traces | [![Google Secret Manager](https://img.shields.io/badge/Google_Secret_Manager-334155?logo=googlecloud&logoColor=white)](src/orchestrator/keys.py) [![LangSmith](https://img.shields.io/badge/LangSmith-334155)](src/orchestrator/tracing.py) |
+| Language and checks | [![Python](https://img.shields.io/badge/Python-334155?logo=python&logoColor=white)](pyproject.toml) [![uv](https://img.shields.io/badge/uv-334155?logo=uv&logoColor=white)](pyproject.toml) [![pytest](https://img.shields.io/badge/pytest-334155?logo=pytest&logoColor=white)](docs/testing.md) [![Ruff](https://img.shields.io/badge/Ruff-334155?logo=ruff&logoColor=white)](pyproject.toml) [![mypy strict](https://img.shields.io/badge/mypy_strict-334155)](pyproject.toml) [![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-334155?logo=githubactions&logoColor=white)](.github/workflows/tests.yml) |
 
 [The tech stack page](docs/tech-stack.md) says how each one is used, and which other AI providers the code supports.
 
@@ -122,8 +122,8 @@ flowchart LR
     runner -->|starts| browser
     browser -->|does the steps| site
 
-    classDef code fill:#047857,stroke:#064e3b,color:#ffffff
-    classDef box fill:#b45309,stroke:#78350f,color:#ffffff
+    classDef code fill:#475569,stroke:#334155,color:#ffffff
+    classDef box fill:#0f766e,stroke:#115e59,color:#ffffff
     class finder,runner code
     class browser,site box
 ```
@@ -153,3 +153,4 @@ uv run mypy
 |---|---|
 | How it works, how to run it, and how we measure its answers | The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki), or [one picture](https://raw.githubusercontent.com/wiki/wheresdiasd/bug-finder-orchestrator/images/one-report-step-by-step.png) |
 | Which file does what, and what each part of the code promises the next | The [technical notes](docs/README.md) |
+| Which container does each step of a browser test, and where the test script is checked | [How a browser test runs](docs/execution-topology.md) |
