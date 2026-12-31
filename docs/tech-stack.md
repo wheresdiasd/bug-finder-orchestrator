@@ -14,7 +14,7 @@ This document summarizes the languages, libraries, sandboxes, and planned integr
 | Browser verification | Playwright + Chromium in disposable Docker containers | Per-attempt sandbox container | `docker/playwright-sandbox/Dockerfile`, [vps-sandbox-design.md](vps-sandbox-design.md) |
 | Secrets | Google Secret Manager (`google-auth[requests]`) or `.env` (`python-dotenv`) | Loaded into memory at startup | `src/orchestrator/keys.py`, [Keys](../README.md#keys) |
 | Tracing and logs | LangSmith (`@traceable`) + redacted append-only JSONL | Outside sandbox containers | `src/orchestrator/event_logger.py`, `redaction.py` |
-| Dev and checks | `pytest`, `ruff`, `mypy`, `pip-audit`, `pyyaml`, `playwright` | Local dev and CI | `[dependency-groups]` in `pyproject.toml` |
+| Dev and checks | `pytest`, `ruff`, `mypy` (strict, with the pydantic plugin), `pip-audit`, `pyyaml`, `playwright` | Local dev and CI | `[dependency-groups]` and `[tool.mypy]` in `pyproject.toml` |
 
 ## Model hosting and routing
 
@@ -36,7 +36,7 @@ With a screenshot, `VISION_MODEL` replaces `EXTRACT_INTENT_MODEL`. No task uses 
 
 ## Agent orchestration, schemas, and retrieval
 
-- **Shared state and typed contracts:** Stages pass a shared state dictionary rather than an unbounded chat log. Pydantic v2 models define `BugIntent`, `PagePlan`, `WayIn`, `WayResult`, `DiagnosticReport`, and `CodeCause`. `Stage1Result` and `Stage2Result` in `src/orchestrator/gates.py` compute progression deterministically from evidence.
+- **Shared state and typed contracts:** Stages pass a shared state dictionary rather than an unbounded chat log. Pydantic v2 models carry the data between stages, and `src/orchestrator/gates.py` computes progression deterministically from evidence. [contracts.md](contracts.md) describes each type, and what holds each promise.
 - **Codebase retrieval:** No vector database or embedding index is used. Stage 2 loads `feature_map.md` (and architecture docs when present) and lets the investigation agent inspect files via `deepagents` `FilesystemMiddleware` backed by `FilesystemBackend(root_dir=..., virtual_mode=True)`.
 - **Permission policy:** `build_repo_permissions` applies first-match-wins `FilesystemPermission` rules denying `.env`, `.env.*`, `.dev.vars`, `node_modules`, and `.git` before allowing read-only access (or read/write in a future fix stage).
 
@@ -52,8 +52,8 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 
 ## Observability
 
-- **LangSmith:** `@traced` (`@traceable` with the function's own signature kept, in `src/orchestrator/tracing.py`) wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and `run_in_docker`. `compose.yaml` enables tracing by default.
-- **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL lifecycle events (`stage_started`, `stage_completed`, `stage_failed`) outside the sandbox after passing payloads through `src/orchestrator/redaction.py`.
+- **LangSmith:** `@traced` (`@traceable` with the function's own signature kept, in `src/orchestrator/tracing.py`) wraps CLI execution, Stage 1, Stage 2 (`investigate`, `reproduce`, `classify`), and each browser test that `reproduce` starts. `compose.yaml` enables tracing by default.
+- **Event log:** `src/orchestrator/event_logger.py` writes append-only JSONL events outside the sandbox after passing each line through `src/orchestrator/redaction.py`. [Event log and printed result](contracts.md#event-log-and-printed-result) describes a line.
 
 ## Settings
 

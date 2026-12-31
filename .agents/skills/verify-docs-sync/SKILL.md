@@ -1,6 +1,6 @@
 ---
 name: verify-docs-sync
-description: Verify the bug finder's current documentation (relative links, anchors, stale terms and em dashes) via the stdlib check_docs.py CLI. Use when checking or updating README.md, demo_app/feature_map.md or a page in docs/.
+description: Verify the bug finder's current documentation (relative links, anchors, stale terms, em dashes and code names) via the stdlib check_docs.py CLI. Use when checking or updating README.md, demo_app/feature_map.md or a page in docs/.
 ---
 
 # Verify Docs Sync
@@ -44,14 +44,14 @@ python3 "$REPO_ROOT/.agents/skills/verify-docs-sync/scripts/check_docs.py" \
   | tee "$EVIDENCE_DIR/check_output.txt"
 ```
 
-Run a negative probe against a disposable temp copy in `/tmp/` to prove the checker fails non-zero on a broken link, stale term, or em dash:
+Run a negative probe against a disposable temp copy in `/tmp/` to prove the checker fails non-zero on a broken link, a stale term, an em dash, or a type name that is not in the code:
 
 ```bash
 TMP_BAD="$(mktemp /tmp/one14-bad-doc-XXXXXX.md)"
 cat >"$TMP_BAD" <<'EOF'
 # Probe
 
-See [missing](./does-not-exist.md) and runner.py here.
+See [missing](./does-not-exist.md) and runner.py here. `NoSuchTypeName` is not in the code.
 EOF
 set +e
 python3 "$REPO_ROOT/.agents/skills/verify-docs-sync/scripts/check_docs.py" \
@@ -70,7 +70,7 @@ See [features/README.md](features/README.md) and [features/docs-integrity.md](fe
 
 Store proof artifacts in `$EVIDENCE_DIR`:
 
-- `check_output.txt`: full stdout of `check_docs.py` on the real worktree docs (`[PASS]` for all three checks and exit `0`).
+- `check_output.txt`: full stdout of `check_docs.py` on the real worktree docs (`[PASS]` for all four checks and exit `0`).
 - `negative_probe.txt`: stdout/stderr plus `negative_probe_exit_code=1` from running the exact same checker on a seeded bad file in `/tmp/`.
 - `summary.txt`: recorded commit SHA, branch, check counts, exit codes, and artifact paths.
 

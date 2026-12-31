@@ -35,6 +35,8 @@ In `compose.yaml`, `runner` limits concurrency to the pool of `website` copies (
 
 ## 4. Exit Code and Proof Contract
 
+This section lists the exit codes and the outcomes. For the request and the reply between the bug finder and the runner, and for how each result file is read, see [Page test request](contracts.md#page-test-request), [Runner reply](contracts.md#runner-reply), and [Result files](contracts.md#result-files).
+
 `container_entry.py` writes `result.json` with the matching exit code. `docker_runner.py` accepts the outcome only when `result.json` matches the process exit code; any mismatch, crash, or timeout becomes `env_error`. Trace stop and browser close calls are wrapped in `try/except` so cleanup errors cannot mask the primary result.
 
 | Exit Code | `ReproOutcome` | Meaning |
@@ -54,4 +56,4 @@ The exit code is not the final outcome. After the test, `src/orchestrator/reprod
 ## 5. Pipeline Integration
 
 - **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `PagePlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
-- **Deterministic gating (`src/orchestrator/gates.py`):** `Stage2Result` treats only `assertion_failed` outcomes paired with a matching code-bug diagnosis and confirmed quoted code lines as eligible to proceed past Stage 2.
+- **Deterministic gating (`src/orchestrator/gates.py`):** `Stage2Result` treats only `assertion_failed` outcomes paired with a matching code-bug diagnosis and confirmed quoted code lines as eligible to proceed past Stage 2. [Gate result](contracts.md#gate-result) describes how the decision is held.

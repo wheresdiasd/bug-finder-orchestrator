@@ -22,6 +22,10 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 
 - Example: someone gives the container that holds the keys control of Docker too. The test fails.
 
+**Type tests** check that the type check still catches the mistakes it is there for. The type check, `uv run mypy`, reads the code without running it and rejects a value of the wrong kind. Each type test in `tests/test_type_contracts.py` is a small program with a wrong line. If mypy accepts that line, the test fails. [contracts.md](contracts.md) lists what the types promise and what they do not.
+
+- Example: code gives the gate the AI's answer about the code before our code has checked the quoted lines. mypy must reject that line.
+
 **Browser and Docker tests** use a real browser and real containers. A mocked browser only does what we tell it to, so it can't show that the real one opens the page, clicks, and saves a screenshot. They can fail on a slow computer, so try again first.
 
 - Browser example: a real browser types `SAVE20` in the [demo shop](#demo-shop). The total must become $80 but doesn't, so the failure must be saved with a screenshot and the server error.
@@ -47,7 +51,7 @@ Here we ask the real AI questions we already know the answers to, and count how 
 
 An AI coding agent can run these for you:
 
-- [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in the docs.
+- [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in the docs, and names of types and tests that are no longer in the code.
 - [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) finds AI model names that are wrong or retired.
 - [`verify-mypy-ci`](../.agents/skills/verify-mypy-ci/SKILL.md) makes sure the type check really catches mistakes.
 - [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) makes sure the browser and the code that drives it have matching versions.
