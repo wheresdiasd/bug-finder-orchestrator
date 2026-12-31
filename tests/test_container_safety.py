@@ -118,9 +118,9 @@ def test_runner_refuses_anything_unexpected(raw: bytes) -> None:
 def test_runner_uses_only_its_own_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
 
-    def _fake(cmd: list[str], *_: Any) -> tuple[int, str, str, None]:
+    def _fake(cmd: list[str], *_: Any) -> ContainerResult:
         seen.append(cmd)
-        return 0, "", "", None
+        return ContainerResult(0, "", "", None)
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
@@ -154,11 +154,11 @@ def test_cleanup_leaves_the_tests_of_other_copies_alone(monkeypatch: pytest.Monk
 def test_a_browser_test_is_marked_as_ours_and_stops_itself_after_the_runner_would(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fake(cmd: list[str], artifacts: Path, name: str, idle: float, runner_limit: float, *_: Any) -> Any:
+    def _fake(cmd: list[str], artifacts: Path, name: str, idle: float, runner_limit: float, *_: Any) -> ContainerResult:
         assert cmd[cmd.index("--label") + 1] == "oneup.bug-finder=site"
         assert cmd[cmd.index("--entrypoint") + 1] == "timeout"
         assert int(cmd[cmd.index("KILL") + 1]) > runner_limit
-        return 0, "", "", None
+        return ContainerResult(0, "", "", None)
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     settings = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}
@@ -166,10 +166,10 @@ def test_a_browser_test_is_marked_as_ours_and_stops_itself_after_the_runner_woul
 
 
 def test_bug_finder_goes_through_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def _fake(cmd: list[str], artifacts: Path, *_: Any) -> tuple[int, str, str, None]:
+    def _fake(cmd: list[str], artifacts: Path, *_: Any) -> ContainerResult:
         (artifacts / "result.json").write_text('{"exit_code": 1, "failing_line": 3}', encoding="utf-8")
         (artifacts / "error.txt").write_text("AssertionError: broken", encoding="utf-8")
-        return 1, "", "", None
+        return ContainerResult(1, "", "", None)
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     monkeypatch.setattr(docker_runner, "_run_with_heartbeat", lambda *a, **k: pytest.fail("used Docker directly"))
@@ -198,14 +198,14 @@ def test_tests_run_together_but_never_share_a_website_copy(tmp_path: Path, monke
     busy: list[str] = []
     seen: list[str] = []
 
-    def _fake(cmd: list[str], *_: Any) -> tuple[int, str, str, None]:
+    def _fake(cmd: list[str], *_: Any) -> ContainerResult:
         site = cmd[cmd.index("--network") + 1]
         assert site not in busy
         busy.append(site)
         seen.append(site)
         both_running.wait()
         busy.remove(site)
-        return 0, "", "", None
+        return ContainerResult(0, "", "", None)
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     settings, free = {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free(2)
@@ -239,11 +239,11 @@ def test_a_missing_or_stuck_website_copy_is_named(monkeypatch: pytest.MonkeyPatc
 def test_oversized_output_is_stopped_and_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_service, "MAX_ATTEMPT_BYTES", 100)
 
-    def _fake(cmd: list[str], artifacts: Path, *rest: Any) -> tuple[int, str, str, None]:
+    def _fake(cmd: list[str], artifacts: Path, *rest: Any) -> ContainerResult:
         assert rest[-1]() is None
         (artifacts / "big").write_bytes(b"x" * 500)
         assert "too much" in rest[-1]()
-        return 0, "", "", None
+        return ContainerResult(0, "", "", None)
 
     monkeypatch.setattr(runner_service, "_run_with_heartbeat", _fake)
     reply = runner_service.handle_request(_request(), {**SETTINGS, "BF_RUNS_DIR": str(tmp_path)}, _free())

@@ -208,17 +208,14 @@ def _run_test(
         label=tests_label(settings["BF_WEBSITE"]),
         turnstile_stand_in=True,
     )
-    # From here on the four values go by name. _make also takes the bare tuple that a stand-in may return.
-    done = ContainerResult._make(
-        _run_with_heartbeat(
-            cmd,
-            attempt_dir / "artifacts",
-            name,
-            DEFAULT_IDLE_TIMEOUT_SECONDS,
-            DEFAULT_MAX_TIMEOUT_SECONDS,
-            POLL_INTERVAL_SECONDS,
-            _should_stop,
-        )
+    done = _run_with_heartbeat(
+        cmd,
+        attempt_dir / "artifacts",
+        name,
+        DEFAULT_IDLE_TIMEOUT_SECONDS,
+        DEFAULT_MAX_TIMEOUT_SECONDS,
+        POLL_INTERVAL_SECONDS,
+        _should_stop,
     )
     if folder_too_big(attempt_dir):
         # Checked again after the test ends, since the last write can land between two checks.
