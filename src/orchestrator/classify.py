@@ -31,7 +31,7 @@ def run_classify(
 ) -> Stage2Result:
     """Judge a failed step against the report. Any other result is a fact, so no model is asked."""
     result = Stage2Result(ways=ways)
-    intent, shown, run_id, stage = state["intent"], result.shown, state["run_id"], StageName.CLASSIFY
+    intent, shown, run_id, stage = state.get("intent"), result.shown, state["run_id"], StageName.CLASSIFY
     if intent is None or shown is None:
         raise ValueError("Classify stage requires the intent and at least one tried way in.")
     prompt = load_prompt(PROMPT_ID, version=prompt_version)

@@ -35,7 +35,7 @@ def make_plan(
     state: SharedState, feature_map: str, llm: BaseChatModel, system_prompt: str, rejected: Stage2Result | None = None
 ) -> PagePlan:
     """Ask the model for page steps. A plan that can't run is sent back once with the reason."""
-    intent = state["intent"]
+    intent = state.get("intent")
     if intent is None:
         raise ValueError("Reproduce stage requires state['intent'] from Stage 1.")
     problem: str | None = None

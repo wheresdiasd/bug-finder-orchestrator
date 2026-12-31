@@ -171,7 +171,7 @@ def run_investigate(
     prompt_version: str | None = None,
 ) -> ConfirmedCause:
     """Find the code behind the failed step. Only places with a confirmed quote are returned."""
-    intent = state["intent"]
+    intent = state.get("intent")
     if intent is None:
         raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
 

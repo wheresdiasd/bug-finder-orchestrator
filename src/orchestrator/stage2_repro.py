@@ -54,7 +54,7 @@ def run_stage2(
     runner_fn: RunnerFn = run_in_docker,
 ) -> Stage2Result:
     """Find the first step that fails for a user, and the code behind it."""
-    if state["intent"] is None:
+    if state.get("intent") is None:
         raise ValueError("Stage 2 requires state['intent'] from Stage 1.")
     feature_map = load_feature_map(Path(repo_root))
 
