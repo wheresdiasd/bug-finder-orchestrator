@@ -8,10 +8,22 @@ import os
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TypeVar
 
-from playwright.sync_api import ConsoleMessage, Error as PlaywrightError, Response, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    ConsoleMessage,
+    Error as PlaywrightError,
+    Page,
+    Playwright,
+    Request,
+    Response,
+    sync_playwright,
+)
+
+_T = TypeVar("_T")
 
 EXIT_PASSED = 0
 EXIT_ASSERTION_FAILED = 1
@@ -175,13 +187,13 @@ def _touch_heartbeat(artifacts_dir: Path) -> None:
         pass
 
 
-def _load_repro_fn(script_path: Path) -> Any:
+def _load_repro_fn(script_path: Path) -> Callable[[Page, str], object]:
     spec = importlib.util.spec_from_file_location("repro_module", script_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Could not load module from {script_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    fn = getattr(module, "repro", None)
+    fn: object = getattr(module, "repro", None)
     if not callable(fn):
         raise AttributeError("repro.py must define a callable repro(page, target_url).")
     return fn
@@ -243,7 +255,19 @@ def _is_text_response(content_type: str, resource_type: str | None) -> bool:
     return not ct and resource_type in ("xhr", "fetch")
 
 
-def _extract_header(headers: Any, name: str) -> str:
+def _attr(read: Callable[[], _T], default: _T) -> _T:
+    """Read one attribute of a Playwright object, or return the default when the object has none.
+
+    getattr(obj, "name", default) does the same, but it takes any name, so a misspelled one would pass
+    the checker and the evidence would be recorded as empty.
+    """
+    try:
+        return read()
+    except AttributeError:
+        return default
+
+
+def _extract_header(headers: object, name: str) -> str:
     if not isinstance(headers, dict):
         return ""
     target = name.lower()
@@ -253,38 +277,39 @@ def _extract_header(headers: Any, name: str) -> str:
     return ""
 
 
-def _record_failed_request(request: Any, failed_requests: list[dict[str, Any]]) -> None:
+def _record_failed_request(request: Request, failed_requests: list[dict[str, object]]) -> None:
     if len(failed_requests) >= MAX_FAILED_REQUESTS:
         return
+    # Playwright gives the failure as text. Older versions gave a dict, so nothing is assumed about it.
     try:
-        failure = getattr(request, "failure", None)
+        failure: object = request.failure
     except Exception:
         failure = None
     if isinstance(failure, dict):
-        failure_val: Any = failure.get("errorText") or str(failure)
+        failure_val: object = failure.get("errorText") or str(failure)
     elif failure is not None:
         failure_val = str(failure)
     else:
         failure_val = None
     failed_requests.append({
-        "url": getattr(request, "url", None),
-        "method": getattr(request, "method", None),
-        "resource_type": getattr(request, "resource_type", None),
+        "url": _attr(lambda: request.url, None),
+        "method": _attr(lambda: request.method, None),
+        "resource_type": _attr(lambda: request.resource_type, None),
         "failure": failure_val,
     })
 
 
 def _record_network_response(
-    resp: Any,
-    network_errors: list[dict[str, Any]],
-    network_responses: list[dict[str, Any]],
+    resp: Response,
+    network_errors: list[dict[str, object]],
+    network_responses: list[dict[str, object]],
 ) -> None:
-    status = getattr(resp, "status", 0)
-    request = getattr(resp, "request", None)
-    method = getattr(request, "method", None) if request is not None else None
-    resource_type = getattr(request, "resource_type", None) if request is not None else None
-    url = getattr(resp, "url", None)
-    status_text = getattr(resp, "status_text", "")
+    status = _attr(lambda: resp.status, 0)
+    request = _attr(lambda: resp.request, None)
+    method = _attr(lambda: request.method, None) if request is not None else None
+    resource_type = _attr(lambda: request.resource_type, None) if request is not None else None
+    url = _attr(lambda: resp.url, None)
+    status_text = _attr(lambda: resp.status_text, "")
 
     if status >= 400:
         network_errors.append({
@@ -300,14 +325,14 @@ def _record_network_response(
         return
 
     try:
-        content_type = _extract_header(getattr(resp, "headers", None), "content-type")
+        content_type = _extract_header(resp.headers, "content-type")
     except Exception:
         content_type = ""
 
     body_snippet: str | None = None
     if _is_text_response(content_type, resource_type):
         try:
-            text = resp.text()
+            text: object = resp.text()
             if isinstance(text, str):
                 body_snippet = text[:MAX_RESPONSE_BODY_SNIPPET]
         except Exception:
@@ -323,7 +348,7 @@ def _record_network_response(
     })
 
 
-def _capture_failure_screenshot(page: Any, artifacts_dir: Path) -> None:
+def _capture_failure_screenshot(page: Page, artifacts_dir: Path) -> None:
     try:
         _touch_heartbeat(artifacts_dir)
         page.screenshot(
@@ -337,44 +362,45 @@ def _capture_failure_screenshot(page: Any, artifacts_dir: Path) -> None:
 
 
 def _capture_page_evidence(
-    page: Any,
+    page: Page,
     artifacts_dir: Path,
-    failed_requests: list[dict[str, Any]],
-    network_responses: list[dict[str, Any]],
-) -> dict[str, Any]:
+    failed_requests: list[dict[str, object]],
+    network_responses: list[dict[str, object]],
+) -> dict[str, object]:
     """Capture structured page state and network diagnostics into page_evidence.json."""
     page_url: str | None = None
     try:
-        url_val = page.url
+        url_val: object = page.url
         page_url = str(url_val) if url_val is not None else None
     except Exception:
         page_url = None
 
     page_title: str | None = None
     try:
-        title_val = page.title()
+        title_val: object = page.title()
         page_title = str(title_val) if title_val is not None else None
     except Exception:
         page_title = None
 
     aria_snapshot: str | None = None
     try:
-        snap = page.locator("body").aria_snapshot()
+        snap: object = page.locator("body").aria_snapshot()
         if isinstance(snap, str):
             aria_snapshot = snap[:MAX_ARIA_SNAPSHOT_CHARS]
     except Exception as snap_exc:
         sys.stderr.write(f"artifact warning (aria_snapshot): {snap_exc}\n")
         aria_snapshot = None
 
-    interactive_controls: list[dict[str, Any]] = []
+    # What the page scripts return is stored as it comes. Only the reader decides what an entry means.
+    interactive_controls: list[object] = []
     try:
-        evaluated = page.evaluate(INTERACTIVE_CONTROLS_JS, MAX_INTERACTIVE_CONTROLS)
+        evaluated: object = page.evaluate(INTERACTIVE_CONTROLS_JS, MAX_INTERACTIVE_CONTROLS)
         if isinstance(evaluated, list):
             interactive_controls = evaluated[:MAX_INTERACTIVE_CONTROLS]
     except Exception as eval_exc:
         sys.stderr.write(f"artifact warning (interactive_controls): {eval_exc}\n")
 
-    status_and_alerts: list[dict[str, Any]] = []
+    status_and_alerts: list[object] = []
     try:
         evaluated = page.evaluate(STATUS_AND_ALERTS_JS, MAX_STATUS_ALERTS)
         if isinstance(evaluated, list):
@@ -382,7 +408,7 @@ def _capture_page_evidence(
     except Exception as eval_exc:
         sys.stderr.write(f"artifact warning (status_and_alerts): {eval_exc}\n")
 
-    evidence: dict[str, Any] = {
+    evidence: dict[str, object] = {
         "page_url": page_url,
         "page_title": page_title,
         "aria_snapshot": aria_snapshot,
@@ -406,7 +432,7 @@ def _write_result_json(
     failing_line: int | None = None,
     failing_statement: str | None = None,
 ) -> None:
-    payload: dict[str, Any] = {
+    payload: dict[str, object] = {
         "exit_code": exit_code,
         "failing_line": failing_line,
         "failing_statement": failing_statement,
@@ -414,7 +440,7 @@ def _write_result_json(
     (artifacts_dir / "result.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _launch_browser(playwright: Any) -> Any:
+def _launch_browser(playwright: Playwright) -> Browser:
     """Launch headless Chromium, falling back to system Chrome if bundled binary is absent."""
     args = ["--disable-gpu", "--disable-dev-shm-usage"]
     try:
@@ -428,10 +454,10 @@ def _launch_browser(playwright: Any) -> Any:
 def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path) -> int:
     """Execute repro.py in headless Chromium, write artifacts safely, and return exit code."""
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    console_errors: list[dict[str, Any]] = []
-    network_errors: list[dict[str, Any]] = []
-    failed_requests: list[dict[str, Any]] = []
-    network_responses: list[dict[str, Any]] = []
+    console_errors: list[dict[str, object]] = []
+    network_errors: list[dict[str, object]] = []
+    failed_requests: list[dict[str, object]] = []
+    network_responses: list[dict[str, object]] = []
     error_text: str | None = None
     failing_line: int | None = None
     failing_statement: str | None = None
@@ -472,7 +498,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                 if msg.type == "error":
                     console_errors.append({"type": msg.type, "text": msg.text, "location": msg.location})
 
-            def _on_request_failed(req: Any) -> None:
+            def _on_request_failed(req: Request) -> None:
                 _touch_heartbeat(artifacts_dir)
                 _record_failed_request(req, failed_requests)
 
@@ -489,6 +515,20 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
             page.on("load", lambda _p: _touch_heartbeat(artifacts_dir))
             page.on("domcontentloaded", lambda _p: _touch_heartbeat(artifacts_dir))
 
+            # A function, because mypy takes a name set in the try above as possibly unset inside a
+            # `finally` that is itself inside another try.
+            def _close_browser() -> None:
+                try:
+                    _touch_heartbeat(artifacts_dir)
+                    context.tracing.stop(path=str(artifacts_dir / "trace.zip"))
+                except Exception as trace_exc:
+                    sys.stderr.write(f"artifact warning (trace): {trace_exc}\n")
+                for closer in (context.close, browser.close):
+                    try:
+                        closer()
+                    except Exception:
+                        pass
+
             try:
                 _touch_heartbeat(artifacts_dir)
                 repro_fn(page, target_url)
@@ -501,16 +541,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                     _capture_failure_screenshot(page, artifacts_dir)
                     _capture_page_evidence(page, artifacts_dir, failed_requests, network_responses)
             finally:
-                try:
-                    _touch_heartbeat(artifacts_dir)
-                    context.tracing.stop(path=str(artifacts_dir / "trace.zip"))
-                except Exception as trace_exc:
-                    sys.stderr.write(f"artifact warning (trace): {trace_exc}\n")
-                for closer in (context.close, browser.close):
-                    try:
-                        closer()
-                    except Exception:
-                        pass
+                _close_browser()
     except Exception as exc:
         if error_text is None:
             error_text = f"Playwright runtime error: {exc}"

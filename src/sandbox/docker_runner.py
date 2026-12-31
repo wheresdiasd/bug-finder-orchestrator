@@ -17,6 +17,7 @@ from src.sandbox.launch import (
     DEFAULT_MAX_TIMEOUT_SECONDS,
     DEFAULT_SANDBOX_IMAGE,
     POLL_INTERVAL_SECONDS,
+    ContainerResult,
     _run_with_heartbeat,
     build_docker_command,
 )
@@ -153,15 +154,14 @@ def run_in_docker(
     failing_statement: str | None = None
     try:
         if via_runner:
-            reply = request("run", base, repro_code)
-            exit_code = int(reply["exit_code"])
-            stdout, stderr, timeout_error = reply["stdout"], reply["stderr"], reply["timeout_error"]
+            done = request("run", base, repro_code)
         elif run_cmd is not None:
             proc = run_cmd(cmd, capture_output=True, text=True, timeout=DEFAULT_MAX_TIMEOUT_SECONDS, check=False)
-            exit_code = int(proc.returncode)
-            stdout, stderr, timeout_error = proc.stdout or "", proc.stderr or "", None
+            done = ContainerResult(
+                exit_code=int(proc.returncode), stdout=proc.stdout or "", stderr=proc.stderr or "", timeout_error=None
+            )
         else:
-            exit_code, stdout, stderr, timeout_error = _run_with_heartbeat(
+            done = _run_with_heartbeat(
                 cmd,
                 artifacts,
                 container_name,
@@ -170,16 +170,17 @@ def run_in_docker(
                 POLL_INTERVAL_SECONDS,
             )
 
-        if timeout_error is not None:
+        exit_code = done.exit_code
+        if done.timeout_error is not None:
             outcome = ReproOutcome.ENV_ERROR
-            stderr_fallback = timeout_error
+            stderr_fallback: str | None = done.timeout_error
         else:
             sentinel, failing_line, failing_statement = _read_result_metadata(artifacts)
             if sentinel == exit_code and exit_code in EXIT_CODE_TO_OUTCOME:
                 outcome = EXIT_CODE_TO_OUTCOME[exit_code]
             else:
                 outcome = ReproOutcome.ENV_ERROR
-            stderr_fallback = (stderr or stdout) if outcome != ReproOutcome.PASSED else None
+            stderr_fallback = (done.stderr or done.stdout) if outcome != ReproOutcome.PASSED else None
     except subprocess.TimeoutExpired:
         exit_code = 3
         outcome = ReproOutcome.ENV_ERROR
