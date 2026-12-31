@@ -414,12 +414,13 @@ GOOD = {"exit_code": 1, "stdout": "out", "stderr": "err", "timeout_error": None}
         ({**GOOD, "exit_code": 1.9}, ContainerResult(1, "out", "err", None)),
         ({**GOOD, "timeout_error": "stopped"}, ContainerResult(1, "out", "err", "stopped")),
         ({**GOOD, "timeout_error": ""}, ContainerResult(1, "out", "err", "")),
+        # The next two are read as empty text. main could crash later on such a value.
         ({**GOOD, "timeout_error": 0}, ContainerResult(1, "out", "err", "")),
         ({**GOOD, "stderr": ["not text"]}, ContainerResult(1, "out", "", None)),
         ({**GOOD, "extra": 1, "refused": ""}, ContainerResult(1, "out", "err", None)),
     ],
 )
-def test_an_odd_runner_reply_is_read_as_before(reply: dict[str, Any], expected: ContainerResult) -> None:
+def test_an_odd_runner_reply_still_gives_a_result(reply: dict[str, Any], expected: ContainerResult) -> None:
     assert runner_client.parse_reply(json.loads(json.dumps(reply))) == expected
 
 
