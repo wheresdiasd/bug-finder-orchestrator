@@ -29,7 +29,7 @@ from src.orchestrator.event_logger import EventLogger
 from src.orchestrator.gates import RunResult
 from src.orchestrator.repo_agent import create_repo_agent, load_feature_map
 from src.orchestrator.schemas import ReportSummary, BugReportInput, RunStatus
-from src.orchestrator.stage2_prompts import _format_page_evidence, build_classify_diagnosis_messages
+from src.orchestrator.stage2_prompts import _format_page_evidence, build_failure_opinion_messages
 from src.orchestrator.stage2_repro import run_stage2
 from src.sandbox import docker_runner
 from src.sandbox.runner_client import RunnerError
@@ -633,7 +633,7 @@ def test_a_number_too_large_for_json_reaches_the_judge_as_null() -> None:
     )
     way = Attempt(label="page", steps=["click pay"], failed_step=0, script="", record=record)
     summary = ReportSummary(is_bug_report=True, page="/", expected_behavior="", actual_behavior="", possible_failure="")
-    prompt = str(build_classify_diagnosis_messages("system", "report", summary, "", [], way)[1].content)
+    prompt = str(build_failure_opinion_messages("system", "report", summary, "", [], way)[1].content)
     assert "Infinity" not in prompt
     for line in ('"width": null', '"top": null', '"size": null', '"length": null'):
         assert line in prompt

@@ -11,7 +11,7 @@ from src.orchestrator.gates import RunResult
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.stage2_prompts import build_classify_diagnosis_messages
+from src.orchestrator.stage2_prompts import build_failure_opinion_messages
 from src.orchestrator.stage2_schemas import Attempt, FailureOpinion
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
@@ -43,7 +43,7 @@ def run_classify(
             opinion = ask(
                 model or get_model(StageName.CLASSIFY),
                 FailureOpinion,
-                build_classify_diagnosis_messages(
+                build_failure_opinion_messages(
                     prompt.body, state["report"].text, summary, feature_map, result.tried, shown
                 ),
                 who="Classify stage",

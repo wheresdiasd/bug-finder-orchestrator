@@ -271,31 +271,31 @@ def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> 
     _load_repro_fn(script)(page, target_url)
 """,
     "a_check_reads_only_names_that_its_stage_writes": """
-from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
+from prompt_checks.checks import OpinionAnswer, SummaryAnswer
 
-def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+def wrong(answer: SummaryAnswer, judged: OpinionAnswer) -> bool:
     guessed = answer.summary.possible_failures.strip()  # rejected: attr-defined
     return bool(guessed) and judged.opinion.confidence >= 0.6  # rejected: union-attr
 
-def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
+def right(answer: SummaryAnswer, judged: OpinionAnswer) -> bool:
     guessed = answer.summary.possible_failure.strip()
     return bool(guessed) and judged.opinion is not None and judged.opinion.confidence >= 0.6
 """,
     "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
-from prompt_checks.checks import CheckResult, DiagnosisAnswer, IntentAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
-from prompt_checks.datasets import DiagnosisExpected, IntentExpected, PlanExpected
+from prompt_checks.checks import CheckResult, OpinionAnswer, SummaryAnswer, check_classify_bug_diagnosis, check_extract_bug_intent
+from prompt_checks.datasets import OpinionExpected, SummaryExpected, PlanExpected
 
-def wrong(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+def wrong(answer: SummaryAnswer, expected: OpinionExpected) -> CheckResult:
     return check_extract_bug_intent(answer, expected)  # rejected: arg-type
 
-def wrong_answer(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResult:
+def wrong_answer(answer: SummaryAnswer, expected: OpinionExpected) -> CheckResult:
     return check_classify_bug_diagnosis(answer, expected)  # rejected: arg-type
 
 def wrong_expectation(expected: PlanExpected) -> bool:
     return "#total" in expected.must_chek  # rejected: attr-defined
 
-def right(answer: IntentAnswer, judged: DiagnosisAnswer, summary: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
-    return check_extract_bug_intent(answer, summary).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
+def right(answer: SummaryAnswer, judged: OpinionAnswer, summary: SummaryExpected, opinion: OpinionExpected) -> bool:
+    return check_extract_bug_intent(answer, summary).passed and check_classify_bug_diagnosis(judged, opinion).passed
 """,
     "a_prompt_name_is_one_of_the_listed_names_and_each_has_a_branch": """
 from prompt_checks.checks import CheckResult, check_case

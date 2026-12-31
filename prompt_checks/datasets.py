@@ -43,7 +43,7 @@ def unsupported(prompt_id: Never) -> NoReturn:
     raise _unsupported(prompt_id)
 
 
-class IntentInputs(BaseModel):
+class SummaryInputs(BaseModel):
     """What an extract_bug_intent case gives Stage 1."""
 
     text: str
@@ -68,7 +68,7 @@ class PlanInputs(_AfterStage1):
     repo_path: str
 
 
-class DiagnosisInputs(_AfterStage1):
+class OpinionInputs(_AfterStage1):
     """What a classify_bug_diagnosis case gives the judge: one browser result and the script behind it."""
 
     record: BrowserRecord
@@ -87,7 +87,7 @@ class CodeInputs(_AfterStage1):
     evidence_summary: str
 
 
-CaseInputs = IntentInputs | PlanInputs | DiagnosisInputs | CodeInputs
+CaseInputs = SummaryInputs | PlanInputs | OpinionInputs | CodeInputs
 
 
 # In every expectation below, a field without a default is always scored. A field left out of a case
@@ -103,7 +103,7 @@ class _ExpectedAnswer(BaseModel):
         return value
 
 
-class IntentExpected(_ExpectedAnswer):
+class SummaryExpected(_ExpectedAnswer):
     """The right Stage 1 answer for a case."""
 
     is_bug_report: StrictBool
@@ -128,7 +128,7 @@ class NoPlanExpected(BaseModel):
     expect_plan: Literal[False]
 
 
-class DiagnosisExpected(_ExpectedAnswer):
+class OpinionExpected(_ExpectedAnswer):
     """The right opinion on a failed step."""
 
     problem_seen: StrictBool
@@ -143,7 +143,7 @@ class CodeExpected(BaseModel):
     first_file: str
 
 
-Expected = IntentExpected | PlanExpected | NoPlanExpected | DiagnosisExpected | CodeExpected
+Expected = SummaryExpected | PlanExpected | NoPlanExpected | OpinionExpected | CodeExpected
 _PLAN_EXPECTED: TypeAdapter[PlanExpected | NoPlanExpected] = TypeAdapter(
     Annotated[PlanExpected | NoPlanExpected, Field(discriminator="expect_plan")]
 )
@@ -161,11 +161,11 @@ def read_inputs(prompt_id: PromptId, inputs: Mapping[str, object], *, known_name
     extra = _extra(known_names_only)
     match prompt_id:
         case "extract_bug_intent":
-            return IntentInputs.model_validate(inputs, extra=extra)
+            return SummaryInputs.model_validate(inputs, extra=extra)
         case "plan_page_steps":
             return PlanInputs.model_validate(inputs, extra=extra)
         case "classify_bug_diagnosis":
-            return DiagnosisInputs.model_validate(inputs, extra=extra)
+            return OpinionInputs.model_validate(inputs, extra=extra)
         case "investigate_codebase":
             return CodeInputs.model_validate(inputs, extra=extra)
         case _:
@@ -177,11 +177,11 @@ def read_expected(prompt_id: PromptId, expected: Mapping[str, object], *, known_
     extra = _extra(known_names_only)
     match prompt_id:
         case "extract_bug_intent":
-            return IntentExpected.model_validate(expected, extra=extra)
+            return SummaryExpected.model_validate(expected, extra=extra)
         case "plan_page_steps":
             return _PLAN_EXPECTED.validate_python(expected, extra=extra)
         case "classify_bug_diagnosis":
-            return DiagnosisExpected.model_validate(expected, extra=extra)
+            return OpinionExpected.model_validate(expected, extra=extra)
         case "investigate_codebase":
             return CodeExpected.model_validate(expected, extra=extra)
         case _:

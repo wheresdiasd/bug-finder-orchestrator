@@ -142,7 +142,7 @@ def build_investigate_user_message(
     return HumanMessage(content="\n\n".join(parts))
 
 
-def build_classify_diagnosis_messages(
+def build_failure_opinion_messages(
     system_prompt: str, report_text: str, summary: ReportSummary, feature_map: str, tried: list[str], shown: Attempt
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to judge whether the failed step is the reported bug."""

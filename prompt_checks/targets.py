@@ -8,7 +8,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 
 from prompt_checks.checks import PlanAnswer
-from prompt_checks.datasets import CodeInputs, DiagnosisInputs, IntentInputs, PlanInputs, PromptId, read_inputs
+from prompt_checks.datasets import CodeInputs, OpinionInputs, SummaryInputs, PlanInputs, PromptId, read_inputs
 from src.orchestrator.classify import run_classify
 from src.orchestrator.investigate import run_investigate
 from src.orchestrator.models import ask, get_model
@@ -38,7 +38,7 @@ def run_check_target(
     Raises ValidationError when the inputs are not those of this prompt.
     """
     case = read_inputs(prompt_id, inputs)
-    if isinstance(case, IntentInputs):
+    if isinstance(case, SummaryInputs):
         state = create_initial_state(BugReportInput(text=case.text, image_path=case.image_path))
         return run_stage1(state, model=model, prompt_version=prompt_version).model_dump(mode="json")
 
@@ -59,7 +59,7 @@ def run_check_target(
             # The check reads this same type back, so the two cannot name the answer differently.
             return PlanAnswer(plan=plan, problem=problem).model_dump(mode="json")
 
-        case DiagnosisInputs():
+        case OpinionInputs():
             lines = [line.strip() for line in case.script.splitlines()]
             body = [line for line in lines[lines.index(next(x for x in lines if x.startswith("def repro"))) + 1 :] if line]
             failing = case.record.failing_statement

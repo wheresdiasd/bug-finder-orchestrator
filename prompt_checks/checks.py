@@ -9,8 +9,8 @@ from pydantic import BaseModel
 
 from prompt_checks.datasets import (
     CodeExpected,
-    DiagnosisExpected,
-    IntentExpected,
+    OpinionExpected,
+    SummaryExpected,
     NoPlanExpected,
     PlanExpected,
     PromptId,
@@ -40,7 +40,7 @@ class CheckResult(BaseModel):
 # not the stage's own object, so each answer is read again here, and a name that the stage no longer
 # writes is an error, not a score. Every field is required for that reason, also where the stage's
 # own model has a default. The field types are the stage's own, so only the top names are repeated.
-class IntentAnswer(BaseModel):
+class SummaryAnswer(BaseModel):
     """What a check reads from a ReadingResult."""
 
     summary: ReportSummary
@@ -54,7 +54,7 @@ class PlanAnswer(BaseModel):
     problem: str | None
 
 
-class DiagnosisAnswer(BaseModel):
+class OpinionAnswer(BaseModel):
     """What a check reads from a RunResult."""
 
     problem_seen: bool
@@ -76,7 +76,7 @@ def _build_result(scores: dict[str, float], extra_details: list[str] | None = No
     return CheckResult(passed=passed, scores=scores, details="; ".join(notes))
 
 
-def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> CheckResult:
+def check_extract_bug_intent(answer: SummaryAnswer, expected: SummaryExpected) -> CheckResult:
     """Check Stage 1 ReportSummary extraction and Gate 1 routing contract."""
     summary = answer.summary
     scores: dict[str, float] = {
@@ -99,7 +99,7 @@ def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> 
     return _build_result(scores)
 
 
-def check_classify_bug_diagnosis(answer: DiagnosisAnswer, expected: DiagnosisExpected) -> CheckResult:
+def check_classify_bug_diagnosis(answer: OpinionAnswer, expected: OpinionExpected) -> CheckResult:
     """Check the opinion on a failed step, and that Gate 2 follows from it."""
     opinion = answer.opinion
     scores: dict[str, float] = {
@@ -150,12 +150,12 @@ def check_case(prompt_id: PromptId, output: Mapping[str, object], expected: Mapp
     """
     wanted = read_expected(prompt_id, expected)
     match wanted:
-        case IntentExpected():
-            return check_extract_bug_intent(IntentAnswer.model_validate(output), wanted)
+        case SummaryExpected():
+            return check_extract_bug_intent(SummaryAnswer.model_validate(output), wanted)
         case PlanExpected() | NoPlanExpected():
             return check_plan_page_steps(PlanAnswer.model_validate(output), wanted)
-        case DiagnosisExpected():
-            return check_classify_bug_diagnosis(DiagnosisAnswer.model_validate(output), wanted)
+        case OpinionExpected():
+            return check_classify_bug_diagnosis(OpinionAnswer.model_validate(output), wanted)
         case CodeExpected():
             return check_investigate_codebase(CodeAnswer.model_validate(output), wanted)
 
