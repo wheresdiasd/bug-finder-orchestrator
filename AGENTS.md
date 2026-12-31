@@ -14,4 +14,19 @@ Read the [product goals](docs/product.md) before you plan. They say what we buil
 | Decide together | Agree with the developer before you change a boundary, a shared type or a pattern, spend money, or do what can't be undone. |
 | Evidence before claims | Show what you checked, and say what you did not. |
 
+## Corrections we don't want to repeat
+
+| Rule | What enforces it |
+|---|---|
+| Pages use only names that are in the code | `tests/test_docs_check.py` |
+| Run `./check` before you push. GitHub runs the same file | `tests/test_repo_checks.py` |
+| A check runs in a test, not only when a skill is used | `tests/test_repo_checks.py` |
+| No home folders or servers in this public repo | `tests/test_repo_checks.py` |
+| A new step action, triage tag or stage gets a rule everywhere it matters | mypy |
+| Errors are printed and logged only through `event_logger.py`, which hides keys | `tests/test_redaction.py` |
+| Pages for people start with a picture or a short table, and use few words | Review |
+| Raw pass and fail numbers come before what you think they mean | Review |
+
+When the developer corrects you, fix the mistake and add its rule here. If the rule was already here with only a review behind it, make a type or a test hold it in the same change. Remove a rule once the mistake can't happen.
+
 The [technical notes](docs/README.md) lead to everything else.
