@@ -1,4 +1,4 @@
-"""Tests for the verify-docs-sync skill's check of the code names that the contract pages use."""
+"""Tests for the verify-docs-sync skill's checks of the links and code names in the docs."""
 
 import importlib.util
 import re
@@ -14,6 +14,11 @@ SCRIPT = ROOT / ".agents/skills/verify-docs-sync/scripts/check_docs.py"
 spec = importlib.util.spec_from_file_location("check_docs", SCRIPT)
 check_docs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_docs)
+
+
+def test_no_page_has_a_broken_link() -> None:
+    pages = [ROOT / page for page in check_docs.DEFAULT_DOCS]
+    assert check_docs.check_links_and_anchors(pages, ROOT)["findings"] == []
 
 
 def test_the_contract_pages_name_only_types_and_tests_that_exist() -> None:
