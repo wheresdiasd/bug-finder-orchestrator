@@ -30,6 +30,8 @@ Purple is the AI model. Green is our code. Orange is the sandbox.
 
 ## Who checks what
 
+mypy reads the code without running it and reports a value of the wrong kind. pydantic checks the values while the code runs.
+
 | Type | Made by | Checked by | When it is wrong |
 |---|---|---|---|
 | `BugReportInput` | You, in [cli.py](../src/orchestrator/cli.py) | `validate_report_input` | The command stops |
