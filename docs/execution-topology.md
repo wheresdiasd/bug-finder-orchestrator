@@ -17,7 +17,7 @@ A browser test passes through three containers, and it tests a fourth: one copy 
 ```mermaid
 flowchart LR
   subgraph BF["bug-finder container: keys and internet, no Docker"]
-    plan["Plan: the AI lists steps (PagePlan)"]
+    plan["Plan: the AI lists steps (CheckPlan)"]
     write["Write: page_steps.py writes repro.py"]
     record["Record: docker_runner.py reads the results"]
   end
@@ -39,7 +39,7 @@ flowchart LR
 
 ## Plan the steps
 
-An AI reads the bug report and the website's [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps), a file that lists each feature, how to reach it and the names of its elements. It returns a `PagePlan`, defined in [stage2_schemas.py](../src/orchestrator/stage2_schemas.py). The plan is data. The AI never writes code.
+An AI reads the bug report and the website's [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps), a file that lists each feature, how to reach it and the names of its elements. It returns a `CheckPlan`, defined in [stage2_schemas.py](../src/orchestrator/stage2_schemas.py). The plan is data. The AI never writes code.
 
 | Field | What it holds |
 |---|---|
@@ -346,7 +346,7 @@ If other Python ever reached `repro.py`, the container limits would still hold. 
 - Call any port on the website copy, because the sandbox shares its network.
 - Lock its own result files, for example with `chmod 000`, so `bug-finder` reads nothing and the test ends as `env_error`.
 
-It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's.
+It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's. For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#6-known-boundary-gaps-and-hardening-direction).
 
 There are two ways to close the gap:
 

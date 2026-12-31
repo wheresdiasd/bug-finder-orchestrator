@@ -1,22 +1,32 @@
 # Container Sandbox Design
 
-This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, isolating them from host secrets, networks, and filesystems.
+This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, what each container can reach today, and where the remaining host isolation gaps sit. For the step-by-step flow from a bug report to a `BrowserRecord`, see [execution-topology.md](execution-topology.md).
 
 ## 1. Trust Boundaries
 
-The orchestrator never runs Playwright scripts directly on the host or in its own container. Model API calls are outbound HTTPS requests made only by the orchestrator.
+The orchestrator never runs Playwright scripts directly on the host or in its own container. Model API calls are outbound HTTPS requests made only by the `bug-finder` container.
 
-- **`bug-finder` container (`compose.yaml`):** Holds the Google identity certificate read-only at `/run/identity`, loads keys into memory via `src/orchestrator/keys.py`, and calls model APIs and LangSmith. It has no Docker access and mounts run directories read-only.
-- **`runner` container (`src/sandbox/runner_service.py`):** The only component with `/var/run/docker.sock`. It has no keys and `network_mode: none`. It validates requests on a private Unix socket (`BF_RUNNER_SOCKET`), derives attempt paths from validated `run_id` and `attempt` numbers, enforces disk and output caps (`500 MiB`, `2000` files, `10 GiB` minimum free space), and cleans up leftover containers labeled `oneup.bug-finder=<website>`.
-- **Browser sandbox container (`docker/playwright-sandbox/Dockerfile`):** Runs one attempt against a single isolated test site (`--network container:<website>`) or an explicit `PLAYWRIGHT_DOCKER_NETWORK`, never `--network=host`. Without a chosen network, `src/sandbox/launch.py` passes `--network none`.
+| Container | Effective UID:GID today | Extra groups | Network | Key mounts and access |
+| --- | --- | --- | --- | --- |
+| `bug-finder` | `1000:1000` (`${BF_UID}:${BF_GID}`) | None | Outbound internet | `/run/identity:ro`, `BF_RUNS_DIR:ro`, `/repo:ro`, `runner-socket:ro`; no Docker access |
+| `runner` | `1000:1000` (`${BF_UID}:${BF_GID}`) | `${BF_DOCKER_GID}` | `none` | `/var/run/docker.sock`, `BF_RUNS_DIR:rw`, `runner-socket:rw`; no keys |
+| `website` (5 copies by default) | `1000:1000` (`USER node` from `node:22-slim`) | None | `none` | No host mounts; serves `127.0.0.1:5173` inside its own network namespace |
+| Browser `sandbox` (per attempt) | `1000:1000` (`launch.py` default, overriding `USER pwuser`) | None | `container:<website>` (or `none`) | `<attempt_dir>:/work:rw`; no keys, no internet, no Docker |
+
+- **`bug-finder` container ([compose.yaml](../compose.yaml)):** Holds the Google identity certificate read-only at `/run/identity`, loads keys into memory via [keys.py](../src/orchestrator/keys.py), and calls model APIs and LangSmith. It has no Docker access and mounts every folder read-only.
+- **`runner` container ([runner_service.py](../src/sandbox/runner_service.py)):** The only container with `/var/run/docker.sock` and the `docker:29-cli` binary ([docker/runner/Dockerfile](../docker/runner/Dockerfile)). It has no keys and `network_mode: none`. It validates requests on a private Unix socket (`BF_RUNNER_SOCKET`), derives attempt paths from validated `run_id` and `attempt` numbers, enforces disk and output caps (`500 MiB`, `2000` files, `10 GiB` minimum free space), restarts one website copy per attempt, and cleans up leftover containers labeled `oneup.bug-finder=<website>`.
+- **`website` container ([docker/website/Dockerfile](../docker/website/Dockerfile)):** Runs the tested site with `network_mode: none`, `cap_drop: [ALL]`, and `no-new-privileges:true`, with no host volume mounts.
+- **Browser `sandbox` container ([docker/playwright-sandbox/Dockerfile](../docker/playwright-sandbox/Dockerfile)):** Runs one attempt against a single isolated test site (`--network container:<website>`) or an explicit `PLAYWRIGHT_DOCKER_NETWORK`, never `--network=host`. Without a chosen network, [launch.py](../src/sandbox/launch.py) passes `--network none`.
+
+[test_protections.py](../tests/test_protections.py) pins the split so no service has both `BF_IDENTITY_DIR` and `/var/run/docker.sock`, every service drops all capabilities with `no-new-privileges:true`, `bug-finder` mounts only `:ro` volumes, and `runner`, `website`, and `sandbox` use `network_mode: none`.
 
 ## 2. Core Modules
 
-- `src/sandbox/script_validator.py`: Parses each script with `ast` into a `ValidatedScript`. Requires `def repro(page, target_url)`, allows only `playwright`, `re`, `urllib`, and `__future__` imports, and rejects `assert`, `raise`, `while`, extra functions/classes, `eval`/`exec`/`compile`/`open`/`__import__`/`input`/`breakpoint`, `.wait_for_timeout()`, and `.sleep()`.
-- `src/sandbox/launch.py`: Standard-library-only launcher that builds hardened `docker run` flags, strips the environment via `docker_environment()`, and monitors `.heartbeat` updates.
-- `src/sandbox/docker_runner.py`: Host wrapper (`run_in_docker`). Accepts only `ValidatedScript`, routes through `src/sandbox/runner_client.py` when `BF_RUNNER_SOCKET` is set or invokes `launch.py` directly otherwise, and parses results into a typed `BrowserRecord`.
-- `src/sandbox/container_entry.py`: Runs inside `docker/playwright-sandbox/Dockerfile` (base image `mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). Captures browser telemetry, writes artifacts, and maps outcomes to strict exit codes.
-- `src/sandbox/safe_results.py`: Reads artifact files using `O_NOFOLLOW`, rejecting symlinks, non-regular files, and text files over `2 MiB`.
+- [script_validator.py](../src/sandbox/script_validator.py): Parses each script with `ast` into a `ValidatedScript`. Requires `def repro(page, target_url)`, allows only `playwright`, `re`, `urllib`, and `__future__` imports, and rejects `assert`, `raise`, `while`, extra functions/classes, `eval`/`exec`/`compile`/`open`/`__import__`/`input`/`breakpoint`, `.wait_for_timeout()`, and `.sleep()`.
+- [launch.py](../src/sandbox/launch.py): Standard-library-only launcher that builds hardened `docker run` flags, strips the environment via `docker_environment()`, and monitors `.heartbeat` updates.
+- [docker_runner.py](../src/sandbox/docker_runner.py): Host wrapper (`run_in_docker`). Accepts only `ValidatedScript`, routes through [runner_client.py](../src/sandbox/runner_client.py) when `BF_RUNNER_SOCKET` is set or invokes `launch.py` directly otherwise, and parses results into a typed `BrowserRecord`.
+- [container_entry.py](../src/sandbox/container_entry.py): Runs inside `docker/playwright-sandbox/Dockerfile` (base image `mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). Captures browser telemetry, writes artifacts, and maps outcomes to strict exit codes.
+- [safe_results.py](../src/sandbox/safe_results.py): Reads artifact files using `O_NOFOLLOW`, rejecting symlinks, non-regular files, and text files over `2 MiB`.
 
 ## 3. Container Isolation Settings
 
@@ -24,11 +34,11 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | --- | --- | --- |
 | Lifecycle | `--rm --pull=never --log-driver=none` | Destroys container on exit without pulling or retaining Docker logs |
 | Root filesystem | `--read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m` | Blocks persistent writes and execution in `/tmp` |
-| Privileges | `--cap-drop=ALL --security-opt no-new-privileges --user <uid:gid>` | Drops capabilities and refuses root (`0` or `root` raises `ValueError`) |
+| Privileges | `--cap-drop=ALL --security-opt no-new-privileges --user <uid:gid>` | Drops capabilities and refuses root (`0` or `root` raises `ValueError`); defaults to caller UID:GID (`1000:1000` inside `runner`) |
 | Resource limits | `--memory=2g --cpus=1 --pids-limit=512 --ulimit fsize=209715200` | Caps RAM, CPU, PIDs, and individual file size (`200 MiB`) |
 | Timeouts | `30s` idle (`.heartbeat`), `300s` max, `330s` in-container `timeout -s KILL` | Stops hung or orphaned browser containers and maps them to `env_error` |
 | Network | `--network container:<website>`, explicit bridge, or `none` | Never allows `--network=host`; blocks outbound internet by default |
-| Mount | `<attempt_dir>:/work:rw` only | Exposes only `repro.py` and writable `artifacts/` |
+| Mount | `<attempt_dir>:/work:rw` only | Exposes `repro.py` and writable `artifacts/` inside `/work` |
 | Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
 
 In `compose.yaml`, `runner` limits concurrency to the pool of test sites (`BF_COPIES`, default `5`) and restarts one before each check so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A check that never starts a browser leaves fewer files.
@@ -57,3 +67,76 @@ The exit code is not the final outcome. After the check, `src/orchestrator/repro
 
 - **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
 - **Deterministic gating (`src/orchestrator/gates.py`):** `RunResult` gives no stop reason only when an `assertion_failed` outcome has a matching code-bug opinion and a quoted line that is in its file. [Why a run stops](contracts.md#why-a-run-stops) shows the decision.
+
+## 6. Known Boundary Gaps and Hardening Direction
+
+The current split keeps keys away from Docker and blocks external network egress from `runner`, `website`, and `sandbox`. Two host-level gaps still widen the blast radius if `runner`, `website`, or `sandbox` is compromised. (For the separate gap in where `repro.py` is validated, see [Why the script check has a gap](execution-topology.md#why-the-script-check-has-a-gap).)
+
+### Gap 1: `runner` combines untrusted I/O with raw `/var/run/docker.sock`
+
+Today `runner` violates privilege separation: the same container that parses requests from `bug-finder` over `runner.sock` and writes into `BF_RUNS_DIR` also mounts the host `/var/run/docker.sock` via `BF_DOCKER_GID`. Nothing between `runner` and `dockerd` enforces admission control over container images, flags, or mounts. If `runner` is compromised, it can ask `dockerd` to start a privileged container, bind-mount the host filesystem (including `~/.config/bug-finder-identity`), or override the sandbox image.
+
+Even if an external filter checked Docker API requests, a second confused-deputy path stays open as long as `runner` mounts `BF_RUNS_DIR` read-write and `dockerd` bind-mounts `<attempt_dir>:/work:rw` from the host filesystem: a compromised `runner` could replace `<attempt_dir>` with a symlink to a host directory and let `dockerd` follow it into the sandbox.
+
+#### Why a raw Docker Engine HTTP proxy is the wrong fix
+
+Putting a generic URL-level Docker socket proxy in front of `runner` does not close this boundary:
+
+- Proxies that permit `POST /containers/create` still allow `Privileged: true`, `NetworkMode: "host"`, arbitrary `Binds`, and arbitrary `Image`.
+- `runner_service.py` does not use only `create`/`start`/`stop`/`rm`/`inspect`/`wait`. It also uses `docker ps --filter label=...` (`remove_leftovers()`), `docker restart` (`reset_website()`), and container attach with HTTP `101` stream hijacking (required by `docker run` because `launch.py` sets `--log-driver=none`).
+- Building a custom JSON-validating HTTP + `101` proxy duplicates every flag already owned by `launch.py`, widens the parser attack surface across dozens of `HostConfig` fields, and still leaves the host bind-mount symlink race open unless mounts switch away from host bind paths.
+
+#### Target direction: narrow broker (`docker-gate`) and `volume-subpath`
+
+Move `/var/run/docker.sock` and `docker:29-cli` out of `runner` into a minimal broker container (`docker-gate`) with no network, no keys, no `BF_RUNS_DIR` mount, and no `runner.sock` mount:
+
+```mermaid
+flowchart LR
+  BF["bug-finder: keys and internet, no Docker"]
+  R["runner: runner.sock and runs volume, no Docker CLI or socket"]
+  G["docker-gate broker: sole docker.sock holder, no network or runs mount"]
+  D["Host dockerd (userns-remap on VPS)"]
+  W["website (UID 10100): no network, no mounts"]
+  S["sandbox (UID 10101): volume-subpath /work only"]
+
+  BF -->|"runner.sock"| R
+  R -->|"gate.sock (3 typed ops, close = kill)"| G
+  G -->|"/var/run/docker.sock"| D
+  D -.->|"restart and inspect"| W
+  D -.->|"run pinned image digest"| S
+  S <-->|"127.0.0.1:5173"| W
+```
+
+Key properties of the broker design:
+
+- **Three fixed operations only:** `remove_leftovers`, `reset_website` (copy index `1..BF_COPIES`), and `run_sandbox` (`run_id`, `attempt`, copy index). Closing the `gate.sock` connection triggers an immediate kill of the running sandbox, matching how `runner` already reacts when `bug-finder` disconnects.
+- **Single policy owner and image digest pinning:** `docker-gate` calls `build_docker_command()` in `launch.py` directly, resolves `BF_SANDBOX_IMAGE` to an immutable `sha256:...` image ID at startup, and rejects any caller-supplied image, network, user, or mount field. Socket peers can also be checked with kernel `SO_PEERCRED`.
+- **In-root path confinement (`volume-subpath`):** Backing `BF_RUNS_DIR` with a named Docker volume and mounting `<run_id>/attempt_<N>` via `--mount type=volume,...,volume-subpath=...` makes `dockerd` resolve the subpath strictly inside the volume root, closing host symlink bind-mount escapes.
+
+### Gap 2: Host UID 1000 ambient authority in `website` and `sandbox`
+
+[bf](../bf) requires the host operator to be Linux UID `1000`, the account that owns the repository, `~/.config/bug-finder-identity`, and membership in the `docker` group. Today every container runs with that same UID `1000`:
+
+- `website` inherits `USER node` (`1000:1000`) from `node:22-slim` in [docker/website/Dockerfile](../docker/website/Dockerfile), even though it mounts zero host files.
+- `sandbox` defines `USER pwuser` in [docker/playwright-sandbox/Dockerfile](../docker/playwright-sandbox/Dockerfile), but `runner_service.py` calls `build_docker_command()` without `user=`, so `_default_docker_user()` in `launch.py` passes `--user 1000:1000` (matching `runner`'s own UID/GID).
+
+That UID alignment creates two concrete problems today:
+
+1. **Host breakout lands as the operator:** Without user-namespace remapping, a process that escapes `website` or `sandbox` executes on the host kernel as UID `1000` with ambient authority over `~/.config/bug-finder-identity`, `./bf`, and host user files.
+2. **Writable `/work/repro.py` inside the sandbox:** Because `sandbox` and `runner` share UID `1000`, the browser process owns `/work` and `/work/repro.py`, so untrusted code in the sandbox can overwrite `/work/repro.py` or create files outside `/work/artifacts/`.
+
+#### Why Rootless Docker does not fit cleanly here
+
+Running Rootless Docker under host UID `1000` maps container UID `0` (root) directly to host UID `1000`, while non-root container UIDs map into subordinate ranges (`100000+`). That fights this repository's invariants:
+
+- Talking to the rootless `docker.sock` (`0600`, owned by host UID `1000`) or reading `~/.config/bug-finder-identity/private-key.pem` (`0600`, owned by host UID `1000`) from a container pushes services toward running as container UID `0`, which violates our no-root rules.
+- Chromium's own sandbox and cgroup limits add extra operational friction under rootless user namespaces.
+
+#### Target direction: dedicated non-1000 UIDs plus VPS `userns-remap`
+
+1. **Move untrusted and broker containers off UID `1000` everywhere (dev, CI, and VPS):** Assign dedicated UIDs/GIDs such as `website` (`10100`), `sandbox` (`10101`), and `docker-gate` (`10102`), and have `launch.py` forbid host UID `1000` alongside `0`/`root` when invoked by `docker-gate`. Have `runner` set group ownership (`10101`) and `2775` permissions on `artifacts/` only, so `sandbox` can read `/work/repro.py` and write inside `/work/artifacts/` without being able to edit `/work/repro.py` or files beside `artifacts/`.
+2. **Enable rootful Docker `userns-remap` on the VPS:** Configure `{"userns-remap": "default"}` in `/etc/docker/daemon.json` so every container except the no-network, no-data `docker-gate` broker (`userns_mode: host`) shifts into an unprivileged subordinate host UID range (for example `165536+`). Keep `./bf` usable on laptops and CI by warning when `userns-remap` is off and enforcing it only when an operator sets a strict production flag (such as `BF_REQUIRE_USERNS=1`).
+
+### Explicit boundary: shared host kernel
+
+Neither `docker-gate` nor `userns-remap` protects against a Linux kernel zero-day inside Chromium or Node. Standard Docker containers share the host kernel; isolating hostile code against kernel exploits requires a separate kernel or microVM runtime such as gVisor or Firecracker, which is outside the current single-host Compose design.
