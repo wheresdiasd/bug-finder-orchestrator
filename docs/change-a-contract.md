@@ -20,12 +20,10 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 flowchart LR
     edit["Edit"] --> mypy["uv run mypy"]
     mypy -->|error| edit
-    mypy -->|clean| ruff["uv run ruff check<br>src tests prompt_checks"]
-    ruff -->|error| edit
-    ruff -->|clean| tests["uv run pytest -q"]
-    tests -->|failure| edit
-    tests -->|"changed the sandbox"| build["./bf build"]
-    tests -->|"changed what the AI reads"| paid["Paid prompt checks"]
+    mypy -->|clean| check["./check"]
+    check -->|failure| edit
+    check -->|"changed the sandbox"| build["./bf build"]
+    check -->|"changed what the AI reads"| paid["Paid prompt checks"]
 ```
 
 The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#prompt-checks) gives the command for the paid prompt checks.
@@ -82,12 +80,10 @@ Steps 2 to 4 are only for a field without a default.
 |---|---|---|---|
 | 1 | Add the member | `StepAction` | |
 | 2 | Write its line of Playwright, with the value in `repr()` | `_code`, in `page_steps.py` | mypy: `return` |
-| 3 | Does it check the page? Add it to `CHECKS` | `page_steps.py` | **Nothing** |
-| 4 | Does it take no value? Add it to `_NO_VALUE` | `page_steps.py` | **Nothing** |
-| 5 | Does it work without a name? Add it to `_NAME_OPTIONAL` | `page_steps.py` | **Nothing** |
-| 6 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
-| 7 | Test it | `test_each_step_is_one_line_of_the_test` and `test_text_from_a_report_cannot_become_code` | **Nothing** |
-| 8 | Run the paid prompt checks | `plan_page_steps` | **Nothing** |
+| 3 | Say if it checks the page, and if it needs a name and a value | `rule_for`, in `page_steps.py` | mypy: `return` |
+| 4 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
+| 5 | Test it | `test_each_step_is_one_line_of_the_test` and `test_text_from_a_report_cannot_become_code` | **Nothing** |
+| 6 | Run the paid prompt checks | `plan_page_steps` | **Nothing** |
 
 `repr()` in step 2 stops text from a bug report from becoming code.
 
@@ -140,7 +136,7 @@ def right(way: Attempt) -> str:
 """,
 ```
 
-Run it with `uv run pytest -q tests/test_type_contracts.py -k an_attempt`.
+Run it with `uv run pytest -q tests/test_type_contracts.py -k <name of the case>`.
 
 ## When mypy complains
 

@@ -27,6 +27,8 @@ def _areas(path: str, *lines: str, sign: str = "+") -> set[str]:
     ("src/orchestrator/gates.py", "CODE_BUG_TAGS = frozenset(TriageTag)", "+", "Gates and permissions"),
     ("src/orchestrator/repo_agent.py", "x = 1", "-", "Gates and permissions"),
     (".github/workflows/ci.yml", "x", "+", "Safety checks"),
+    ("check", "exit 0", "+", "Safety checks"),
+    ("src/x.py", "import logging  # allowed: a library needs it; until 2027-01-31; approved by Diego", "+", "Rule exception"),
     ("prompt_checks/datasets/investigate_codebase.jsonl", "{}", "-", "Safety checks"),
     ("tests/conftest.py", "collect_ignore = []", "+", "Safety checks"),
     ("tests/test_protections.py", "    assert x", "-", "Safety checks"),

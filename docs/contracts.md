@@ -219,18 +219,15 @@ flowchart TD
 |---|---|---|
 | A field of `ReportSummary` | The saved prompt cases | A test |
 | A field description that the AI reads | Run the paid prompt checks | **Nothing** |
-| `StepAction` | `_code` in `page_steps.py` | mypy |
-| `StepAction` | `CHECKS`, `_NO_VALUE` and `_NAME_OPTIONAL` | **Nothing** |
-| `TriageTag` | `CODE_BUG_TAGS` or `SETUP_TAGS` | **Nothing** |
-| `StageName` | `_stage_error_reason` | mypy |
-| `StageName` | `STAGE_TIERS` | **Nothing** |
+| `StepAction` | `_code` and `rule_for`, in `page_steps.py` | mypy |
+| `TriageTag` | `_what_to_fix`, in `gates.py` | mypy |
+| `StageName` | `_stage_error_reason` and `_stage_tier` | mypy |
 | `RunRequest` or `ContainerResult` | `parse_request` or `parse_reply` | A test |
 | A key in `container_entry.py` | The reader in `docker_runner.py` | A test |
 | Any sandbox file | Build both images: `./bf build` | **Nothing** |
 | The form of a run ID | `state.py` and `RUN_ID_RE` | **Nothing** |
 | A printed key | The answer types in [checks.py](../prompt_checks/checks.py) | A test |
 | A printed key | The README example and the wiki | **Nothing** |
-| `BF_RUNNER_SOCKET`, `BF_RUNS_DIR` or `BF_TARGET_URL` | The same value in both containers | **Nothing** |
 
 ## Around a run
 
@@ -241,6 +238,7 @@ flowchart TD
 | Runner settings | `Settings` | The runner, when it starts |
 | Keys | `GOOGLE_KEYS` | `load_keys`, before any stage |
 | Event log | `EventType` | mypy, and keys are hidden before each write |
+| Errors on the terminal | `write_stderr` | Keys are hidden in it, and `load_keys` sends crashes through it |
 | LangSmith traces | `traced` | Keys are hidden before each upload, or nothing is sent |
 
 ## What the types do not promise

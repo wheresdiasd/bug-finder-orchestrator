@@ -17,7 +17,7 @@ from prompt_checks.datasets import (
     known_prompt,
     read_expected,
 )
-from src.orchestrator.page_steps import CHECKS
+from src.orchestrator.page_steps import rule_for
 from src.orchestrator.schemas import ReportSummary, RunStatus
 from src.orchestrator.stage2_schemas import CodeQuote, FailureOpinion, CheckPlan, ProblemMatch
 
@@ -127,7 +127,7 @@ def check_plan_page_steps(answer: PlanAnswer, expected: PlanExpected | NoPlanExp
 
     steps = [step for way in plan.ways_in for step in way.steps] + plan.then
     used = {step.name for step in steps}
-    checked = {step.name for step in steps if step.action in CHECKS}
+    checked = {step.name for step in steps if rule_for(step.action).is_check}
     scores = {
         "can_run": 1.0 if answer.problem is None else 0.0,
         "uses_the_feature": 1.0 if set(expected.must_use) <= used else 0.0,

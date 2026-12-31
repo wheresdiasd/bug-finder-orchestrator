@@ -1,56 +1,38 @@
 #!/usr/bin/env python3
-"""Verify links, stale terms, em dashes and code names in the current documentation."""
+"""Verify links, em dashes and code names in every page of the repository."""
 
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-DEFAULT_DOCS: tuple[str, ...] = (
-    "AGENTS.md",
-    "README.md",
-    "docs/README.md",
-    "docs/product.md",
-    "docs/contracts.md",
-    "docs/change-a-contract.md",
-    "docs/testing.md",
-    "docs/feature_map.template.md",
-    "demo_app/feature_map.md",
-    "docs/vps-sandbox-design.md",
-    "docs/execution-topology.md",
-    "docs/tech-stack.md",
-    "docs/try-the-page-first.md",
-)
-
-# Names that left the code. Matched as whole words, so `bug_proven` does not match `bug_proven_exact`.
-RETIRED_NAMES: tuple[str, ...] = (
-    "bug_proven", "not_reproduced", "proof_does_not_match_report", "guilty_files", "ConfirmedCause",
-    "ReproProof", "WayResult", "ReproOutcome", "boundary_blocked", "BOUNDARY_BLOCKED", "BoundaryType",
-    "blocking_boundary", "Stage1Result", "Stage2Result", "exploratory_fallback", "EXPLORATORY_FALLBACK",
-    "escalated", "ESCALATED", "diagnosis_round", "with_cause", "PLAN_FIX", "plan_fix_failed",
-    "FIX_VERIFY", "fix_verify_failed", "UI_TO_CLIENT", "ui_to_client", "CLIENT_TO_BACKEND",
-    "client_to_backend", "proceed_to_stage3",
-    "BugIntent", "PagePlan", "DiagnosticReport", "ProofMatch", "proof_match", "same_failure", "SAME_FAILURE",
-    "different_failure", "DIFFERENT_FAILURE", "CodeCause",
-    "IntentInputs", "IntentExpected", "IntentAnswer", "DiagnosisInputs", "DiagnosisExpected", "DiagnosisAnswer",
-    "build_classify_diagnosis_messages", "build_page_plan_messages",
-)
-STALE_TERMS_RE = re.compile(
-    r"\brunner\.py\b|repro_checkout\.py|srv2261724\.hstgr\.cloud|repro_exec\.py|STEP_HANDLERS|v1\.58\.0"
-    rf"|\b(?:{'|'.join(RETIRED_NAMES)})\b"
-)
 EM_DASH = "\u2014"
 
-# The pages whose code names are compared with the code. Other pages also name libraries' types.
-CODE_NAME_DOCS: tuple[str, ...] = ("docs/contracts.md", "docs/change-a-contract.md")
-# A whole code span that is a capitalized name, such as `BrowserRecord` or `Step.action`, or a test name.
-TYPE_NAME_RE = re.compile(r"`([A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*)(?:\.\w+)*`")
-TEST_NAME_RE = re.compile(r"`(test_\w+)`")
+# Every tracked page is checked, so a new page needs no list. Old prompt versions keep the names of their time.
+NOT_PAGES = "src/orchestrator/prompts/"
+# Skill pages also name the shell variables and scratch files of their own examples.
+SKILL_FOLDERS = (".agents/", ".claude/")
+
+# A page says which of its names belong to another tool or to a plan: <!-- Not in our code: HostConfig, run_sandbox -->
+OUTSIDE_NAMES_RE = re.compile(r"<!-- Not in our code: ([^>]*) -->")
+
+# In these two pages a single plain word in code font must be a real name too.
+CONTRACT_PAGES = ("docs/contracts.md", "docs/change-a-contract.md")
+
+# Words that can only be a name from the code: `BrowserRecord`, `problem_seen`, `_code`, `BF_COPIES`.
+CODE_NAME_RE = re.compile(r"(?<![\w/.-])(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|_*[A-Za-z][A-Za-z0-9]*_\w+|_+[A-Za-z]\w*)\b")
+# A whole code span that is one word, such as `passed`, and not a value such as `30s`. Read in the contract pages only,
+# because elsewhere `Image` can be a word of Docker's.
+WORD_SPAN_RE = re.compile(r"`([A-Za-z]\w*)`")
+URL_RE = re.compile(r"https?://\S+")
+NOT_CODE_NAMES = frozenset({"KiB", "MiB", "GiB", "__builtins__"})
 
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
@@ -66,20 +48,22 @@ def _read_lines(path: Path) -> list[str] | None:
         return None
 
 
-def _strip_code_blocks(lines: list[str]) -> list[tuple[int, str]]:
-    """Return (1-based lineno, line) tuples excluding fenced code blocks."""
+def _strip_code_blocks(lines: list[str], keep_diagrams: bool = False) -> list[tuple[int, str]]:
+    """Return (1-based lineno, line) tuples excluding fenced code blocks, or all but the Mermaid ones."""
     out: list[tuple[int, str]] = []
     fence: str | None = None
+    diagram = False
     for lineno, line in enumerate(lines, start=1):
         match = FENCE_RE.match(line)
         if match:
             marker = match.group(1)[0]
             if fence is None:
                 fence = marker
+                diagram = keep_diagrams and line.strip().endswith("mermaid")
             elif marker == fence:
                 fence = None
             continue
-        if fence is None:
+        if fence is None or diagram:
             out.append((lineno, line))
     return out
 
@@ -164,26 +148,6 @@ def check_links_and_anchors(doc_paths: list[Path], repo_root: Path) -> dict[str,
     return _result("relative_links_and_anchors", not findings, findings, {"links_checked": links_checked})
 
 
-def check_stale_terms(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
-    findings: list[str] = []
-    for doc in doc_paths:
-        lines = _read_lines(doc)
-        if lines is None:
-            findings.append(f"{doc}: missing or unreadable")
-            continue
-        try:
-            label = str(doc.relative_to(repo_root))
-        except ValueError:
-            label = str(doc)
-
-        for lineno, line in enumerate(lines, start=1):
-            hits = list(dict.fromkeys(m.group(0) for m in STALE_TERMS_RE.finditer(line)))
-            if hits:
-                findings.append(f"{label}:{lineno}: stale term(s) {', '.join(hits)} | {line.strip()}")
-
-    return _result("stale_terms", not findings, findings)
-
-
 def check_em_dashes(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
     findings: list[str] = []
     for doc in doc_paths:
@@ -203,18 +167,38 @@ def check_em_dashes(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
     return _result("em_dashes", not findings, findings)
 
 
-def _python_words(repo_root: Path, folders: tuple[str, ...]) -> set[str]:
+def _tracked_files(repo_root: Path) -> list[str]:
+    done = subprocess.run(["git", "-C", str(repo_root), "ls-files", "-z"], capture_output=True, text=True, check=True)
+    return [name for name in done.stdout.split("\0") if name and (repo_root / name).is_file()]
+
+
+def tracked_pages(repo_root: Path) -> list[Path]:
+    """Every Markdown page in the repository, except the prompts."""
+    return [repo_root / f for f in _tracked_files(repo_root) if f.endswith(".md") and not f.startswith(NOT_PAGES)]
+
+
+def _is_code(name: str) -> bool:
+    # This file and its test name things that are not in the code.
+    return not name.endswith((".md", ".lock", "check_docs.py", "test_docs_check.py"))
+
+
+def _code_words(repo_root: Path) -> set[str]:
+    """Every word in a tracked file that is not a page, and in the paths of those files."""
     words: set[str] = set()
-    for folder in folders:
-        for path in sorted((repo_root / folder).rglob("*.py")):
-            words.update(re.findall(r"\w+", "\n".join(_read_lines(path) or [])))
+    for name in _tracked_files(repo_root):
+        if not _is_code(name):
+            continue
+        words.update(re.findall(r"\w+", name))
+        try:
+            words.update(re.findall(r"\w+", (repo_root / name).read_text(encoding="utf-8")))
+        except UnicodeDecodeError:
+            continue
     return words
 
 
 def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
-    """A type or a test that a page names in code font must still be a word in the code."""
-    types = _python_words(repo_root, ("src", "prompt_checks"))
-    tests = _python_words(repo_root, ("tests",))
+    """A page may use only names that are in the code now, or that it says are not ours, in a sentence or a diagram."""
+    known = _code_words(repo_root) | NOT_CODE_NAMES | set(dir(builtins))
     findings: list[str] = []
     for doc in doc_paths:
         lines = _read_lines(doc)
@@ -225,12 +209,20 @@ def check_code_names(doc_paths: list[Path], repo_root: Path) -> dict[str, Any]:
             label = str(doc.relative_to(repo_root))
         except ValueError:
             label = str(doc)
+        if label.startswith(SKILL_FOLDERS):
+            continue
 
-        for lineno, line in _strip_code_blocks(lines):
-            gone = [name for name in TYPE_NAME_RE.findall(line) if name not in types]
-            gone += [name for name in TEST_NAME_RE.findall(line) if name not in tests]
-            for name in dict.fromkeys(gone):
-                findings.append(f"{label}:{lineno}: `{name}` is not in the code")
+        outside = {name for line in lines for names in OUTSIDE_NAMES_RE.findall(line) for name in re.findall(r"\w+", names)}
+        findings += [f"{label}: `{name}` is in the code now. Take it out of the page's list" for name in sorted(outside & known)]
+        for lineno, line in _strip_code_blocks(lines, keep_diagrams=True):
+            text = URL_RE.sub("", OUTSIDE_NAMES_RE.sub("", line))
+            plain_words = WORD_SPAN_RE.findall(text) if label in CONTRACT_PAGES else []
+            for name in dict.fromkeys(CODE_NAME_RE.findall(text) + plain_words):
+                if name not in known | outside:
+                    findings.append(
+                        f"{label}:{lineno}: `{name}` is not in the code. Use the name that replaced it. If it belongs to "
+                        f"another tool or a plan, add this to the page: <!-- Not in our code: {name} -->"
+                    )
 
     return _result("code_names", not findings, findings)
 
@@ -251,27 +243,24 @@ def format_report(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify doc links, anchors, stale terms, em dashes and code names."
+        description="Verify doc links, anchors, em dashes and code names."
     )
     parser.add_argument("--repo-root", default=".", help="Repository root path (default: '.').")
     parser.add_argument(
         "--docs",
         nargs="+",
-        help="Optional doc paths to check instead of the default set.",
+        help="Optional doc paths to check instead of every tracked page.",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON output instead of text.")
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
-    raw_docs = args.docs if args.docs else list(DEFAULT_DOCS)
-    doc_paths = [Path(p).resolve() if Path(p).is_absolute() else (repo_root / p).resolve() for p in raw_docs]
+    doc_paths = [(repo_root / p).resolve() for p in args.docs] if args.docs else tracked_pages(repo_root)
 
     checks = [
         check_links_and_anchors(doc_paths, repo_root),
-        check_stale_terms(doc_paths, repo_root),
         check_em_dashes(doc_paths, repo_root),
-        # With --docs, the named pages are checked. Otherwise only the pages that promise real names.
-        check_code_names(doc_paths if args.docs else [repo_root / doc for doc in CODE_NAME_DOCS], repo_root),
+        check_code_names(doc_paths, repo_root),
     ]
 
     report = {
