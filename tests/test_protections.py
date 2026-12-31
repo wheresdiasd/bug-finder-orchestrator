@@ -225,7 +225,7 @@ def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> 
 
 
 def test_only_the_sandbox_says_which_script_ran() -> None:
-    """The fixer will rerun this script as record, so the model must not be able to choose it."""
+    """A later fix step would rerun this script, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
     result = RunResult(ways=[_way(AttemptOutcome.PASSED, "ok.py"), _way(path="real.py")], opinion=_judge(), suspected_code=CHECKED_CODE)
     assert result.repro_script_path == "real.py" and result.stop_reason is None
