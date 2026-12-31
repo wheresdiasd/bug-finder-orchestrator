@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 from types import FrameType
-from typing import Callable
+from typing import Callable, TypedDict
 
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -46,6 +46,15 @@ MIN_FREE_BYTES = 10 * 1024**3
 MIN_FREE_INODES = 100_000
 WEBSITE_READY_SECONDS = 60
 DOCKER_SECONDS = 30
+
+
+class Settings(TypedDict):
+    """Everything the runner takes from its environment. main loads each one before it serves a request."""
+
+    BF_RUNS_DIR: str
+    BF_TARGET_URL: str
+    BF_SANDBOX_IMAGE: str
+    BF_WEBSITE: str
 
 
 class Refused(ValueError):
@@ -153,7 +162,7 @@ def reset_website(name: str) -> None:
 
 
 def handle_request(
-    raw: bytes, settings: dict[str, str], free: queue.SimpleQueue[str], caller_gone: Callable[[], bool] = lambda: False
+    raw: bytes, settings: Settings, free: queue.SimpleQueue[str], caller_gone: Callable[[], bool] = lambda: False
 ) -> dict[str, object]:
     """Validate one request, wait for a free website copy, and test it. No two tests share a copy.
 
@@ -169,7 +178,7 @@ def handle_request(
 
 
 def _run_test(
-    run_id: str, attempt: int, script: str, website: str, settings: dict[str, str], caller_gone: Callable[[], bool]
+    run_id: str, attempt: int, script: str, website: str, settings: Settings, caller_gone: Callable[[], bool]
 ) -> ContainerResult:
     """Run one test with fixed settings and return the container result, with its output trimmed."""
     runs_dir = Path(settings["BF_RUNS_DIR"])
@@ -291,14 +300,19 @@ class RunnerServer(socketserver.ThreadingUnixStreamServer):
 
     daemon_threads = True  # A running test must not delay a stop; its container is removed there.
 
-    def __init__(self, socket_path: str, settings: dict[str, str], free: queue.SimpleQueue[str]) -> None:
+    def __init__(self, socket_path: str, settings: Settings, free: queue.SimpleQueue[str]) -> None:
         self.settings, self.free = settings, free
         super().__init__(socket_path, _Handler)
 
 
 def main() -> int:
     """Serve requests on a private socket file."""
-    settings = {k: os.environ[k] for k in ("BF_RUNS_DIR", "BF_TARGET_URL", "BF_SANDBOX_IMAGE", "BF_WEBSITE")}
+    settings = Settings(
+        BF_RUNS_DIR=os.environ["BF_RUNS_DIR"],
+        BF_TARGET_URL=os.environ["BF_TARGET_URL"],
+        BF_SANDBOX_IMAGE=os.environ["BF_SANDBOX_IMAGE"],
+        BF_WEBSITE=os.environ["BF_WEBSITE"],
+    )
     free = free_copies(settings["BF_WEBSITE"], int(os.environ["BF_COPIES"]))
     socket_path = Path(os.environ["BF_RUNNER_SOCKET"])
 
