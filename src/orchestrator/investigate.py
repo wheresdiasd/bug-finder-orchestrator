@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.errors import GraphRecursionError
 
 from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
-from src.orchestrator.models import ask, get_model
+from src.orchestrator.models import ask, get_model, resolve_model_name
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     RepoAgent,
@@ -24,7 +24,7 @@ from src.orchestrator.stage2_prompts import (
     build_quote_problem_message,
 )
 from src.orchestrator.stage2_schemas import Attempt, CodeQuote, FailureOpinion, QuoteCheckedCode, SuspectedCode
-from src.orchestrator.state import SharedState
+from src.orchestrator.state import SharedState, start_step
 from src.orchestrator.tracing import traced
 
 PROMPT_ID = "investigate_codebase"
@@ -191,6 +191,7 @@ def run_investigate(
     run_id, stage = state["run_id"], StageName.INVESTIGATE
     recursion_limit = max(12, max_turns * 2 + 6)
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
+    start_step(state, stage, prompt, resolve_model_name(stage))
     arch_text, arch_path = load_architecture_doc_with_path(root)
     log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {
         "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),

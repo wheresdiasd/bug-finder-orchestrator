@@ -62,7 +62,7 @@ def _judge(**changes: Any) -> FailureOpinion:
 CHECKED_CODE = QuoteCheckedCode(causes=[CodeQuote(file="pay.js", quote="onClick={() => {}}", why="Does nothing")])
 
 
-@pytest.mark.parametrize("name", ["bug-finder", "runner", "website"])
+@pytest.mark.parametrize("name", ["bug-finder", "runner", "website", "recorder"])
 def test_services_drop_privileges(name: str) -> None:
     service = SERVICES[name]
     assert service["cap_drop"] == ["ALL"]
@@ -70,13 +70,13 @@ def test_services_drop_privileges(name: str) -> None:
     assert not service.get("privileged") and "cap_add" not in service
 
 
-@pytest.mark.parametrize("name", ["bug-finder", "runner"])
+@pytest.mark.parametrize("name", ["bug-finder", "runner", "recorder"])
 def test_our_services_are_read_only_and_not_root(name: str) -> None:
     assert SERVICES[name]["read_only"] is True
     assert SERVICES[name]["user"] == "${BF_UID}:${BF_GID}"
 
 
-@pytest.mark.parametrize("name", ["runner", "website", "sandbox"])
+@pytest.mark.parametrize("name", ["runner", "website", "sandbox", "recorder"])
 def test_services_without_keys_have_no_network(name: str) -> None:
     assert SERVICES[name]["network_mode"] == "none"
 
@@ -86,6 +86,16 @@ def test_no_service_has_both_keys_and_docker() -> None:
     with_identity = {name for name, s in SERVICES.items() if "BF_IDENTITY_DIR" in str(s)}
     assert with_docker == {"runner"}
     assert with_identity == {"bug-finder"}
+
+
+def test_the_recorder_has_no_keys_and_writes_only_records() -> None:
+    """It reads what an untrusted container printed, so it gets nothing that a bad line could misuse."""
+    recorder = SERVICES["recorder"]
+    assert recorder["profiles"] == ["record"] and recorder["image"] == SERVICES["bug-finder"]["image"]
+    assert "env_file" not in recorder and "environment" not in recorder and "build" not in recorder
+    assert "BF_IDENTITY_DIR" not in str(recorder) and DOCKER_SOCKET not in str(recorder)
+    assert recorder["volumes"] == ["${BF_RECORDS_DIR}:${BF_RECORDS_DIR}:rw", "${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro"]
+    assert (recorder["mem_limit"], recorder["pids_limit"]) == ("512m", 128)
 
 
 def test_compose_passes_no_keys() -> None:
@@ -105,15 +115,26 @@ def test_tracing_needs_no_env_file() -> None:
     assert settings["LANGSMITH_ENDPOINT"] == "${LANGSMITH_ENDPOINT:-https://eu.api.smith.langchain.com}"
 
 
-def _launch(tmp_path: Path) -> subprocess.CompletedProcess[str]:
-    """Do `./bf run` with a fake docker command."""
+def _launch(tmp_path: Path, *, customer: str | None = "acme\n", site: bool = True) -> subprocess.CompletedProcess[str]:
+    """Do `./bf run` with a fake docker command, a started website and a customer name."""
     for name, body in {"id": "echo 1000", "stat": "echo 0", "docker": "echo docker was called"}.items():
         (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (tmp_path / name).chmod(0o755)
     data = tmp_path / "data"
-    data.mkdir()
-    (data / "current-site").write_text("demo\n", encoding="utf-8")
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "BF_DATA_DIR": str(data), "HOME": str(tmp_path)}
+    data.mkdir(exist_ok=True)
+    if site:
+        started = {"application": "demo", "app_commit": "0123456789ab", "site_tag": "main-0123456789ab"}
+        (data / "current-site.json").write_text(json.dumps(started) + "\n", encoding="utf-8")
+    customer_dir = tmp_path / "customer"
+    customer_dir.mkdir(exist_ok=True)
+    if customer is not None:
+        (customer_dir / "customer").write_text(customer, encoding="utf-8")
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "BF_DATA_DIR": str(data),
+        "HOME": str(tmp_path),
+        "BF_CUSTOMER_DIR": str(customer_dir),
+    }
     return subprocess.run(["bash", str(ROOT / "bf"), "run", "r"], env=env, capture_output=True, text=True, timeout=10)
 
 
@@ -137,6 +158,36 @@ def test_launcher_warns_before_the_certificate_expires(tmp_path: Path, days: int
     done = _launch(tmp_path)
     assert done.returncode == 0 and "docker was called" in done.stdout
     assert ("within 30 days" in done.stderr) is warns
+
+
+@pytest.mark.parametrize(
+    ("customer", "said"),
+    [(None, "Missing"), ("", "one name"), ("Acme\n", "one name"), ("acme\nother\n", "one name"), ("../x\n", "one name")],
+)
+def test_launcher_stops_without_a_customer_name(tmp_path: Path, customer: str | None, said: str) -> None:
+    """Every record names its customer, so a run without one must not start or cost anything."""
+    done = _launch(tmp_path, customer=customer)
+    assert done.returncode == 1
+    assert said in done.stderr and "docker was called" not in done.stdout
+
+
+def test_launcher_stops_when_records_cannot_be_written(tmp_path: Path) -> None:
+    records = tmp_path / "data" / "records"
+    records.mkdir(parents=True)
+    records.chmod(0o555)
+    try:
+        done = _launch(tmp_path)
+    finally:
+        records.chmod(0o755)
+    assert done.returncode == 1
+    assert "Can't write run records" in done.stderr and "docker was called" not in done.stdout
+    assert list(records.iterdir()) == []
+
+
+def test_launcher_stops_without_a_started_website(tmp_path: Path) -> None:
+    done = _launch(tmp_path, site=False)
+    assert done.returncode == 1
+    assert "Start a website first" in done.stderr and "docker was called" not in done.stdout
 
 
 def test_bug_finder_can_only_read_its_folders() -> None:

@@ -55,6 +55,7 @@ def run_stage2(
     if state.get("summary") is None:
         raise ValueError("Stage 2 requires state['summary'] from Stage 1.")
     feature_map = load_feature_map(Path(repo_root))
+    state["feature_map"] = feature_map or None
 
     stage = StageName.REPRODUCE
     round2_ways: list[Attempt] = []

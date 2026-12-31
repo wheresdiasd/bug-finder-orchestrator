@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum
 import json
+import os
 from pathlib import Path
 import sys
 import traceback
@@ -48,6 +49,32 @@ def traceback_text(exc: BaseException) -> str:
 def print_crash(kind: type[BaseException], exc: BaseException, trace: TracebackType | None) -> None:
     """Print a crash as Python does, with keys hidden. `load_keys` makes this the process's `sys.excepthook`."""
     write_stderr(traceback_text(exc))
+
+
+@contextmanager
+def stdout_for_one_answer() -> Iterator[Callable[[bytes], None]]:
+    """Send everything written to stdout to stderr instead, and yield the one writer that still reaches stdout.
+
+    Python's `print`, a C library's `write(1, ...)` and a child process all go to stderr, so the
+    reader of stdout gets only what the writer wrote. Stdout comes back when the block ends.
+    """
+    saved = os.dup(1)
+    os.set_inheritable(saved, False)
+    os.dup2(2, 1)
+    old_stdout, sys.stdout = sys.stdout, sys.stderr
+
+    def write(data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(saved, view):]
+
+    try:
+        yield write
+    finally:
+        sys.stdout.flush()
+        sys.stdout = old_stdout
+        os.dup2(saved, 1)
+        os.close(saved)
 
 
 class EventLogger:

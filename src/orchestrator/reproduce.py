@@ -12,13 +12,13 @@ from langsmith.utils import ContextThreadPoolExecutor
 from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import RunResult
-from src.orchestrator.models import ask, get_model
+from src.orchestrator.models import ask, get_model, resolve_model_name
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_check_plan_messages
 from src.orchestrator.stage2_schemas import Attempt, CheckPlan, WayIn
-from src.orchestrator.state import SharedState
+from src.orchestrator.state import SharedState, start_step
 from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import AttemptOutcome, BrowserRecord
@@ -127,6 +127,7 @@ def run_reproduce(
     run_id = state["run_id"]
     prompt = load_prompt(PROMPT_ID, version=prompt_version)
     stage = StageName.REPRODUCE
+    start_step(state, stage, prompt, resolve_model_name(stage))
     started: dict[str, JsonValue] = {"target_url": target_url, **stamp_prompt_metadata(prompt)}
     if rejected is not None:
         started["rejected_because"] = rejected.wrong_steps_because

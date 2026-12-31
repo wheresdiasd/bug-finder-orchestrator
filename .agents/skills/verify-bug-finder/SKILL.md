@@ -76,6 +76,7 @@ Every `run` and `paid` invocation preserves its raw evidence in `var/verify/<ts>
 - `usage.json`: recorded per-model token usage extracted from the JSONL event log.
 - `logs/`: copied `var/logs/` JSONL event logs.
 - `runs/`: copied `var/runs/` Playwright scripts, screenshots, and page evidence.
+- `records/`: copied `var/records/` run records. Each copy uses its own `BF_CUSTOMER_DIR` holding `verify-customer`.
 - `docker-events.log`: filtered container lifecycle events (`create`, `start`, `die`, `destroy`) for this run.
 - `*-bf.log`: full stdout/stderr of `./bf build`, `./bf start`, and `./bf stop`.
 
@@ -83,7 +84,7 @@ Every `run` and `paid` invocation preserves its raw evidence in `var/verify/<ts>
 
 Cleanup runs unconditionally inside `finally`, including on exceptions, timeouts, `SIGTERM`, and `SIGHUP`:
 
-1. Copies `var/logs` and `var/runs` into `var/verify/<ts>/` and counts `var/records` files.
+1. Copies `var/logs`, `var/runs` and `var/records` into `var/verify/<ts>/` and counts `var/records` files.
 2. Runs `./bf stop` and force-removes any remaining containers, browser sandboxes, networks, or volumes matching the run's Compose project label.
 3. Removes only the temporary Docker image tags created by this run (including the exact `bug-finder-website:<tag>` built for this copy).
 4. Deletes the temporary repo copy while leaving `var/verify/<ts>/` intact.
