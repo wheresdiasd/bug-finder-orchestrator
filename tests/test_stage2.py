@@ -255,7 +255,7 @@ def test_ways_run_together_and_results_keep_the_order_of_the_plan(
     run = _Run(repo, [], plans=[_plan("open-hero", "open-header")])
     monkeypatch.setattr(run, "browser", _browser)
     assert [line.split(":")[0] for line in run.go().tried] == ["open-hero", "open-header"]
-    assert [way["record"]["attempt"] for way in run.state["repro_history"]] == [1, 2]
+    assert [way.record.attempt for way in run.state["attempts"]] == [1, 2]
 
 
 def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
@@ -288,7 +288,7 @@ def test_wrong_steps_are_corrected_once(repo: Path, second_fails: str | None, se
     assert run.go().stop_reason == stop_reason
     assert run.attempts == ["attempt_1", "attempt_2"]
     assert "THE DRAWER WAS CLOSED" in run.message("CheckPlan", 1) and "- button Join" in run.message("CheckPlan", 1)
-    assert len(run.state["repro_history"]) == 2
+    assert len(run.state["attempts"]) == 2
 
 
 def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) -> None:
@@ -1494,3 +1494,161 @@ def test_cli_stage1_only_preserves_raw_non_ascii_and_survives_lone_surrogate(
     monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: model_surr)
     assert cli.main(["--text", "broken"]) == 0
     assert "/café" in capsys.readouterr().out
+
+
+def test_cli_output_byte_identical_json_for_stage1_and_stage2(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Stage 1 stop preserves ensure_ascii=False and Stage 2 completion preserves ensure_ascii=True."""
+    from pydantic import ValidationError
+    from src.orchestrator.gates import ReadingResult
+
+    summary = ReportSummary(
+        page="/café",
+        expected_behavior="Öffnet Menü — sofort",
+        actual_behavior="Nichts passiert (日本語)",
+        possible_failure="Bouton cassé",
+        missing_info=["Étape 1"],
+    )
+    expected_stage1 = ReadingResult(summary=summary)
+
+    # 1. Stage 1 stop (no --repo-path): raw UTF-8 preserved (ensure_ascii=False).
+    stage1_model = _FakeStage2Model(structured_outputs={ReportSummary: [summary]})
+    monkeypatch.setattr(stage1_intent, "get_model", lambda *a, **k: stage1_model)
+    assert cli.main(["--text", "Le bouton café est cassé"]) == 0
+    stage1_stdout = capsys.readouterr().out
+    expected_stage1_json = json.dumps(expected_stage1.model_dump(mode="json"), indent=2, ensure_ascii=False)
+    assert stage1_stdout == expected_stage1_json + "\n"
+    assert "/café" in stage1_stdout and "日本語" in stage1_stdout and r"\u00e9" not in stage1_stdout
+    assert cli.format_cli_output(cli.Stage1Output(stage1=expected_stage1)) == expected_stage1_json
+
+    # 2. Stage 2 completion: default ensure_ascii=True escapes non-ASCII identically to origin/main.
+    run = _Run(repo, ["'join-dialog'"])
+    opinion = _judge(why="Menü öffnet nicht — 日本語")
+    stage2_model = _FakeStage2Model(
+        structured_outputs={
+            ReportSummary: [summary],
+            CheckPlan: [_plan("open-hero")],
+            FailureOpinion: [opinion],
+            SuspectedCode: [_suspected()],
+        },
+    )
+    _wire_cli(monkeypatch, stage2_model, run.browser)
+    fixed_run_id = "fixedrun1234"
+    monkeypatch.setattr(
+        cli,
+        "create_initial_state",
+        lambda report, run_id=None: create_initial_state(report, run_id=fixed_run_id),
+    )
+
+    exit_code = cli.main([
+        "--text", "Le bouton café est cassé",
+        "--repo-path", str(repo),
+        "--target-url", "http://site/",
+        "--artifacts-dir", str(repo.parent / "art"),
+    ])
+    stage2_stdout = capsys.readouterr().out
+    assert exit_code == 0
+
+    expected_suspected = _suspected().model_dump(mode="json")
+    expected_stage2 = {
+        "opinion": opinion.model_dump(mode="json"),
+        "suspected_code": expected_suspected,
+        "not_tested_because": "",
+        "tried": [
+            "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero",
+        ],
+        "repro_script_path": str(repo.parent / "art" / fixed_run_id / "attempt_1" / "repro.py"),
+        "suspected_files": ["src/App.js"],
+        "problem_seen": True,
+        "stop_reason": None,
+        "status": "complete",
+    }
+    expected_stage2_json = json.dumps(
+        {
+            "run_id": fixed_run_id,
+            "stage1": expected_stage1.model_dump(mode="json"),
+            "stage2": expected_stage2,
+        },
+        indent=2,
+    )
+    assert stage2_stdout == expected_stage2_json + "\n"
+    assert r"\u00e9" in stage2_stdout and r"\u65e5" in stage2_stdout
+    assert "café" not in stage2_stdout and "日本語" not in stage2_stdout
+
+    # Typed output models are frozen and forbid extra fields.
+    stage1_out = cli.Stage1Output(stage1=expected_stage1)
+    with pytest.raises(ValidationError):
+        stage1_out.stage1 = expected_stage1  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        cli.Stage1Output(stage1=expected_stage1, extra_field=1)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        cli.Stage2Output(run_id=fixed_run_id, stage1=expected_stage1, stage2=RunResult(), extra_field=1)  # type: ignore[call-arg]
+
+
+def test_round1_attempts_remain_intact_when_round2_raises_and_numbering_continues(repo: Path) -> None:
+    """Completed round-1 Attempt objects stay in state['attempts'] when round 2 raises, and numbering continues."""
+    # Case 1: Round-2 planning raises after two round-1 attempts completed.
+    run_plan_err = _Run(
+        repo,
+        ["'join-email'", None],
+        plans=[_plan("open-hero", "open-header"), RuntimeError("round 2 planner exploded")],
+        judged=[_judge("different_problem", why="wrong drawer")],
+    )
+    res_plan_err = run_plan_err.go()
+    assert res_plan_err.stop_reason == "reproduce_failed"
+    assert res_plan_err.status == RunStatus.FAILED
+    assert len(run_plan_err.state["attempts"]) == 2
+    assert all(isinstance(attempt, Attempt) for attempt in run_plan_err.state["attempts"])
+    assert [a.label for a in run_plan_err.state["attempts"]] == ["open-hero", "open-header"]
+    assert [a.record.attempt for a in run_plan_err.state["attempts"]] == [1, 2]
+
+    # Case 2: Round-2 browser runner raises on attempt_3; round-1 attempts stay intact and numbering continued at 3.
+    seen_attempt_dirs: list[str] = []
+    run_browser_err = _Run(
+        repo,
+        ["'join-email'", None],
+        plans=[_plan("open-hero", "open-header"), _plan("open-header")],
+        judged=[_judge("different_problem", why="wrong drawer")],
+    )
+    orig_browser = run_browser_err.browser
+
+    def _fail_on_attempt_3(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+        seen_attempt_dirs.append(attempt_dir.name)
+        if attempt_dir.name == "attempt_3":
+            raise RuntimeError("round 2 browser crashed")
+        return orig_browser(target_url, attempt_dir, script)
+
+    run_browser_err.browser = _fail_on_attempt_3
+    res_browser_err = run_browser_err.go()
+    assert res_browser_err.stop_reason == "reproduce_failed"
+    assert seen_attempt_dirs == ["attempt_1", "attempt_2", "attempt_3"]
+    assert [a.record.attempt for a in run_browser_err.state["attempts"]] == [1, 2]
+    assert [a.label for a in run_browser_err.state["attempts"]] == ["open-hero", "open-header"]
+
+    # Case 3: Round-2 reproduce succeeds as attempt_3, then round-2 classify raises; all 3 Attempts stay in state.
+    run_classify_err = _Run(
+        repo,
+        ["'join-email'", None, "'join-dialog'"],
+        plans=[_plan("open-hero", "open-header"), _plan("open-header")],
+        judged=[_judge("different_problem", why="wrong drawer"), TimeoutError("round 2 classify timed out")],
+    )
+    res_classify_err = run_classify_err.go()
+    assert res_classify_err.stop_reason == "classify_failed"
+    assert [a.record.attempt for a in run_classify_err.state["attempts"]] == [1, 2, 3]
+    assert [a.label for a in run_classify_err.state["attempts"]] == ["open-hero", "open-header", "open-header"]
+    assert all(isinstance(attempt, Attempt) for attempt in run_classify_err.state["attempts"])
+
+    # Case 4: Round-1 had SCRIPT_ERROR (no opinion yet) and round-2 raises (unhandled); round-1 Attempt remains intact.
+    run_script_err = _Run(
+        repo,
+        [".click()"],
+        plans=[_plan("open-hero"), TimeoutError("round 2 plan timed out")],
+    )
+    run_script_err.kind, run_script_err.error = 2, "strict mode violation: resolved to 2 elements"
+    with pytest.raises(TimeoutError, match="round 2 plan timed out"):
+        run_script_err.go()
+    assert [a.record.attempt for a in run_script_err.state["attempts"]] == [1]
+    assert all(isinstance(attempt, Attempt) for attempt in run_script_err.state["attempts"])

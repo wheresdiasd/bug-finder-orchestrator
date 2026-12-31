@@ -1,5 +1,7 @@
 """Append-only structured JSONL event logger."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -9,13 +11,16 @@ from pathlib import Path
 import sys
 import traceback
 from types import TracebackType
+from typing import TYPE_CHECKING
 
 from langchain_core.messages.ai import UsageMetadata
 from pydantic import JsonValue
 
 from src.orchestrator.redaction import hide_secrets, hide_secrets_in_text
 from src.orchestrator.schemas import EventType, RunStatus, StageName
-from src.orchestrator.state import SharedState
+
+if TYPE_CHECKING:
+    from src.orchestrator.state import SharedState
 
 
 def safe_error_text(exc: BaseException) -> str:
