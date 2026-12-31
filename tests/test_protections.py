@@ -235,7 +235,12 @@ def _unchecked_cause_uses(source: str, quote_check: str | None = None) -> list[i
         else:
             continue
         allowed.update(id(inner) for note in notes if note is not None for inner in ast.walk(note))
-    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "ConfirmedCause" and id(n) not in allowed]
+    names = [
+        n
+        for n in ast.walk(tree)
+        if (isinstance(n, ast.Name) and n.id == "ConfirmedCause" or isinstance(n, ast.Attribute) and n.attr == "ConfirmedCause")
+        and id(n) not in allowed
+    ]
     renamed = [n for n in ast.walk(tree) if isinstance(n, ast.alias) and n.name == "ConfirmedCause" and n.asname]
     return sorted(node.lineno for node in names + renamed)
 
@@ -258,6 +263,8 @@ def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
         "x = ConfirmedCause.model_validate(answer)",
         "x = ConfirmedCause.model_construct(causes=[])",
         "make = ConfirmedCause",
+        "from src.orchestrator import stage2_schemas as sc\nx = sc.ConfirmedCause(causes=[])",
+        "import src.orchestrator.stage2_schemas\nmake = src.orchestrator.stage2_schemas.ConfirmedCause",
         "from src.orchestrator.stage2_schemas import ConfirmedCause as C",
         "class Mine(ConfirmedCause): ...",
         "def f() -> ConfirmedCause:\n    return ConfirmedCause()",
@@ -266,6 +273,7 @@ def test_only_the_quote_check_builds_a_confirmed_cause() -> None:
 def test_the_confirmed_cause_check_catches_every_form(source: str) -> None:
     assert _unchecked_cause_uses(source)
     assert not _unchecked_cause_uses("def f(c: ConfirmedCause) -> ConfirmedCause | None:\n    x: ConfirmedCause = c\n    return x")
+    assert not _unchecked_cause_uses("def f(c: sc.ConfirmedCause) -> sc.ConfirmedCause | None:\n    x: sc.ConfirmedCause = c\n    return x")
 
 
 @pytest.mark.parametrize(

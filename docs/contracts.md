@@ -263,7 +263,7 @@ To list the lines again, run `grep -rn "type: ignore" src prompt_checks` and rea
 
 - **A stage called without an intent.** `state["intent"]` may be empty, and mypy accepts a call to a Stage 2 function then. Each of those functions raises `ValueError` at run time.
 - **A misspelled evidence key.** `entry.get("visble")` passes mypy and reads as "not there". The test named under [Result files](#result-files) holds the keys that the writer writes. It finds a misspelled key in the reader only when the test runs the line that reads the key.
-- **A `ConfirmedCause` built by hand.** mypy accepts `ConfirmedCause(causes=...)` anywhere. A test refuses it in `src/` and `prompt_checks/`, but not in `tests/`. Inside `_confirmed`, nothing checks that each quote went through the quote check.
+- **A `ConfirmedCause` built by hand.** mypy accepts `ConfirmedCause(causes=...)` anywhere. A test refuses the name in `src/` and `prompt_checks/`, also after a module name, as in `stage2_schemas.ConfirmedCause`. The test does not look in `tests/`. It does not find a `ConfirmedCause` that pydantic builds from plain data, as in `Stage2Result.model_validate({"cause": {...}})`. Inside `_confirmed`, nothing checks that each quote went through the quote check.
 - **That a confirmed quote is the cause.** The quote check proves that the line is in the file. It does not prove that the line causes the failure.
 - **A `RunId` built by hand.** mypy stops plain text, but any code can write `RunId("x")`. Only `parse_request` should.
 - **The keys of a log payload, and the keys of the runner's reply** in `parse_reply`. Both are text. A test holds the reply's keys. Nothing holds a payload's keys.
