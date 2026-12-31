@@ -546,6 +546,28 @@ def test_a_misspelt_name_inside_a_saved_proof_or_case_stops_the_dataset_from_loa
         load_dataset("classify_bug_diagnosis", datasets_dir=tmp_path)
 
 
+def test_a_wrong_case_in_the_last_file_stops_the_run_before_any_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in SUPPORTED_PROMPTS:
+        (tmp_path / f"{name}.jsonl").write_text((DATASETS_DIR / f"{name}.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+    last = SUPPORTED_PROMPTS[-1]
+    good = load_dataset(last)[0]
+    with (tmp_path / f"{last}.jsonl").open("a", encoding="utf-8") as file:
+        file.write(_one_line(good, expected=good.expected | {"frist_file": "server.py"}) + "\n")
+
+    model_runs: list[str] = []
+
+    def _count(prompt_id: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        model_runs.append(prompt_id)
+        return {}
+
+    monkeypatch.setattr("prompt_checks.run_checks.run_check_target", _count)
+    with pytest.raises(ValueError, match=f"{last}.jsonl: case '{good.id}' does not fit(?s:.*)frist_file"):
+        checks_main(["--prompt", "all", "--local", "--datasets-dir", str(tmp_path)])
+    assert model_runs == []
+
+
 def test_every_place_that_lists_the_prompts_lists_the_same_four() -> None:
     assert set(SUPPORTED_PROMPTS) == set(load_manifest()) == {path.stem for path in DATASETS_DIR.glob("*.jsonl")}
     choices = next(action.choices for action in build_parser()._actions if action.dest == "prompt")
