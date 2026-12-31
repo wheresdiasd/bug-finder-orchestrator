@@ -213,6 +213,17 @@ def test_repo_agent_exposes_no_delegation_or_execution_tools(tmp_path: Path) -> 
     assert "execute" not in registered_tools
 
 
+@pytest.mark.parametrize("failed_step", [-1, 2])
+def test_a_failed_step_is_the_position_of_one_of_the_steps(failed_step: int) -> None:
+    """`describe` and the judge's prompt name the failed step by this position, so one outside the list is refused."""
+    way = _way()
+    steps = ["open page", "click pay"]
+    for inside in (None, 0, 1):
+        assert WayResult(label="page", steps=steps, failed_step=inside, script="", proof=way.proof).failed_step == inside
+    with pytest.raises(ValidationError, match="failed_step must be the position of one of the steps"):
+        WayResult(label="page", steps=steps, failed_step=failed_step, script="", proof=way.proof)
+
+
 def test_only_the_sandbox_says_which_script_ran() -> None:
     """The fixer will rerun this script as proof, so the model must not be able to choose it."""
     assert "repro_script_path" not in DiagnosticReport.model_fields
