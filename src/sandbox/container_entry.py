@@ -10,7 +10,6 @@ import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
 
 from playwright.sync_api import (
     Browser,
@@ -22,8 +21,6 @@ from playwright.sync_api import (
     Response,
     sync_playwright,
 )
-
-_T = TypeVar("_T")
 
 EXIT_PASSED = 0
 EXIT_ASSERTION_FAILED = 1
@@ -255,18 +252,6 @@ def _is_text_response(content_type: str, resource_type: str | None) -> bool:
     return not ct and resource_type in ("xhr", "fetch")
 
 
-def _attr(read: Callable[[], _T], default: _T) -> _T:
-    """Read one attribute of a Playwright object, or return the default when the object has none.
-
-    getattr(obj, "name", default) does the same, but it takes any name, so a misspelled one would pass
-    the checker and the evidence would be recorded as empty.
-    """
-    try:
-        return read()
-    except AttributeError:
-        return default
-
-
 def _extract_header(headers: object, name: str) -> str:
     if not isinstance(headers, dict):
         return ""
@@ -292,9 +277,9 @@ def _record_failed_request(request: Request, failed_requests: list[dict[str, obj
     else:
         failure_val = None
     failed_requests.append({
-        "url": _attr(lambda: request.url, None),
-        "method": _attr(lambda: request.method, None),
-        "resource_type": _attr(lambda: request.resource_type, None),
+        "url": request.url,
+        "method": request.method,
+        "resource_type": request.resource_type,
         "failure": failure_val,
     })
 
@@ -304,12 +289,11 @@ def _record_network_response(
     network_errors: list[dict[str, object]],
     network_responses: list[dict[str, object]],
 ) -> None:
-    status = _attr(lambda: resp.status, 0)
-    request = _attr(lambda: resp.request, None)
-    method = _attr(lambda: request.method, None) if request is not None else None
-    resource_type = _attr(lambda: request.resource_type, None) if request is not None else None
-    url = _attr(lambda: resp.url, None)
-    status_text = _attr(lambda: resp.status_text, "")
+    status = resp.status
+    method = resp.request.method
+    resource_type = resp.request.resource_type
+    url = resp.url
+    status_text = resp.status_text
 
     if status >= 400:
         network_errors.append({
