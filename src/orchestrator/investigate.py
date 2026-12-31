@@ -7,7 +7,7 @@ import traceback
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
@@ -33,67 +33,65 @@ PROMPT_ID = "investigate_codebase"
 MIN_QUOTE_CHARS = 10
 
 
-def _message_content_text(content: Any) -> str:
+def _block_text(block: str | dict[str, object]) -> str:
+    """Return the text of one content block. A block without text, such as a tool call, counts as it prints."""
+    if isinstance(block, dict):
+        text = block.get("text")
+        if isinstance(text, str):
+            return text
+    return str(block)
+
+
+def _message_content_text(content: str | list[str | dict[str, object]]) -> str:
+    """Return a message's content as text. Providers send one string or a list of blocks."""
     if isinstance(content, str):
         return content
-    if isinstance(content, list):
-        return "\n".join(
-            item["text"] if isinstance(item, dict) and isinstance(item.get("text"), str) else str(item)
-            for item in content
-        )
-    return str(content)
+    return "\n".join(_block_text(block) for block in content)
 
 
-def _replace_tool_content(msg: Any, new_content: str) -> Any:
-    if hasattr(msg, "model_copy"):
-        return msg.model_copy(update={"content": new_content})
-    return ToolMessage(
-        content=new_content,
-        tool_call_id=getattr(msg, "tool_call_id", "unknown"),
-        name=getattr(msg, "name", None),
-    )
+def _replace_tool_content(msg: ToolMessage, new_content: str) -> ToolMessage:
+    """Return the tool message with other content. Its id, name and call id stay, so providers still match it."""
+    copy = msg.model_copy()
+    copy.content = new_content
+    return copy
 
 
 def _compact_messages_for_summary(
-    messages: list[Any],
+    messages: list[BaseMessage],
     *,
     max_tool_chars: int = 8_000,
     max_total_chars: int = 60_000,
-) -> list[Any]:
+) -> list[BaseMessage]:
     """Compact oversized ToolMessage payloads while preserving HumanMessage and AIMessage content."""
-    compacted: list[Any] = []
-    tool_indices: list[int] = []
+    compacted: list[BaseMessage] = []
+    tools: list[tuple[int, ToolMessage]] = []
     lengths: list[int] = []
 
     for idx, msg in enumerate(messages):
-        is_tool = isinstance(msg, ToolMessage) or getattr(msg, "type", None) == "tool"
-        text = _message_content_text(getattr(msg, "content", ""))
-        if is_tool:
-            tool_indices.append(idx)
+        text = _message_content_text(msg.content)
+        if isinstance(msg, ToolMessage):
             if len(text) > max_tool_chars:
                 text = f"{text[:max_tool_chars]}\n...[compacted {len(text) - max_tool_chars} chars]"
                 msg = _replace_tool_content(msg, text)
+            tools.append((idx, msg))
         compacted.append(msg)
         lengths.append(len(text))
 
     total_chars = sum(lengths)
     if total_chars > max_total_chars:
-        for idx in tool_indices:
+        for idx, tool in tools:
             if total_chars <= max_total_chars:
                 break
-            msg = compacted[idx]
-            tool_name = getattr(msg, "name", None) or "tool"
-            tool_id = getattr(msg, "tool_call_id", None) or "unknown"
-            placeholder = f"[compacted earlier {tool_name} output id={tool_id}]"
+            placeholder = f"[compacted earlier {tool.name or 'tool'} output id={tool.tool_call_id or 'unknown'}]"
             if len(placeholder) < lengths[idx]:
-                compacted[idx] = _replace_tool_content(msg, placeholder)
+                compacted[idx] = _replace_tool_content(tool, placeholder)
                 total_chars -= lengths[idx] - len(placeholder)
                 lengths[idx] = len(placeholder)
 
     return compacted
 
 
-def _summarize(llm: BaseChatModel, messages: list[Any]) -> CodeCause:
+def _summarize(llm: BaseChatModel, messages: list[BaseMessage]) -> CodeCause:
     return ask(llm, CodeCause, _compact_messages_for_summary(messages), who="Investigate stage")
 
 

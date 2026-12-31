@@ -228,10 +228,6 @@ def _untyped_copies(source: str) -> list[int]:
     ]
 
 
-# A LangChain message, not one of our models. This entry goes when investigate.py is converted.
-NOT_CONVERTED = {"src/orchestrator/investigate.py": 1}
-
-
 def test_a_changed_copy_is_only_made_inside_the_model() -> None:
     """model_copy(update=...) takes any name and any value, so only a model's own named method may call it."""
     assert _untyped_copies("def f(proof):\n    return proof.model_copy(update={'outcom': 1})\n") == [2]
@@ -240,5 +236,4 @@ def test_a_changed_copy_is_only_made_inside_the_model() -> None:
     for folder in ("src", "prompt_checks"):
         for path in sorted((ROOT / folder).rglob("*.py")):
             lines = _untyped_copies(path.read_text(encoding="utf-8"))
-            allowed = NOT_CONVERTED.get(path.relative_to(ROOT).as_posix(), 0)
-            assert len(lines) == allowed, f"{path}: lines {lines} copy a model with update= outside its own method"
+            assert not lines, f"{path}: lines {lines} copy a model with update= outside its own method"
