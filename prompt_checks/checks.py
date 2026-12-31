@@ -43,7 +43,7 @@ class CheckResult(BaseModel):
 class IntentAnswer(BaseModel):
     """What a check reads from a ReadingResult."""
 
-    intent: ReportSummary
+    summary: ReportSummary
     status: RunStatus
 
 
@@ -78,21 +78,21 @@ def _build_result(scores: dict[str, float], extra_details: list[str] | None = No
 
 def check_extract_bug_intent(answer: IntentAnswer, expected: IntentExpected) -> CheckResult:
     """Check Stage 1 ReportSummary extraction and Gate 1 routing contract."""
-    intent = answer.intent
+    summary = answer.summary
     scores: dict[str, float] = {
-        "is_bug_report_exact": 1.0 if intent.is_bug_report == expected.is_bug_report else 0.0,
+        "is_bug_report_exact": 1.0 if summary.is_bug_report == expected.is_bug_report else 0.0,
         "status_exact": 1.0 if answer.status == expected.expected_status else 0.0,
     }
     if expected.expect_missing_info is not None:
-        non_empty_missing = [m for m in intent.missing_info if m.strip()]
+        non_empty_missing = [m for m in summary.missing_info if m.strip()]
         scores["missing_info_match"] = 1.0 if bool(non_empty_missing) == expected.expect_missing_info else 0.0
     if expected.require_possible_failure:
-        scores["possible_failure_present"] = 1.0 if intent.possible_failure.strip() else 0.0
+        scores["possible_failure_present"] = 1.0 if summary.possible_failure.strip() else 0.0
     if expected.failing_step_known is not None:
-        unknown = intent.possible_failure.lower().startswith("unknown step")
+        unknown = summary.possible_failure.lower().startswith("unknown step")
         scores["failing_step_not_guessed"] = 1.0 if unknown != expected.failing_step_known else 0.0
     if expected.expected_page_keywords:
-        page_lower = intent.page.lower()
+        page_lower = summary.page.lower()
         scores["page_keyword_hit"] = (
             1.0 if any(kw.lower() in page_lower for kw in expected.expected_page_keywords) else 0.0
         )

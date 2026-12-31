@@ -42,7 +42,7 @@ DOCKER_SOCKET = "/var/run/docker.sock"
 
 def _state() -> SharedState:
     state = create_initial_state(BugReportInput(text="Pay does nothing"), run_id="run-protect")
-    state["intent"] = ReportSummary(
+    state["summary"] = ReportSummary(
         page="/", expected_behavior="Pays", actual_behavior="Nothing", possible_failure="Broken handler"
     )
     return state

@@ -274,11 +274,11 @@ def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> 
 from prompt_checks.checks import DiagnosisAnswer, IntentAnswer
 
 def wrong(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
-    guessed = answer.intent.possible_failures.strip()  # rejected: attr-defined
+    guessed = answer.summary.possible_failures.strip()  # rejected: attr-defined
     return bool(guessed) and judged.opinion.confidence >= 0.6  # rejected: union-attr
 
 def right(answer: IntentAnswer, judged: DiagnosisAnswer) -> bool:
-    guessed = answer.intent.possible_failure.strip()
+    guessed = answer.summary.possible_failure.strip()
     return bool(guessed) and judged.opinion is not None and judged.opinion.confidence >= 0.6
 """,
     "a_case_of_one_prompt_does_not_fit_the_check_of_another": """
@@ -294,8 +294,8 @@ def wrong_answer(answer: IntentAnswer, expected: DiagnosisExpected) -> CheckResu
 def wrong_expectation(expected: PlanExpected) -> bool:
     return "#total" in expected.must_chek  # rejected: attr-defined
 
-def right(answer: IntentAnswer, judged: DiagnosisAnswer, intent: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
-    return check_extract_bug_intent(answer, intent).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
+def right(answer: IntentAnswer, judged: DiagnosisAnswer, summary: IntentExpected, diagnosis: DiagnosisExpected) -> bool:
+    return check_extract_bug_intent(answer, summary).passed and check_classify_bug_diagnosis(judged, diagnosis).passed
 """,
     "a_prompt_name_is_one_of_the_listed_names_and_each_has_a_branch": """
 from prompt_checks.checks import CheckResult, check_case

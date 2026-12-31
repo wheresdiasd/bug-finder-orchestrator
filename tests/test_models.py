@@ -115,15 +115,15 @@ def test_model_presets_and_env_example_hygiene() -> None:
 
 def test_ask_parses_the_answer_and_refuses_none() -> None:
     """ask() returns the schema's own type: an instance as it is and a dict parsed. No answer is an error."""
-    intent = ReportSummary(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
-    answers: list[Any] = [intent, intent.model_dump(), None]
+    summary = ReportSummary(page="/", expected_behavior="e", actual_behavior="a", possible_failure="p")
+    answers: list[Any] = [summary, summary.model_dump(), None]
 
     class _Model:
         def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
             return SimpleNamespace(invoke=lambda messages: answers.pop(0))
 
     model: Any = _Model()
-    assert models.ask(model, ReportSummary, [], who="Stage 1 model") is intent
-    assert models.ask(model, ReportSummary, [], who="Stage 1 model") == intent
+    assert models.ask(model, ReportSummary, [], who="Stage 1 model") is summary
+    assert models.ask(model, ReportSummary, [], who="Stage 1 model") == summary
     with pytest.raises(RuntimeError, match=r"^Stage 1 model returned no structured ReportSummary\.$"):
         models.ask(model, ReportSummary, [], who="Stage 1 model")

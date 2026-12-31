@@ -43,7 +43,7 @@ def run_check_target(
         return run_stage1(state, model=model, prompt_version=prompt_version).model_dump(mode="json")
 
     state = create_initial_state(BugReportInput(text=case.report_text))
-    state["intent"] = case.intent
+    state["summary"] = case.summary
     match case:
         case PlanInputs():
             feature_map = load_feature_map((repo_root_base / case.repo_path).resolve())
@@ -52,7 +52,7 @@ def run_check_target(
             plan = ask(
                 model or get_model(StageName.REPRODUCE),
                 CheckPlan,
-                build_check_plan_messages(prompt.body, state["report"].text, case.intent, feature_map),
+                build_check_plan_messages(prompt.body, state["report"].text, case.summary, feature_map),
                 who="Reproduce stage",
             )
             problem = plan_problem(plan, feature_map) if plan.ways_in else None

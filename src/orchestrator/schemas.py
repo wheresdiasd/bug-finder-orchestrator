@@ -40,7 +40,7 @@ class BugReportInput(BaseModel):
 
 
 class ReportSummary(BaseModel):
-    """Structured reproduction intent extracted from a bug report."""
+    """A short summary of the bug report, in fixed fields."""
 
     is_bug_report: bool = Field(
         default=True,

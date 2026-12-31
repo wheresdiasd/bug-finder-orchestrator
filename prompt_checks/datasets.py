@@ -53,13 +53,13 @@ class IntentInputs(BaseModel):
 class _AfterStage1(BaseModel):
     """What every later stage needs: the Stage 1 answer, and the report when the case has one."""
 
-    intent: ReportSummary
+    summary: ReportSummary
     report: str | None = None
 
     @property
     def report_text(self) -> str:
         """Return the report, or what the user saw when the case has no report."""
-        return self.report or self.intent.actual_behavior
+        return self.report or self.summary.actual_behavior
 
 
 class PlanInputs(_AfterStage1):
@@ -156,7 +156,7 @@ def _extra(known_names_only: bool) -> Literal["forbid"] | None:
 def read_inputs(prompt_id: PromptId, inputs: Mapping[str, object], *, known_names_only: bool = False) -> CaseInputs:
     """Return a case's inputs in the type of its prompt. Raise ValidationError when they do not fit.
 
-    With known_names_only, a name that no model has is refused at any depth, also inside `intent` and `record`.
+    With known_names_only, a name that no model has is refused at any depth, also inside `summary` and `record`.
     """
     extra = _extra(known_names_only)
     match prompt_id:

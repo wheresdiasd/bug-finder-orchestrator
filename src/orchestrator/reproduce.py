@@ -35,16 +35,16 @@ def make_plan(
     state: SharedState, feature_map: str, llm: BaseChatModel, system_prompt: str, rejected: RunResult | None = None
 ) -> CheckPlan:
     """Ask the model for page steps. A plan that can't run is sent back once with the reason."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("Reproduce stage requires state['intent'] from Stage 1.")
+    summary = state.get("summary")
+    if summary is None:
+        raise ValueError("Reproduce stage requires state['summary'] from Stage 1.")
     problem: str | None = None
     for _ in range(2):
         plan = ask(
             llm,
             CheckPlan,
             build_check_plan_messages(
-                system_prompt, state["report"].text, intent, feature_map, rejected=rejected, problem=problem
+                system_prompt, state["report"].text, summary, feature_map, rejected=rejected, problem=problem
             ),
             who="Reproduce stage",
         )

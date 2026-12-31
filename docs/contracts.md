@@ -245,7 +245,7 @@ flowchart TD
 
 ## What the types do not promise
 
-- **An intent is there.** mypy accepts a Stage 2 call without one. It raises `ValueError` when it runs.
+- **A summary is there.** mypy accepts a Stage 2 call without one. It raises `ValueError` when it runs.
 - **An evidence key is spelled right.** `entry.get("visble")` passes mypy and finds nothing.
 - **A checked quote is the cause.** The quote check proves only that the line is in the file.
 - **A `RunId` or `QuoteCheckedCode` was checked.** Code can still build one by hand. A test refuses that for `QuoteCheckedCode`.

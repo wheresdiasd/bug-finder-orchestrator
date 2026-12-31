@@ -184,9 +184,9 @@ def run_investigate(
     prompt_version: str | None = None,
 ) -> QuoteCheckedCode:
     """Find the code behind the failed step. Only places with a checked quote are returned."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("Investigate stage requires state['intent'] from Stage 1.")
+    summary = state.get("summary")
+    if summary is None:
+        raise ValueError("Investigate stage requires state['summary'] from Stage 1.")
 
     root = Path(repo_root).resolve()
     run_id, stage = state["run_id"], StageName.INVESTIGATE
@@ -203,7 +203,7 @@ def run_investigate(
             prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
         )
         agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
-        question = build_investigate_user_message(intent, shown, opinion, tried, max_turns=max_turns)
+        question = build_investigate_user_message(summary, shown, opinion, tried, max_turns=max_turns)
         messages, cut_off = _search(agent, question, recursion_limit)
         # A search that runs out of steps still knows which files it read, so use that.
         messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]

@@ -64,7 +64,7 @@ def test_all_check_datasets_load_with_unique_ids_and_valid_schemas() -> None:
 
         for case in cases:
             if prompt_id != "extract_bug_intent":
-                ReportSummary.model_validate(case.inputs["intent"])
+                ReportSummary.model_validate(case.inputs["summary"])
             if prompt_id == "classify_bug_diagnosis":
                 BrowserRecord.model_validate(case.inputs["record"])
             if prompt_id in ("plan_page_steps", "investigate_codebase"):
@@ -78,7 +78,7 @@ def test_good_and_bad_pairs_differ_only_in_the_check() -> None:
     assert len(good_ids) == 10 and len(cases) == 20
     for good_id in good_ids:
         good, bad = cases[good_id], cases[good_id.removesuffix("good") + "bad"]
-        assert good["intent"] == bad["intent"]
+        assert good["summary"] == bad["summary"]
         assert good["script"].splitlines()[:-1] == bad["script"].splitlines()[:-1]
         differs = {k for k in good["record"] if good["record"][k] != bad["record"][k]}
         assert differs == {"error", "failing_statement"}
@@ -95,7 +95,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {
+            "summary": {
                 "is_bug_report": True,
                 "page": "/checkout",
                 "expected_behavior": "Discount applies",
@@ -118,7 +118,7 @@ def test_deterministic_checks_pass_and_fail_expected_cases() -> None:
         {
             "status": "complete",
             "proceed_to_stage2": True,
-            "intent": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
+            "summary": {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": "", "missing_info": []},
         },
         {"is_bug_report": False, "expected_status": "not_a_bug"},
     )
@@ -209,7 +209,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
                 return {
                     "status": "complete" if is_complete else "not_a_bug",
                     "proceed_to_stage2": True,
-                    "intent": {
+                    "summary": {
                         "is_bug_report": is_complete,
                         "page": "/checkout" if is_complete else "/",
                         "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
@@ -219,7 +219,7 @@ def test_local_checks_cli_single_all_and_compare_modes(
             return {
                 "status": "complete",
                 "proceed_to_stage2": True,
-                "intent": {
+                "summary": {
                     "is_bug_report": True,
                     "page": "/login" if "login" in text.lower() else "/checkout",
                     "expected_behavior": "", "actual_behavior": "", "possible_failure": "",
@@ -468,30 +468,30 @@ def test_every_check_can_read_what_its_stage_really_answers(monkeypatch: pytest.
 
 
 def test_an_answer_without_a_name_the_check_reads_is_an_error_not_a_score() -> None:
-    intent = {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}
+    summary = {"is_bug_report": True, "page": "/", "expected_behavior": "", "actual_behavior": "", "possible_failure": ""}
     wanted = {"is_bug_report": True, "expected_status": "complete"}
-    assert check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted).passed is True
+    assert check_case("extract_bug_intent", {"status": "complete", "summary": summary}, wanted).passed is True
     wrong_answers: list[tuple[PromptId, dict[str, Any], dict[str, Any]]] = [
-        ("extract_bug_intent", {"state": "complete", "intent": intent}, wanted),
-        ("extract_bug_intent", {"status": "complete", "intent": intent | {"missing_info": None}}, wanted),
+        ("extract_bug_intent", {"state": "complete", "summary": summary}, wanted),
+        ("extract_bug_intent", {"status": "complete", "summary": summary | {"missing_info": None}}, wanted),
         ("plan_page_steps", {"plan": {"ways_in": [], "then": [], "cannot_test": "no"}}, {"expect_plan": False}),
         ("classify_bug_diagnosis", {"problem_seen": False}, {"problem_seen": False}),
         ("classify_bug_diagnosis", {"proven": False, "opinion": None}, {"problem_seen": False}),
         ("investigate_codebase", {"causes": [{"path": "server.py"}]}, {"first_file": "server.py"}),
         # An answer of another prompt
-        ("investigate_codebase", {"status": "complete", "intent": intent}, {"first_file": "server.py"}),
+        ("investigate_codebase", {"status": "complete", "summary": summary}, {"first_file": "server.py"}),
     ]
     for prompt_id, output, expected in wrong_answers:
         with pytest.raises(ValidationError):
             check_case(prompt_id, output, expected)
     # An optional expectation given as null, which is not the same as one left out
     with pytest.raises(ValidationError, match="leave the name out"):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, wanted | {"failing_step_known": None})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, wanted | {"failing_step_known": None})
     # Expectations of another prompt, or none at all
     with pytest.raises(ValidationError):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {"problem_seen": True})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, {"problem_seen": True})
     with pytest.raises(ValidationError):
-        check_case("extract_bug_intent", {"status": "complete", "intent": intent}, {})
+        check_case("extract_bug_intent", {"status": "complete", "summary": summary}, {})
     with pytest.raises(ValidationError):
         run_check_target("classify_bug_diagnosis", {"text": "the inputs of extract_bug_intent"})
 

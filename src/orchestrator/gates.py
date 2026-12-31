@@ -56,13 +56,13 @@ class _GateResult(BaseModel):
 class ReadingResult(_GateResult):
     """Gate 1: only real bug reports go on to Stage 2."""
 
-    intent: ReportSummary
+    summary: ReportSummary
 
     @computed_field
     @property
     def proceed_to_stage2(self) -> bool:
         """Return True when the report describes a bug."""
-        return self.intent.is_bug_report
+        return self.summary.is_bug_report
 
     @computed_field
     @property
@@ -70,7 +70,7 @@ class ReadingResult(_GateResult):
         """Return not_a_bug, details_missing when details are missing, or complete."""
         if not self.proceed_to_stage2:
             return RunStatus.NOT_A_BUG
-        has_missing = any(item.strip() for item in self.intent.missing_info)
+        has_missing = any(item.strip() for item in self.summary.missing_info)
         return RunStatus.DETAILS_MISSING if has_missing else RunStatus.COMPLETE
 
 

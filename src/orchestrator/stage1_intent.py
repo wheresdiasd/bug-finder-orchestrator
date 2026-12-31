@@ -34,14 +34,14 @@ def run_stage1(
     try:
         messages = build_stage1_messages(prompt.body, report)
         llm = model or get_model(StageName.EXTRACT_INTENT, has_image=has_image)
-        intent = ask(llm, ReportSummary, messages, who="Stage 1 model")
+        summary = ask(llm, ReportSummary, messages, who="Stage 1 model")
     except Exception as exc:
         state["status"] = RunStatus.FAILED
         log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
         raise
 
-    result = ReadingResult(intent=intent)
-    state["intent"] = intent
+    result = ReadingResult(summary=summary)
+    state["summary"] = summary
     state["status"] = result.status
 
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))

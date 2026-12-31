@@ -13,7 +13,7 @@ class SharedState(TypedDict):
 
     run_id: str
     report: BugReportInput
-    intent: ReportSummary | None
+    summary: ReportSummary | None
     repro_history: list[dict[str, JsonValue]]
     status: RunStatus
 
@@ -26,7 +26,7 @@ def create_initial_state(
     return SharedState(
         run_id=run_id or uuid4().hex[:12],
         report=report,
-        intent=None,
+        summary=None,
         repro_history=[],
         status=RunStatus.INITIALIZED,
     )

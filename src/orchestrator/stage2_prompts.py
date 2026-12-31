@@ -91,8 +91,8 @@ def _what_failed(shown: Attempt) -> str:
     return "\n\n".join(parts)
 
 
-def _report(report_text: str, intent: ReportSummary) -> str:
-    return f"Bug report:\n{report_text}\n\nReportSummary:\n{intent.model_dump_json(indent=2)}"
+def _report(report_text: str, summary: ReportSummary) -> str:
+    return f"Bug report:\n{report_text}\n\nReportSummary:\n{summary.model_dump_json(indent=2)}"
 
 
 # Without this, models guess a folder such as /workspace and spend the search budget on it.
@@ -105,7 +105,7 @@ REPO_PATH_NOTE = (
 def build_check_plan_messages(
     system_prompt: str,
     report_text: str,
-    intent: ReportSummary,
+    summary: ReportSummary,
     feature_map: str,
     *,
     rejected: RunResult | None = None,
@@ -113,7 +113,7 @@ def build_check_plan_messages(
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to plan the page steps, or to correct a plan that was wrong."""
     # The map comes first and never changes between calls, so providers can reuse it.
-    parts = [f"Feature map:\n{feature_map}", _report(report_text, intent)]
+    parts = [f"Feature map:\n{feature_map}", _report(report_text, summary)]
     if rejected and rejected.shown:
         tried = "\n".join(rejected.tried)
         parts.append(
@@ -128,11 +128,11 @@ def build_check_plan_messages(
 
 
 def build_investigate_user_message(
-    intent: ReportSummary, shown: Attempt, opinion: FailureOpinion, tried: list[str], *, max_turns: int
+    summary: ReportSummary, shown: Attempt, opinion: FailureOpinion, tried: list[str], *, max_turns: int
 ) -> HumanMessage:
     """Tell the read-only search agent which step failed and what the page showed."""
     parts = [
-        f"ReportSummary:\n{intent.model_dump_json(indent=2)}",
+        f"ReportSummary:\n{summary.model_dump_json(indent=2)}",
         "Every way into the feature that was tried in a real browser:\n" + "\n".join(tried),
         f"Find the code behind this failure:\n{_what_failed(shown)}",
         f"What the reviewer saw:\n{opinion.evidence_summary}",
@@ -143,12 +143,12 @@ def build_investigate_user_message(
 
 
 def build_classify_diagnosis_messages(
-    system_prompt: str, report_text: str, intent: ReportSummary, feature_map: str, tried: list[str], shown: Attempt
+    system_prompt: str, report_text: str, summary: ReportSummary, feature_map: str, tried: list[str], shown: Attempt
 ) -> list[SystemMessage | HumanMessage]:
     """Build messages to judge whether the failed step is the reported bug."""
     parts = [
         f"Feature map:\n{feature_map or '(none)'}",
-        _report(report_text, intent),
+        _report(report_text, summary),
         "Every way that was tried:\n" + "\n".join(tried),
         f"The browser test that failed:\n{shown.script}",
         f"Failed line: {shown.record.failing_statement}",

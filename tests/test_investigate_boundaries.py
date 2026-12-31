@@ -13,7 +13,7 @@ from src.sandbox.results import AttemptOutcome, BrowserRecord
 
 def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning() -> None:
     """Oversized ToolMessages are compacted while HumanMessage and AIMessage findings stay intact."""
-    intent_msg = HumanMessage(content="ReportSummary: signup form fails on submit.")
+    summary_msg = HumanMessage(content="ReportSummary: signup form fails on submit.")
     ai_reasoning = AIMessage(
         content=(
             "Verified file src/pages/Signup.tsx selector button[data-testid='submit-signup'] "
@@ -29,13 +29,13 @@ def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning
     tool_recent = ToolMessage(content="C" * 900, tool_call_id="tc-recent", name="read_file")
 
     compacted = _compact_messages_for_summary(
-        [intent_msg, tool_old, tool_list, tool_recent, ai_reasoning],
+        [summary_msg, tool_old, tool_list, tool_recent, ai_reasoning],
         max_tool_chars=500,
         max_total_chars=1500,
     )
 
     assert len(compacted) == 5
-    assert compacted[0].content == intent_msg.content
+    assert compacted[0].content == summary_msg.content
     assert compacted[4].content == ai_reasoning.content
     assert "src/pages/Signup.tsx" in str(compacted[4].content)
     assert "button[data-testid='submit-signup']" in str(compacted[4].content)
@@ -55,13 +55,13 @@ def test_compact_messages_for_summary_trims_tool_outputs_and_preserves_reasoning
 
 def test_the_search_is_told_what_failed_and_where_paths_start() -> None:
     """Models otherwise invent a root such as /workspace and run out of search turns."""
-    intent = ReportSummary(page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown")
+    summary = ReportSummary(page="/", expected_behavior="works", actual_behavior="fails", possible_failure="unknown")
     record = BrowserRecord(
         outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, error="Locator hidden", repro_script_path="r.py", artifacts_dir="a",
         console_errors=[{"type": "error", "text": "open is not a function"}],
     )
     shown = Attempt(label="header", steps=["click menu", "see panel"], failed_step=1, script="", record=record)
     judged = FailureOpinion(problem_match="same_problem", triage_tag="ui_functional", confidence=1, evidence_summary="PANEL HIDDEN")
-    text = build_investigate_user_message(intent, shown, judged, [shown.describe()], max_turns=8).content
+    text = build_investigate_user_message(summary, shown, judged, [shown.describe()], max_turns=8).content
     for part in ("repository root, which is `/`", "FAILED at 'see panel'", "Locator hidden", "open is not a function", "PANEL HIDDEN"):
         assert part in text
