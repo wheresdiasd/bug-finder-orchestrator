@@ -41,7 +41,7 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | Timeouts | `30s` idle (`.heartbeat`), `300s` max, `330s` in-container `timeout -s KILL` | Stops hung or orphaned browser containers and maps them to `env_error` |
 | Network | `--network container:<website>`, explicit bridge, or `none` | Never allows `--network=host`; blocks outbound internet by default |
 | Mount | `<attempt_dir>:/work:rw` only | Exposes `repro.py` and writable `artifacts/` inside `/work` |
-| Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
+| Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py` |
 
 In `compose.yaml`, `runner` limits concurrency to the pool of test sites (`BF_COPIES`, default `5`) and restarts one before each check so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A check that never starts a browser leaves fewer files.
 
