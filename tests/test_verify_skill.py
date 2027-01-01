@@ -13,7 +13,11 @@ from typing import Any
 
 import pytest
 
-from src.orchestrator import cli, stage2_repro
+from src.orchestrator import cli, finished_run, stage2_repro
+from src.orchestrator.finished_run import FinishedRun, ModelTokens, StepUse, StoppedAfterReading
+from src.orchestrator.gates import ReadingResult, RunResult
+from src.orchestrator.schemas import ReportSummary, StageName
+from src.records.record import FileRef, Place, RunRecord
 from src.sandbox import docker_runner
 from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 
@@ -708,6 +712,255 @@ def test_main_break_plan_exit_codes_for_expected_vs_unexpected_outcomes(
     assert rc4 == 2
     assert "UNEXPECTED PASS" in out4
     assert report4["negative_control_verified"] is False
+
+
+def _real_run_record(
+    *,
+    run_id: str,
+    report_text: str,
+    stages: tuple[StageName, ...],
+    tested: bool,
+) -> RunRecord:
+    models_by_stage = {
+        StageName.EXTRACT_INTENT: "anthropic:claude-haiku-5-5",
+        StageName.REPRODUCE: "anthropic:claude-sonnet-5-6",
+        StageName.CLASSIFY: "anthropic:claude-haiku-5-5",
+        StageName.INVESTIGATE: "google_genai:gemini-3.5-flash-lite",
+    }
+    reading = ReadingResult(
+        summary=ReportSummary(
+            is_bug_report=tested,
+            page="/" if tested else "none",
+            expected_behavior="join dialog opens" if tested else "none",
+            actual_behavior="nothing happened" if tested else "weather question",
+            possible_failure="click join-btn" if tested else "none",
+        )
+    )
+    ending: finished_run.Tested | StoppedAfterReading = (
+        finished_run.Tested(reading=reading, result=RunResult()) if tested else StoppedAfterReading(reading=reading)
+    )
+    steps = [
+        StepUse(
+            sequence=idx,
+            step=stage,
+            model=models_by_stage[stage],
+            prompt_version="v1",
+            prompt_hash="abc123",
+        )
+        for idx, stage in enumerate(stages, start=1)
+    ]
+    files = (
+        [
+            FileRef(
+                attempt=1,
+                name="trace.zip",
+                path=f"{run_id}/attempt_1/artifacts/trace.zip",
+                size=5,
+                sha256="0" * 64,
+            )
+        ]
+        if tested
+        else []
+    )
+    return RunRecord(
+        run_id=run_id,
+        place=Place(customer=verify.VERIFY_CUSTOMER, application="mini-site-repo", app_commit="0123456789ab"),
+        report=report_text,
+        started_at="2026-12-31T00:00:00Z",
+        finished=FinishedRun(
+            run_id=run_id,
+            ended_at="2026-12-31T00:00:05+00:00",
+            ending=ending,
+            attempts=[],
+            steps=steps,
+            tokens={
+                "anthropic:claude-haiku-5-5": ModelTokens(
+                    input_not_cached=100, input_cached=0, cache_write=0, output=20
+                )
+            },
+            bug_finder_commit="0123456789ab",
+        ),
+        files=files,
+    )
+
+
+def test_drive_free_break_plan_record_steps_and_negative_control(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    three_stages = (StageName.EXTRACT_INTENT, StageName.REPRODUCE, StageName.CLASSIFY)
+    four_stages = (StageName.EXTRACT_INTENT, StageName.REPRODUCE, StageName.CLASSIFY, StageName.INVESTIGATE)
+    bug_run_id = "0123456789ab"
+    non_bug_run_id = "fedcba987654"
+
+    def _run_case(
+        case_name: str,
+        *,
+        argv: list[str],
+        bug_stages: tuple[StageName, ...],
+        bug_payload: dict[str, Any],
+    ) -> tuple[int, str, dict[str, Any]]:
+        state = _install_main_harness_mocks(tmp_path / case_name, monkeypatch)
+
+        class _DriveCopy:
+            def __init__(self, name: str, base: Path, site_repo: Path, ev: Path, **kwargs: Any) -> None:
+                self.name = name
+                self.folder = base / name
+                self.folder.mkdir(parents=True)
+                self.evidence = ev
+                self.project = "bug-finder-12345678"
+                self.tag = "12345678"
+                self.break_plan_override: bool | None = None
+
+            def prepare_throwaway_identity(self) -> None:
+                pass
+
+            def write_scripted_override(self, *, break_plan: bool) -> Path:
+                self.break_plan_override = break_plan
+                return self.folder / "scripted.yaml"
+
+            def bf(self, *args: str, **kwargs: Any) -> None:
+                pass
+
+            def bf_run(self, report: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                records_dir = self.folder / "var/records"
+                logs_dir = self.folder / "var/logs"
+                records_dir.mkdir(parents=True, exist_ok=True)
+                logs_dir.mkdir(parents=True, exist_ok=True)
+
+                if report == verify.MINI_BUG_REPORT:
+                    rec = _real_run_record(
+                        run_id=bug_run_id,
+                        report_text=report,
+                        stages=bug_stages,
+                        tested=True,
+                    )
+                    (records_dir / f"{bug_run_id}.json").write_text(rec.model_dump_json() + "\n", encoding="utf-8")
+                    log_path = logs_dir / f"{bug_run_id}.log"
+                    log_path.write_text(
+                        json.dumps(
+                            {
+                                "event": "usage",
+                                "payload": {
+                                    "models": {
+                                        "claude-haiku-5-5": {"input_tokens": 100, "output_tokens": 20},
+                                    }
+                                },
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    return subprocess.CompletedProcess(
+                        ["./bf", "run", report],
+                        0,
+                        json.dumps(bug_payload),
+                        f"Log: {log_path}\n",
+                    )
+
+                rec = _real_run_record(
+                    run_id=non_bug_run_id,
+                    report_text=report,
+                    stages=(StageName.EXTRACT_INTENT,),
+                    tested=False,
+                )
+                (records_dir / f"{non_bug_run_id}.json").write_text(rec.model_dump_json() + "\n", encoding="utf-8")
+                non_bug_payload = {
+                    "run_id": non_bug_run_id,
+                    "proceed_to_stage2": False,
+                    "status": "not_a_bug",
+                }
+                return subprocess.CompletedProcess(["./bf", "run", report], 0, json.dumps(non_bug_payload), "")
+
+            def cleanup(self) -> None:
+                state["cleanup_calls"] += 1
+
+            def left_behind(self) -> list[str]:
+                return []
+
+        monkeypatch.setattr(verify, "Copy", _DriveCopy)
+        rc = verify.main(argv)
+        out = capsys.readouterr().out
+        report_json = json.loads((state["evidence"] / "report.json").read_text(encoding="utf-8"))
+        return rc, out, report_json
+
+    broken_bug_payload = {
+        "run_id": bug_run_id,
+        "stage1": {"proceed_to_stage2": True},
+        "stage2": {
+            "problem_seen": False,
+            "stop_reason": "problem_not_seen",
+            "suspected_files": [],
+            "tried": ["check hero: PASSED"],
+        },
+    }
+    passing_bug_payload = {
+        "run_id": bug_run_id,
+        "stage1": {"proceed_to_stage2": True},
+        "stage2": {
+            "problem_seen": True,
+            "stop_reason": None,
+            "suspected_files": [verify.MINI_EXPECTED_FILE],
+            "tried": ["main join button: FAILED at 'see join-dialog'. Steps that worked before it: click join-btn"],
+        },
+    }
+
+    # 1. --break-plan with a real 3-step tested RunRecord -> exit 1, negative_control_verified is True.
+    rc1, out1, report1 = _run_case(
+        "break-3-steps",
+        argv=["run", "--break-plan"],
+        bug_stages=three_stages,
+        bug_payload=broken_bug_payload,
+    )
+    assert rc1 == 1
+    assert "NEGATIVE CONTROL VERIFIED" in out1
+    assert report1["negative_control_verified"] is True
+    assert report1["failed"] == 3
+    assert report1["records_found"] == 2
+    assert any(c["check"] == "planted-bug record has 3-3 steps" and c["passed"] for c in report1["checks"])
+
+    # 2. --break-plan with a 4-step tested RunRecord -> exit 2, UNEXPECTED FAILURE.
+    rc2, out2, report2 = _run_case(
+        "break-4-steps",
+        argv=["run", "--break-plan"],
+        bug_stages=four_stages,
+        bug_payload=broken_bug_payload,
+    )
+    assert rc2 == 2
+    assert "UNEXPECTED FAILURE" in out2
+    assert report2["negative_control_verified"] is False
+    assert report2["failed"] == 4
+    assert any(
+        c["check"] == "planted-bug record has 3-3 steps" and not c["passed"] and c["detail"] == 4
+        for c in report2["checks"]
+    )
+
+    # 3. Normal break_plan=False with a 4-step tested RunRecord -> exit 0.
+    rc3, _, report3 = _run_case(
+        "normal-4-steps",
+        argv=["run"],
+        bug_stages=four_stages,
+        bug_payload=passing_bug_payload,
+    )
+    assert rc3 == 0
+    assert report3["failed"] == 0
+    assert report3["records_found"] == 2
+    assert any(c["check"] == "planted-bug record has 4-4 steps" and c["passed"] for c in report3["checks"])
+
+    # 4. Normal break_plan=False with a 3-step tested RunRecord still fails requiring 4 steps.
+    rc4, _, report4 = _run_case(
+        "normal-3-steps",
+        argv=["run"],
+        bug_stages=three_stages,
+        bug_payload=passing_bug_payload,
+    )
+    assert rc4 == 1
+    assert report4["failed"] == 1
+    failed_checks = [c for c in report4["checks"] if not c["passed"]]
+    assert len(failed_checks) == 1
+    assert failed_checks[0]["check"] == "planted-bug record has 4-4 steps"
+    assert failed_checks[0]["detail"] == 3
 
 
 def test_events_filter_and_image_cleanup_are_scoped_to_this_copy(

@@ -905,7 +905,7 @@ def drive_free(
                 check(f"{prefix}{label}", passed, detail)
         _check_record(
             copy, check, records_before, prefix=f"{prefix}planted-bug ",
-            ending="tested", steps=range(4, 5), has_files=True,
+            ending="tested", steps=range(3, 4) if break_plan else range(4, 5), has_files=True,
             run_id=bug_payload.get("run_id") if bug_payload else None,
         )
 
