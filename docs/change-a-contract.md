@@ -106,7 +106,7 @@ Steps 2 to 4 are only for a field without a default.
 | `StageName` | `_stage_error_reason` and `_stage_tier` | mypy: `return` |
 | `Ending` | `outcome_for_db` in `record.py` and `_answer_text` in `save.py` | mypy: `return` |
 | `RunRecord` or `FinishedRun` (`record_version = 1`) | Diagrams in [contracts.md](contracts.md#what-a-run-saves) | A test |
-| `RunRecord` or `FinishedRun` (`record_version = 1`) | Downstream v1 consumers such as the separate private repository `wheresdiasd/bug-finder-database` once its schema and sender merge (bump `record_version` for breaking changes) | **Nothing** |
+| `RunRecord` or `FinishedRun` (`record_version = 1`) | Downstream v1 consumers such as `wheresdiasd/bug-finder-database` (bump `record_version` for breaking changes) | **Nothing** |
 | The name of a printed key | The answer types in [checks.py](../prompt_checks/checks.py) | A test |
 | The name of a printed key | The README example and the wiki | **Nothing** |
 | The form of a run ID | `state.py`, `RUN_ID_RE` and `bf` | **Nothing** |

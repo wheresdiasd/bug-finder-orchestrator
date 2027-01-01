@@ -133,7 +133,7 @@ flowchart LR
     class browser,site box
 ```
 
-This repository never talks to a database. Neon persistence belongs to a separate private repository (`wheresdiasd/bug-finder-database`, currently bootstrap-only on `main` until its initial schema and one-shot `./bf-db send` sender merge), which reads `var/records/` read-only.
+This repository never talks to a database. Neon persistence belongs to the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender), which reads `var/records/` read-only.
 
 ## Development
 

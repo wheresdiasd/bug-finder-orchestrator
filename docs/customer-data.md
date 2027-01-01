@@ -2,7 +2,7 @@
 
 <!-- Not in our code: PostgreSQL -->
 
-Every `./bf run` saves one `RunRecord` v1 JSON file in `var/records/<run_id>.json`. Database persistence stays outside this repository in the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch currently holds only the bootstrap commit until its initial schema and one-shot `./bf-db send` sender merge).
+Every `./bf run` saves one `RunRecord` v1 JSON file in `var/records/<run_id>.json`. Database persistence stays outside this repository in the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender).
 
 | Path or repo | Written by | Holds | Handoff role |
 | --- | --- | --- | --- |
@@ -10,7 +10,7 @@ Every `./bf run` saves one `RunRecord` v1 JSON file in `var/records/<run_id>.jso
 | `var/current-site.json` | `./bf start <website-branch>` | `application`, `app_commit`, `site_tag` | `application` and `app_commit` copied into `place` |
 | `var/records/<run_id>.json` | `recorder` ([save.py](../src/records/save.py)) | One `RunRecord` (`record_version: 1`) | Read-only input contract for `wheresdiasd/bug-finder-database` |
 | `var/runs/<run_id>/` | `runner` and `sandbox` | Attempt scripts and evidence files | Referenced by path, size, and SHA-256 in `RunRecord.files` (not mounted by the database sender) |
-| `wheresdiasd/bug-finder-database` | Separate private repo (bootstrap-only on `main` today) | Planned Neon PostgreSQL client (`psycopg`), migrations, and one-shot `./bf-db send` | Reads `var/records/<run_id>.json` read-only with its own Google Secret Manager identity |
+| `wheresdiasd/bug-finder-database` | Separate private repo (`main`) | Neon PostgreSQL schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` | Reads `var/records/<run_id>.json` read-only (no `var/runs/` mount) with its own `bug-finder-database` Google Secret Manager identity |
 
 ## What `var/records/<run_id>.json` holds
 
@@ -53,13 +53,13 @@ Before `./bf run` starts `bug-finder` or spends AI credits, [bf](../bf) checks f
 
 ## Boundary with `wheresdiasd/bug-finder-database`
 
-`wheresdiasd/bug-finder-database` is the separate private repository planned for Neon PostgreSQL persistence (currently bootstrap-only on `main` until its initial schema and sender PR merges):
+`wheresdiasd/bug-finder-database` is the separate private repository for Neon PostgreSQL persistence. Its `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender. The `bug-finder-database` Google identity is merged in `wheresdiasd/oneup-platform` PR #1 (pending secret entry in Cloud Shell).
 
 | Responsibility | `bug-finder-orchestrator` (this public repo) | `wheresdiasd/bug-finder-database` (separate private repo) |
 | --- | --- | --- |
-| Secret Manager identity | `bug-finder` certificate (`$BF_IDENTITY_DIR`) | Separate `bug-finder-database` certificate identity |
+| Secret Manager identity | `bug-finder` certificate (`$BF_IDENTITY_DIR`) | Separate `bug-finder-database` certificate identity (pending secret entry in Cloud Shell) |
 | Secrets | AI provider keys and LangSmith key only | Neon PostgreSQL credentials only |
-| `var/records/` access | `recorder` writes `RunRecord` v1 files (`network_mode: none`, no keys) | Planned one-shot `./bf-db send` reads `var/records/<run_id>.json` read-only (no `var/runs/` mount) |
-| Database code | None | Planned `psycopg`, migrations, and Neon writes |
+| `var/records/` access | `recorder` writes `RunRecord` v1 files (`network_mode: none`, no keys) | One-shot `./bf-db send` reads `var/records/<run_id>.json` read-only (no `var/runs/` mount) |
+| Database code | None | Schema, append-only migrations, `setup-database`, `psycopg`, and Neon writes |
 
 Before changing `RunRecord` or `FinishedRun`, follow [change-a-contract.md](change-a-contract.md).

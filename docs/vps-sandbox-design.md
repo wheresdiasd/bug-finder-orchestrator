@@ -26,7 +26,7 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 
 ### Separate database boundary (`wheresdiasd/bug-finder-database`)
 
-`bug-finder-orchestrator` holds no database driver (`psycopg`), migrations, or database credentials, and stops at writing `RunRecord` v1 files in `var/records/<run_id>.json`. Neon PostgreSQL persistence belongs to the separate private repository `wheresdiasd/bug-finder-database` (currently bootstrap-only on `main` until its initial schema and one-shot `./bf-db send` sender merge), which will read `var/records/` read-only (no `var/runs/` mount) with its own Google Secret Manager certificate identity (`bug-finder-database`). See [customer-data.md](customer-data.md).
+`bug-finder-orchestrator` holds no database driver (`psycopg`), migrations, or database credentials, and stops at writing `RunRecord` v1 files in `var/records/<run_id>.json`. Neon PostgreSQL persistence lives in the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender), which reads `var/records/` read-only (no `var/runs/` mount) with its own `bug-finder-database` Google Secret Manager identity (merged in `wheresdiasd/oneup-platform` PR #1, pending secret entry in Cloud Shell). See [customer-data.md](customer-data.md).
 
 ## 2. Core Modules
 

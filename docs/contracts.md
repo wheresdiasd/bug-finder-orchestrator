@@ -309,8 +309,8 @@ classDiagram
     FinishedRun --> Crashed
 ```
 
-- `var/records/<run_id>.json` (`record_version = 1`) is the public boundary for downstream persistence in the separate private repository `wheresdiasd/bug-finder-database` (currently bootstrap-only on `main` until its initial schema and sender merge). This repository writes and validates `RunRecord` files; database code, migrations and database credentials stay outside this repository.
-- Changing `RunRecord` (or any model inside it) requires keeping compatibility with downstream v1 consumers such as `wheresdiasd/bug-finder-database` once merged, and bumping `record_version` for breaking changes.
+- `var/records/<run_id>.json` (`record_version = 1`) is the public boundary for downstream persistence in the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender). This repository writes and validates `RunRecord` files; database code, migrations and database credentials stay outside this repository.
+- Changing `RunRecord` (or any model inside it) requires keeping compatibility with downstream v1 consumers such as `wheresdiasd/bug-finder-database`, and bumping `record_version` for breaking changes.
 - `save_record` writes to `<run_id>.part` and renames it atomically to `<run_id>.json`, leaving any existing record untouched.
 - A `NoAnswer` is made only by the recorder, so a bug finder line can't say that it gave none.
 - `outcome_for_db` turns any record into a status and a reason to stop. mypy reports a new ending that it misses.
