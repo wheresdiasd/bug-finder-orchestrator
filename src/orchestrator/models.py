@@ -86,13 +86,6 @@ DEFAULT_MAX_RETRIES = 2
 Tier = Literal["vision", "triage", "coding"]
 Answer = TypeVar("Answer", bound=BaseModel)
 
-STAGE_TIERS: dict[StageName, Tier] = {
-    StageName.EXTRACT_INTENT: "triage",
-    StageName.INVESTIGATE: "triage",
-    StageName.REPRODUCE: "triage",
-    StageName.CLASSIFY: "triage",
-}
-
 TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {
     "vision": ("VISION_MODEL", "OPENAI_VISION_MODEL", VISION_MODEL, 60),
     "triage": ("TRIAGE_MODEL", "OPENAI_TRIAGE_MODEL", TRIAGE_MODEL, 60),
@@ -100,15 +93,23 @@ TIER_CONFIG: dict[Tier, tuple[str, str, str, int]] = {
 }
 
 
+def _stage_tier(stage: StageName) -> Tier:
+    # mypy reports a missing return here when a new stage has no tier.
+    match stage:
+        case StageName.EXTRACT_INTENT | StageName.INVESTIGATE | StageName.REPRODUCE | StageName.CLASSIFY:
+            return "triage"
+
+
 def _resolve_tier(stage: StageName | str, has_image: bool = False) -> Tier:
     if has_image:
         return "vision"
     # Tests and tools also name a stage by its text. StageName(...) refuses text that names no stage.
     try:
-        return STAGE_TIERS[StageName(stage)]
-    except (ValueError, KeyError):
-        supported = ", ".join(STAGE_TIERS)
+        name = StageName(stage)
+    except ValueError:
+        supported = ", ".join(StageName)
         raise ValueError(f"Unknown stage {stage!r}; expected one of: {supported}") from None
+    return _stage_tier(name)
 
 
 def _normalize_spec(spec: str) -> str:

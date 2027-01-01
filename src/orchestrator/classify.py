@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import traceback
 
 from langchain_core.language_models import BaseChatModel
 
-from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
+from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.gates import RunResult
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
-from src.orchestrator.schemas import EventType, RunStatus, StageName
+from src.orchestrator.schemas import EventType, StageName
 from src.orchestrator.stage2_prompts import build_failure_opinion_messages
 from src.orchestrator.stage2_schemas import Attempt, FailureOpinion
 from src.orchestrator.state import SharedState
@@ -39,7 +38,7 @@ def run_classify(
     log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {"repro_outcome": shown.record.outcome.value, **prompt_meta})
 
     if shown.record.outcome == AttemptOutcome.ASSERTION_FAILED:
-        try:
+        with failure_logged(state, logger, stage):
             opinion = ask(
                 model or get_model(StageName.CLASSIFY),
                 FailureOpinion,
@@ -48,14 +47,6 @@ def run_classify(
                 ),
                 who="Classify stage",
             )
-        except Exception as exc:
-            state["status"] = RunStatus.FAILED
-            log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
-                "error_type": type(exc).__name__,
-                "error": safe_error_text(exc),
-                "traceback": "".join(traceback.format_exception(exc)),
-            })
-            raise
         result = RunResult(ways=ways, opinion=opinion)
 
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, result.model_dump(mode="json"))

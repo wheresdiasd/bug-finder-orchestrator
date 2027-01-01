@@ -1,5 +1,7 @@
 # Container Sandbox Design
 
+<!-- Not in our code: NetworkMode, HostConfig, SO_PEERCRED, userns_mode, run_sandbox, BF_REQUIRE_USERNS -->
+
 This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, what each container can reach today, and where the remaining host isolation gaps sit. For the step-by-step flow from a bug report to a `BrowserRecord`, see [execution-topology.md](execution-topology.md).
 
 ## 1. Trust Boundaries
@@ -63,12 +65,7 @@ The exit code is not the final outcome. After the check, `src/orchestrator/repro
 - A planned step that ended with exit code `2` becomes `assertion_failed`, because a click that cannot happen is a failed step too. Two elements with one name stay `script_error`, because the plan is wrong.
 - A failure that the page blames on a missing setting or an outside service becomes `setup_blocked`.
 
-## 5. Pipeline Integration
-
-- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
-- **Deterministic gating (`src/orchestrator/gates.py`):** `RunResult` gives no stop reason only when an `assertion_failed` outcome has a matching code-bug opinion and a quoted line that is in its file. [Why a run stops](contracts.md#why-a-run-stops) shows the decision.
-
-## 6. Known Boundary Gaps and Hardening Direction
+## 5. Known Boundary Gaps and Hardening Direction
 
 The current split keeps keys away from Docker and blocks external network egress from `runner`, `website`, and `sandbox`. Two host-level gaps still widen the blast radius if `runner`, `website`, or `sandbox` is compromised. (For the separate gap in where `repro.py` is validated, see [Why the script check has a gap](execution-topology.md#why-the-script-check-has-a-gap).)
 
