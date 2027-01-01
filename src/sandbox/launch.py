@@ -63,7 +63,6 @@ def build_docker_command(
     user: str | None = None,
     container_name: str | None = None,
     label: str | None = None,
-    turnstile_stand_in: bool = False,
 ) -> list[str]:
     """Build hardened docker run flags with no host secrets and no --network=host."""
     if docker_network == "host":
@@ -93,8 +92,6 @@ def build_docker_command(
         "-e", "XDG_CACHE_HOME=/tmp",
         "-v", f"{attempt_dir.resolve()}:/work:rw",
     ])
-    if turnstile_stand_in:
-        cmd.extend(["-e", "BF_TURNSTILE_STAND_IN=1"])
     # Without a chosen network, Docker would give the script internet access.
     cmd.extend(["--network", docker_network or "none"])
     # If the program that started this test crashes, nothing else stops it, so it also stops itself.

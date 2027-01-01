@@ -12,11 +12,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Browser, Error as PlaywrightError
 
 from demo_app.server import create_server
 from src.sandbox.container_entry import (
     EXIT_ASSERTION_FAILED,
+    EXIT_PASSED,
     _launch_browser,
     run_container_repro,
 )
@@ -241,3 +242,53 @@ def test_launch_browser_falls_back_to_system_chrome_when_bundled_missing() -> No
     with pytest.raises(PlaywrightError, match="SIGTRAP"):
         _launch_browser(SimpleNamespace(chromium=SimpleNamespace(launch=_other_error)))
     assert len(calls) == 1
+
+
+def test_container_entry_does_not_inject_turnstile_stand_in(
+    demo_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Setting BF_TURNSTILE_STAND_IN=1 does not inject window.turnstile into the browser context."""
+    monkeypatch.setenv("BF_TURNSTILE_STAND_IN", "1")
+    original_new_context = Browser.new_context
+
+    def _new_context_with_offline_abort(self: Browser, *args: Any, **kwargs: Any) -> Any:
+        # Registered before container_entry creates its page; Playwright checks routes LIFO,
+        # so any route container_entry adds for Turnstile would override this abort.
+        context = original_new_context(self, *args, **kwargs)
+        context.route("https://challenges.cloudflare.com/**", lambda route: route.abort())
+        return context
+
+    monkeypatch.setattr(Browser, "new_context", _new_context_with_offline_abort)
+
+    script = ValidatedScript(
+        """from playwright.sync_api import expect
+
+
+def repro(page, target_url):
+    page.goto(target_url, wait_until="domcontentloaded")
+    status = page.evaluate(
+        '''() => new Promise((resolve) => {
+            const script = document.createElement("script");
+            script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+            script.onload = () => resolve({ loaded: true, hasTurnstile: typeof window.turnstile !== "undefined" });
+            script.onerror = () => resolve({ loaded: false, hasTurnstile: typeof window.turnstile !== "undefined" });
+            document.head.appendChild(script);
+        })'''
+    )
+    page.evaluate(
+        "s => { document.body.dataset.turnstileCheck = JSON.stringify(s); }",
+        status,
+    )
+    expect(page.locator("body")).to_have_attribute(
+        "data-turnstile-check",
+        '{"loaded":false,"hasTurnstile":false}',
+    )
+"""
+    )
+    script_path = tmp_path / "repro.py"
+    script_path.write_text(str(script), encoding="utf-8")
+    artifacts_dir = tmp_path / "artifacts"
+
+    exit_code = run_container_repro(demo_server_url, script_path, artifacts_dir)
+    assert exit_code == EXIT_PASSED
+
