@@ -5,7 +5,7 @@
 - Resolves `<branch>` in `$BF_SITE_REPO` via `git rev-parse` and exports an immutable snapshot with `git archive`.
 - Builds the website image using `docker/website/Dockerfile` (`npm ci --ignore-scripts` and Node `scripts/dev-local.mjs`).
 - Starts `runner` and `website` services with `docker compose up -d --wait` until `/__local/ready` returns HTTP 200.
-- Writes the active site tag to `var/current-site` for subsequent `./bf run` calls.
+- Removes `var/current-site.json` first, and writes it again (application, commit and site tag) only once the website is up, for later `./bf run` calls.
 
 ## How to get to it (user POV)
 

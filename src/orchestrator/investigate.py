@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.errors import GraphRecursionError
 
 from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
-from src.orchestrator.models import ask, get_model
+from src.orchestrator.models import ask, get_model, resolve_model_name
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
     RepoAgent,
@@ -25,7 +25,7 @@ from src.orchestrator.stage2_prompts import (
     build_quote_problem_message,
 )
 from src.orchestrator.stage2_schemas import Attempt, CodeQuote, FailureOpinion, QuoteCheckedCode, SuspectedCode
-from src.orchestrator.state import SharedState
+from src.orchestrator.state import SharedState, start_step, track_stage
 from src.orchestrator.tracing import traced
 
 PROMPT_ID = "investigate_codebase"
@@ -181,39 +181,42 @@ def run_investigate(
     prompt_version: str | None = None,
 ) -> QuoteCheckedCode:
     """Find the code behind the failed step. Only places with a checked quote are returned."""
-    summary = state.get("summary")
-    if summary is None:
-        raise ValueError("Investigate stage requires state['summary'] from Stage 1.")
+    # Set before the prompt loads, so a crash anywhere in this stage names it.
+    with track_stage(state, StageName.INVESTIGATE):
+        summary = state.get("summary")
+        if summary is None:
+            raise ValueError("Investigate stage requires state['summary'] from Stage 1.")
 
-    root = Path(repo_root).resolve()
-    run_id, stage = state["run_id"], StageName.INVESTIGATE
-    recursion_limit = max(12, max_turns * 2 + 6)
-    prompt = load_prompt(PROMPT_ID, version=prompt_version)
-    arch_text, arch_path = load_architecture_doc_with_path(root)
-    log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {
-        "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),
-    })
+        root = Path(repo_root).resolve()
+        run_id, stage = state["run_id"], StageName.INVESTIGATE
+        recursion_limit = max(12, max_turns * 2 + 6)
+        prompt = load_prompt(PROMPT_ID, version=prompt_version)
+        start_step(state, stage, prompt, resolve_model_name(stage))
+        arch_text, arch_path = load_architecture_doc_with_path(root)
+        log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {
+            "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),
+        })
 
-    with failure_logged(state, logger, stage):
-        llm = model or get_model(StageName.INVESTIGATE)
-        system_prompt = build_investigate_system_prompt(
-            prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
-        )
-        agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
-        question = build_investigate_user_message(summary, shown, opinion, tried, max_turns=max_turns)
-        messages, cut_off = _search(agent, question, recursion_limit)
-        # A search that runs out of steps still knows which files it read, so use that.
-        messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
-        answers = [_summarize(llm, messages)]
-        if answers[0].causes and not _quote_checked(root, answers[0]).causes:
-            problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
-            messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
-            answers.append(_summarize(llm, messages))
+        with failure_logged(state, logger, stage):
+            llm = model or get_model(StageName.INVESTIGATE)
+            system_prompt = build_investigate_system_prompt(
+                prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
+            )
+            agent = create_repo_agent(root, llm, system_prompt=system_prompt, read_only=True)
+            question = build_investigate_user_message(summary, shown, opinion, tried, max_turns=max_turns)
+            messages, cut_off = _search(agent, question, recursion_limit)
+            # A search that runs out of steps still knows which files it read, so use that.
+            messages = messages + [HumanMessage(content=INVESTIGATE_SUMMARIZE_INSTRUCTION)]
+            answers = [_summarize(llm, messages)]
+            if answers[0].causes and not _quote_checked(root, answers[0]).causes:
+                problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
+                messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
+                answers.append(_summarize(llm, messages))
 
-    code = _quote_checked(root, answers[-1])
-    log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
-        **code.model_dump(mode="json"),
-        "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
-        "cut_off": cut_off,
-    })
-    return code
+        code = _quote_checked(root, answers[-1])
+        log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
+            **code.model_dump(mode="json"),
+            "dropped": [p.model_dump(mode="json") for a in answers for p in a.causes if _quote_problem(root, p)],
+            "cut_off": cut_off,
+        })
+        return code

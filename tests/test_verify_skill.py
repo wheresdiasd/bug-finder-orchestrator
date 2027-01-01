@@ -380,6 +380,7 @@ def test_copy_strips_sensitive_env_and_isolates_identity_dir(
     monkeypatch.setenv("BF_DATA_DIR", "/tmp/other-data")
     monkeypatch.setenv("BF_SITE_REPO", "/tmp/other-site")
     monkeypatch.setenv("BF_IDENTITY_DIR", str(real_ident))
+    monkeypatch.setenv("BF_CUSTOMER_DIR", "/tmp/the-real-customer")
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "foreign-project")
     monkeypatch.setenv("COMPOSE_FILE", "foreign.yaml")
     monkeypatch.setenv("SAFE_KEEP_VAR", "keep-me")
@@ -395,11 +396,59 @@ def test_copy_strips_sensitive_env_and_isolates_identity_dir(
     assert free_copy.env["BF_IDENTITY_DIR"] == str(free_copy.identity)
     assert free_copy.env["BF_IDENTITY_DIR"] != str(real_ident)
     assert free_copy.env["BF_COPIES"] == "1"
+    assert free_copy.env["BF_CUSTOMER_DIR"] == str(free_copy.customer) != "/tmp/the-real-customer"
+    assert (free_copy.customer / "customer").read_text(encoding="utf-8") == "verify-customer\n"
 
     paid_copy = verify.Copy("paid", tmp_path / "base-paid", site_repo, evidence, paid=True)
     assert "ANTHROPIC_API_KEY" not in paid_copy.env
     assert "COMPOSE_PROJECT_NAME" not in paid_copy.env
     assert paid_copy.env["BF_IDENTITY_DIR"] == str(real_ident)
+    assert paid_copy.env["BF_CUSTOMER_DIR"] == str(paid_copy.customer) != "/tmp/the-real-customer"
+
+
+def _saved_record(kind: str, steps: int, files: int) -> dict[str, Any]:
+    return {
+        "record_version": 1,
+        "run_id": "0123456789ab",
+        "place": {"customer": "verify-customer", "application": "mini-site-repo", "app_commit": "0123456789ab"},
+        "finished": {
+            "ending": {"kind": kind},
+            "steps": [{"sequence": n} for n in range(1, steps + 1)],
+            "tokens": {"anthropic:claude-haiku-5-5": {}},
+        },
+        "files": [{"path": f"0123456789ab/attempt_1/artifacts/{n}"} for n in range(files)],
+    }
+
+
+def test_new_record_and_evaluate_record(tmp_path: Path) -> None:
+    assert verify.new_record(tmp_path, set()) == (None, "expected one new record in var/records, found []")
+    records = tmp_path / "var/records"
+    records.mkdir(parents=True)
+    (records / "old.json").write_text("{}", encoding="utf-8")
+    before = verify.record_names(tmp_path)
+    (records / "0123456789ab.json").write_text(json.dumps(_saved_record("tested", 4, 2)), encoding="utf-8")
+    record, problem = verify.new_record(tmp_path, before)
+    assert problem is None and record is not None
+    checks = verify.evaluate_record(record, ending="tested", steps=range(4, 5), has_files=True, run_id="0123456789ab")
+    assert all(passed for _, passed, _ in checks), checks
+
+    wrong = verify.evaluate_record(
+        _saved_record("tested", 4, 2) | {"finished": {"ending": {"kind": "crashed"}, "steps": [], "tokens": {"claude-haiku-5-5": {}}}},
+        ending="stopped_after_reading", steps=range(1, 2), has_files=False, run_id="ffffffffffff",
+    )
+    failed = {label for label, passed, _ in wrong if not passed}
+    assert failed == {
+        "record ending is stopped_after_reading", "record has 1-1 steps", "record names each model with its provider",
+        "record lists no evidence files", "record run_id matches the answer",
+    }
+
+
+def test_the_website_image_comes_from_current_site_json(tmp_path: Path) -> None:
+    (tmp_path / "var").mkdir()
+    (tmp_path / "var/current-site.json").write_text(
+        '{"application": "demo", "app_commit": "0123456789ab", "site_tag": "main-0123456789ab"}\n', encoding="utf-8"
+    )
+    assert verify._website_image_tag(tmp_path, "main", tmp_path) == "bug-finder-website:main-0123456789ab"
 
 
 def test_drive_paid_timeout_runs_bf_stop_in_finally(tmp_path: Path) -> None:

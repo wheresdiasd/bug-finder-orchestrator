@@ -213,7 +213,7 @@ def _holds(node: ast.AST, error: str) -> bool:
 
 def test_only_the_event_logger_prints_and_formats_errors() -> None:
     """Keys got out three times through a new place that wrote text. One module now writes errors, and it hides keys."""
-    for folder in ("src/orchestrator", "prompt_checks"):
+    for folder in ("src/orchestrator", "src/records", "prompt_checks"):
         for path in sorted((ROOT / folder).rglob("*.py")):
             if path.name == "event_logger.py":
                 continue
