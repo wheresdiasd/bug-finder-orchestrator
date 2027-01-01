@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
+from src.sandbox.check_spec import CheckSpec, CheckStep, InvalidCheckSpecError, StepAction, parse_check_spec
 from src.sandbox.container_entry import (
     EXIT_ASSERTION_FAILED,
     EXIT_ENV_ERROR,
@@ -21,8 +22,8 @@ from src.sandbox.container_entry import (
 )
 from src.sandbox.docker_runner import _run_with_heartbeat, build_docker_command, run_in_docker
 from src.sandbox.results import AttemptOutcome
-from src.sandbox.script_validator import ValidatedScript
-from src.sandbox.script_validator import validate_repro_script
+
+CHECK = CheckSpec(route="/", phone_screen=False, steps=(CheckStep(action=StepAction.SEE, name="#total"),))
 
 
 def test_build_docker_command_enforces_lockdown_and_forbids_host_network(tmp_path: Path) -> None:
@@ -80,15 +81,16 @@ def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
         (artifacts / "trace.zip").write_bytes(b"PK\x03\x04")
         return SimpleNamespace(returncode=exit_code, stdout="", stderr="stderr detail")
 
-    record = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
+    record = run_in_docker("http://demo:8000/", attempt_dir, CHECK, run_cmd=_fake_run)
 
     assert record.outcome == expected_outcome
     assert record.exit_code == exit_code
     assert Path(record.repro_script_path).is_file()
+    assert Path(record.repro_script_path).name == "check.json"
     assert len(record.console_errors) == 1
     assert len(record.network_errors) == 1
     assert record.trace_path == str(attempt_dir / "artifacts" / "trace.zip")
-    assert record.failing_line is None
+    assert record.failing_step is None
     assert record.failing_statement is None
     assert record.page_evidence is None
     if exit_code in (1, 2):
@@ -98,13 +100,13 @@ def test_run_in_docker_maps_exit_codes_and_reads_artifacts(
 
 
 def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -> None:
-    """run_in_docker parses failing_line, failing_statement, and page_evidence.json safely."""
+    """run_in_docker parses failing_step, failing_statement, and page_evidence.json safely."""
     attempt_dir = tmp_path / "attempt_meta"
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
         artifacts = attempt_dir / "artifacts"
         (artifacts / "result.json").write_text(
-            '{"exit_code": 1, "failing_line": 7, "failing_statement": "expect(btn).to_be_enabled()"}',
+            '{"exit_code": 1, "failing_step": 2, "failing_statement": "see #btn"}',
             encoding="utf-8",
         )
         (artifacts / "page_evidence.json").write_text(
@@ -114,10 +116,10 @@ def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -
         )
         return SimpleNamespace(returncode=1, stdout="", stderr="AssertionError")
 
-    record = run_in_docker("http://demo:8000/", attempt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_run)
+    record = run_in_docker("http://demo:8000/", attempt_dir, CHECK, run_cmd=_fake_run)
     assert record.outcome == AttemptOutcome.ASSERTION_FAILED
-    assert record.failing_line == 7
-    assert record.failing_statement == "expect(btn).to_be_enabled()"
+    assert record.failing_step == 2
+    assert record.failing_statement == "see #btn"
     assert record.page_evidence is not None
     assert record.page_evidence.page_url == "http://demo:8000/"
     assert record.page_evidence.interactive_controls[0]["disabled"] is True
@@ -131,7 +133,7 @@ def test_run_in_docker_reads_result_metadata_and_page_evidence(tmp_path: Path) -
         (artifacts / "page_evidence.json").write_text("{not valid json", encoding="utf-8")
         return SimpleNamespace(returncode=2, stdout="", stderr="Error")
 
-    corrupt_record = run_in_docker("http://demo:8000/", corrupt_dir, ValidatedScript("def repro(page, url): pass\n"), run_cmd=_fake_corrupt)
+    corrupt_record = run_in_docker("http://demo:8000/", corrupt_dir, CHECK, run_cmd=_fake_corrupt)
     assert corrupt_record.outcome == AttemptOutcome.SCRIPT_ERROR
     assert corrupt_record.page_evidence is None
 
@@ -141,7 +143,7 @@ def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> 
     def _timeout(cmd: list[str], **kwargs: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
 
-    timeout_record = run_in_docker("http://demo:8000/", tmp_path / "a1", ValidatedScript("def repro(p, u): pass"), run_cmd=_timeout)
+    timeout_record = run_in_docker("http://demo:8000/", tmp_path / "a1", CHECK, run_cmd=_timeout)
     assert timeout_record.outcome == AttemptOutcome.ENV_ERROR
     assert timeout_record.exit_code == 3
     assert "timed out" in (timeout_record.error or "").lower()
@@ -149,7 +151,7 @@ def test_run_in_docker_maps_timeout_and_oserror_to_env_error(tmp_path: Path) -> 
     def _oserror(cmd: list[str], **kwargs: Any) -> Any:
         raise FileNotFoundError("docker not found")
 
-    oserror_record = run_in_docker("http://demo:8000/", tmp_path / "a2", ValidatedScript("def repro(p, u): pass"), run_cmd=_oserror)
+    oserror_record = run_in_docker("http://demo:8000/", tmp_path / "a2", CHECK, run_cmd=_oserror)
     assert oserror_record.outcome == AttemptOutcome.ENV_ERROR
     assert oserror_record.exit_code == 3
 
@@ -159,14 +161,14 @@ def test_run_in_docker_treats_exit_1_without_result_sentinel_as_env_error(tmp_pa
     def _crash_exit_1(cmd: list[str], **kwargs: Any) -> Any:
         return SimpleNamespace(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'playwright'")
 
-    record = run_in_docker("http://demo:8000/", tmp_path / "crash", ValidatedScript("def repro(p, u): pass"), run_cmd=_crash_exit_1)
+    record = run_in_docker("http://demo:8000/", tmp_path / "crash", CHECK, run_cmd=_crash_exit_1)
     assert record.outcome == AttemptOutcome.ENV_ERROR
     assert record.exit_code == 1
     assert "ModuleNotFoundError" in (record.error or "")
 
 
-def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path) -> None:
-    """container_entry separates assertions (1), script/syntax errors (2), and env errors (3)."""
+def test_container_entry_classifies_exceptions_and_invalid_check_json(tmp_path: Path) -> None:
+    """container_entry separates assertions (1), spec/script errors (2), and env errors (3)."""
     assert _classify_exception(AssertionError("expected visible")) == EXIT_ASSERTION_FAILED
     assert (
         _classify_exception(
@@ -181,36 +183,29 @@ def test_container_entry_classifies_exceptions_and_syntax_errors(tmp_path: Path)
     assert _classify_exception(PlaywrightError("Locator timeout on #missing")) == EXIT_SCRIPT_ERROR
     assert _classify_exception(ValueError("bad selector")) == EXIT_SCRIPT_ERROR
 
-    bad_script = tmp_path / "repro.py"
-    bad_script.write_text("def broken(:\n", encoding="utf-8")
+    bad_check = tmp_path / "check.json"
+    bad_check.write_text("{not valid json", encoding="utf-8")
     artifacts = tmp_path / "artifacts"
-    code = run_container_repro("http://demo:8000/", bad_script, artifacts)
+    code = run_container_repro("http://demo:8000/", bad_check, artifacts)
     assert code == EXIT_SCRIPT_ERROR
     assert (artifacts / "error.txt").is_file()
-    assert "SyntaxError" in (artifacts / "error.txt").read_text(encoding="utf-8")
+    assert "InvalidCheckSpecError" in (artifacts / "error.txt").read_text(encoding="utf-8")
 
 
-def test_validate_repro_script_allows_clean_playwright_and_blocks_unsafe_code() -> None:
-    """AST validator accepts clean Playwright scripts and rejects syntax, while, sleep, and bad imports."""
-    good_code = (
-        "import re\n"
-        "from urllib.parse import urljoin\n"
-        "from playwright.sync_api import expect\n"
-        "def repro(page, target_url):\n"
-        "    # wait while page renders (comment should not trigger)\n"
-        "    page.goto(urljoin(target_url, '/checkout'))\n"
-        "    expect(page.get_by_text(re.compile('total', re.I))).to_be_visible()\n"
-    )
-    assert validate_repro_script(good_code) is None
-
-    assert "SyntaxError" in (validate_repro_script("def repro(:\n") or "")
-    assert "def repro" in (validate_repro_script("def other(page): pass\n") or "")
-    assert "while" in (validate_repro_script("def repro(p, u):\n    while True:\n        pass\n") or "")
-    assert "Disallowed import 'os'" in (validate_repro_script("import os\ndef repro(p, u): pass\n") or "")
-    assert "wait_for_timeout" in (
-        validate_repro_script("def repro(p, u):\n    p.wait_for_timeout(1000)\n") or ""
-    )
-    assert "eval" in (validate_repro_script("def repro(p, u):\n    eval('1+1')\n") or "")
+def test_parse_check_spec_accepts_valid_spec_and_rejects_unknown_actions() -> None:
+    """CheckSpec parser accepts structured steps and rejects arbitrary actions."""
+    spec = parse_check_spec({
+        "route": "/checkout",
+        "phone_screen": False,
+        "steps": [{"action": "text", "name": "#total", "value": "$80.00"}],
+    })
+    assert spec.route == "/checkout"
+    with pytest.raises(InvalidCheckSpecError, match="unsupported action"):
+        parse_check_spec({
+            "route": "/checkout",
+            "phone_screen": False,
+            "steps": [{"action": "evaluate", "name": "", "value": "window.location"}],
+        })
 
 
 def test_run_with_heartbeat_allows_active_progress_and_kills_hung_process(
@@ -265,5 +260,5 @@ def test_run_in_docker_reports_stderr_before_stdout_when_no_error_file_exists(
     def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
         return SimpleNamespace(returncode=2, stdout=stdout, stderr=stderr)
 
-    record = run_in_docker("http://demo:8000/", tmp_path / "a", ValidatedScript("def repro(p, u): pass"), run_cmd=_fake_run)
+    record = run_in_docker("http://demo:8000/", tmp_path / "a", CHECK, run_cmd=_fake_run)
     assert (record.outcome, record.error) == (AttemptOutcome.ENV_ERROR, expected)

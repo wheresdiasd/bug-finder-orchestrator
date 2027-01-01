@@ -44,6 +44,7 @@ from src.orchestrator.stage2_schemas import (
     WayIn,
 )
 from src.orchestrator.state import SharedState, create_initial_state
+from src.sandbox.check_spec import CheckSpec
 from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 
 MAP = "| Hero | `open-hero` | `src/App.js` |\n| Header | `open-header` | `src/Nav.js` |\n`join-dialog` opens. `join-email`"
@@ -142,17 +143,24 @@ class _Run:
         self.state["summary"] = ReportSummary(page="/", expected_behavior="Form opens", actual_behavior="Nothing", possible_failure="?")
         self.log = repo.parent / "log.jsonl"
 
-    def browser(self, target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+    def browser(self, target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         text = self.fails_at[len(self.attempts)]
         self.attempts.append(attempt_dir.name)
-        lines = script.splitlines()
-        line = next((n for n, code in enumerate(lines, 1) if text and text in code), None)
+        if text == "page.goto":
+            step_idx: int | None = None
+            stmt: str | None = f"open {check.route}"
+        elif text:
+            needle = text.strip("'").removesuffix("()").lstrip(".")
+            step_idx = next((idx for idx, step in enumerate(check.steps) if needle in step.describe()), None)
+            stmt = check.steps[step_idx].describe() if step_idx is not None else None
+        else:
+            step_idx, stmt = None, None
         kind = self.kind if text else 0
         return BrowserRecord(
             outcome=[AttemptOutcome.PASSED, AttemptOutcome.ASSERTION_FAILED, AttemptOutcome.SCRIPT_ERROR, AttemptOutcome.ENV_ERROR][kind],
-            exit_code=kind, failing_line=line, failing_statement=lines[line - 1].strip() if line else None,
+            exit_code=kind, failing_step=step_idx, failing_statement=stmt,
             error=self.error if text else None, page_evidence=self.page if text else None,
-            repro_script_path=str(attempt_dir / "repro.py"), artifacts_dir=str(attempt_dir / "artifacts"),
+            repro_script_path=str(attempt_dir / "check.json"), artifacts_dir=str(attempt_dir / "artifacts"),
         )
 
     def go(self) -> RunResult:
@@ -245,12 +253,12 @@ def test_ways_run_together_and_results_keep_the_order_of_the_plan(
     monkeypatch.setenv("BF_RUNNER_SOCKET", "runner.sock")
     second_done = threading.Event()
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+    def _browser(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         if attempt_dir.name == "attempt_1":
             assert second_done.wait(5), "the second test must not wait for the first"
         else:
             second_done.set()
-        return BrowserRecord(outcome=AttemptOutcome.PASSED, exit_code=0, repro_script_path="r.py", artifacts_dir="a")
+        return BrowserRecord(outcome=AttemptOutcome.PASSED, exit_code=0, repro_script_path="check.json", artifacts_dir="a")
 
     run = _Run(repo, [], plans=[_plan("open-hero", "open-header")])
     monkeypatch.setattr(run, "browser", _browser)
@@ -264,11 +272,11 @@ def test_without_the_runner_tests_share_one_website_so_they_run_one_at_a_time(
     monkeypatch.delenv("BF_RUNNER_SOCKET", raising=False)
     run, busy = _Run(repo, [None] * 3, plans=[_plan("open-hero", "open-header", "open-hero")]), threading.Lock()
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+    def _browser(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         assert busy.acquire(blocking=False), "two tests used the only website together"
         try:
             time.sleep(0.02)
-            return _Run.browser(run, target_url, attempt_dir, script)
+            return _Run.browser(run, target_url, attempt_dir, check)
         finally:
             busy.release()
 
@@ -296,10 +304,10 @@ def test_a_correction_gets_the_evidence_of_the_test_that_was_judged(repo: Path) 
     errors = iter(["FIRST PAGE NEVER OPENED", "HEADER DID NOTHING", None])
     failed_at = {"FIRST PAGE NEVER OPENED": "page.goto", "HEADER DID NOTHING": "'join-email'", None: None}
 
-    def _browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+    def _browser(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         run.error = error = next(errors)
         run.fails_at.append(failed_at[error])
-        return _Run.browser(run, target_url, attempt_dir, script)
+        return _Run.browser(run, target_url, attempt_dir, check)
 
     run.browser = _browser
     assert run.go().stop_reason == "problem_not_seen"
@@ -1648,7 +1656,7 @@ def test_cli_output_byte_identical_json_for_stage1_and_stage2(
         "tried": [
             "open-hero: FAILED at 'see join-dialog'. Steps that worked before it: click open-hero",
         ],
-        "repro_script_path": str(repo.parent / "art" / fixed_run_id / "attempt_1" / "repro.py"),
+        "repro_script_path": str(repo.parent / "art" / fixed_run_id / "attempt_1" / "check.json"),
         "suspected_files": ["src/App.js"],
         "problem_seen": True,
         "stop_reason": None,
@@ -1703,11 +1711,11 @@ def test_round1_attempts_remain_intact_when_round2_raises_and_numbering_continue
     )
     orig_browser = run_browser_err.browser
 
-    def _fail_on_attempt_3(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+    def _fail_on_attempt_3(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
         seen_attempt_dirs.append(attempt_dir.name)
         if attempt_dir.name == "attempt_3":
             raise RuntimeError("round 2 browser crashed")
-        return orig_browser(target_url, attempt_dir, script)
+        return orig_browser(target_url, attempt_dir, check)
 
     run_browser_err.browser = _fail_on_attempt_3
     res_browser_err = run_browser_err.go()

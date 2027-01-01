@@ -15,6 +15,7 @@ import pytest
 
 from src.orchestrator import cli, stage2_repro
 from src.sandbox import docker_runner
+from src.sandbox.check_spec import CheckSpec
 from src.sandbox.results import AttemptOutcome, BrowserRecord, PageEvidence
 
 ROOT = Path(__file__).parent.parent
@@ -194,25 +195,24 @@ def test_timings_records_and_log_helpers(tmp_path: Path) -> None:
     assert verify.parse_log_path_from_stderr(f"noise\nLog: {log_file}\n") == log_file
 
 
-def _mini_site_fake_browser(target_url: str, attempt_dir: Path, script: str) -> BrowserRecord:
+def _mini_site_fake_browser(target_url: str, attempt_dir: Path, check: CheckSpec) -> BrowserRecord:
     """Simulate fixtures/mini-site/: seeing join-dialog fails, other checks pass."""
-    lines = script.splitlines()
-    fail_line = next((n for n, code in enumerate(lines, 1) if "join-dialog" in code), None)
-    if fail_line is not None:
+    fail_step = next((i for i, step in enumerate(check.steps) if step.name == "join-dialog"), None)
+    if fail_step is not None:
         return BrowserRecord(
             outcome=AttemptOutcome.ASSERTION_FAILED,
             exit_code=1,
-            failing_line=fail_line,
-            failing_statement=lines[fail_line - 1].strip(),
+            failing_step=fail_step,
+            failing_statement=check.steps[fail_step].describe(),
             error="Locator expected to be visible: get_by_test_id('join-dialog')",
             page_evidence=PageEvidence(aria_snapshot="- heading Mini Waitlist\n- button Join the waitlist"),
-            repro_script_path=str(attempt_dir / "repro.py"),
+            repro_script_path=str(attempt_dir / "check.json"),
             artifacts_dir=str(attempt_dir / "artifacts"),
         )
     return BrowserRecord(
         outcome=AttemptOutcome.PASSED,
         exit_code=0,
-        repro_script_path=str(attempt_dir / "repro.py"),
+        repro_script_path=str(attempt_dir / "check.json"),
         artifacts_dir=str(attempt_dir / "artifacts"),
     )
 

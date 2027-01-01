@@ -56,7 +56,7 @@ class BrowserRecord(BaseModel):
     console_errors: list[JsonObject] = Field(default_factory=list)
     network_errors: list[JsonObject] = Field(default_factory=list)
     page_evidence: PageEvidence | None = None
-    failing_line: int | None = None
+    failing_step: int | None = None
     failing_statement: str | None = None
     setup_problem: SetupProblem | None = None
 

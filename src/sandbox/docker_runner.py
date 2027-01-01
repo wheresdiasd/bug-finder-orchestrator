@@ -12,6 +12,7 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from src.sandbox.check_spec import CheckSpec, dump_check_spec
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_TIMEOUT_SECONDS,
@@ -24,7 +25,6 @@ from src.sandbox.launch import (
 from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject, PageEvidence
 from src.sandbox.runner_client import RunnerError, request, runner_socket
 from src.sandbox.safe_results import is_result_file, read_result_text
-from src.sandbox.script_validator import ValidatedScript
 
 MAX_LOG_ITEMS = 15
 MAX_ERROR_CHARS = 20_000
@@ -91,14 +91,14 @@ def _small_int(value: object) -> int | None:
 
 
 def _read_result_metadata(artifacts_dir: Path) -> tuple[int | None, int | None, str | None]:
-    """Read (exit_code, failing_line, failing_statement) from result.json safely."""
+    """Read (exit_code, failing_step, failing_statement) from result.json safely."""
     data = _load_json(artifacts_dir, "result.json")
     if not isinstance(data, dict):
         return None, None, None
 
     raw_stmt = data.get("failing_statement")
     failing_statement = raw_stmt.strip() or None if isinstance(raw_stmt, str) else None
-    return _small_int(data.get("exit_code")), _small_int(data.get("failing_line")), failing_statement
+    return _small_int(data.get("exit_code")), _small_int(data.get("failing_step")), failing_statement
 
 
 def _read_page_evidence(artifacts_dir: Path) -> PageEvidence | None:
@@ -122,16 +122,16 @@ def _read_error_text(artifacts_dir: Path, fallback: str | None) -> str | None:
 def run_in_docker(
     target_url: str,
     attempt_dir: str | Path,
-    repro_code: ValidatedScript,
+    check: CheckSpec,
     *,
     run_cmd: RunCommand | None = None,
 ) -> BrowserRecord:
-    """Write repro.py into attempt_dir, execute inside Docker, and return BrowserRecord."""
-    if not isinstance(repro_code, ValidatedScript):
-        raise TypeError("The sandbox only runs a ValidatedScript.")
+    """Write check.json into attempt_dir, execute inside Docker, and return BrowserRecord."""
+    if not isinstance(check, CheckSpec):
+        raise TypeError("The sandbox only runs a CheckSpec.")
     base = Path(attempt_dir).resolve()
     artifacts = base / "artifacts"
-    script_path = base / "repro.py"
+    check_path = base / "check.json"
     via_runner = run_cmd is None and runner_socket() is not None
     container_name = f"bf-sandbox-{uuid.uuid4().hex[:8]}"
     cmd: list[str] = []
@@ -141,7 +141,7 @@ def run_in_docker(
             raise ValueError(f"The runner only tests {fixed_url}, not {target_url}.")
     else:
         artifacts.mkdir(parents=True, exist_ok=True)
-        script_path.write_text(repro_code, encoding="utf-8")
+        check_path.write_text(dump_check_spec(check), encoding="utf-8")
         cmd = build_docker_command(
             target_url,
             base,
@@ -150,11 +150,11 @@ def run_in_docker(
             container_name=container_name,
         )
 
-    failing_line: int | None = None
+    failing_step: int | None = None
     failing_statement: str | None = None
     try:
         if via_runner:
-            done = request("run", base, repro_code)
+            done = request("run", base, check)
         elif run_cmd is not None:
             proc = run_cmd(cmd, capture_output=True, text=True, timeout=DEFAULT_MAX_TIMEOUT_SECONDS, check=False)
             done = ContainerResult(
@@ -175,7 +175,7 @@ def run_in_docker(
             outcome = AttemptOutcome.ENV_ERROR
             stderr_fallback: str | None = done.timeout_error
         else:
-            sentinel, failing_line, failing_statement = _read_result_metadata(artifacts)
+            sentinel, failing_step, failing_statement = _read_result_metadata(artifacts)
             if sentinel == exit_code and exit_code in EXIT_CODE_TO_OUTCOME:
                 outcome = EXIT_CODE_TO_OUTCOME[exit_code]
             else:
@@ -200,13 +200,13 @@ def run_in_docker(
         outcome=outcome,
         exit_code=exit_code,
         error=_read_error_text(artifacts, stderr_fallback),
-        repro_script_path=str(script_path),
+        repro_script_path=str(check_path),
         artifacts_dir=str(artifacts),
         failure_screenshot_path=str(failure_png) if is_result_file(artifacts, "failure.png") else None,
         trace_path=str(trace_zip) if is_result_file(artifacts, "trace.zip") else None,
         console_errors=_read_json_list(artifacts, "console.json"),
         network_errors=_read_json_list(artifacts, "network_errors.json"),
         page_evidence=_read_page_evidence(artifacts),
-        failing_line=failing_line,
+        failing_step=failing_step,
         failing_statement=failing_statement,
     )

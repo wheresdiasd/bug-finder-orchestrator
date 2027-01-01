@@ -1,7 +1,7 @@
 """The runner: the only part that controls Docker. It has no keys and no network.
 
-It accepts a run ID, an attempt number and a script. The image, folder, network, limits and website
-address come from its own settings and can never be chosen by the caller.
+It accepts a run ID, an attempt number and a structured check specification. The image, folder, network,
+limits and website address come from its own settings and can never be chosen by the caller.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Callable, NewType, TypedDict
 
+from src.sandbox.check_spec import CheckSpec, InvalidCheckSpecError, dump_check_spec, parse_check_spec
 from src.sandbox.launch import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_TIMEOUT_SECONDS,
@@ -36,7 +37,6 @@ from src.sandbox.launch import (
 FIELDS = set(RunRequest._fields)
 RUN_ID_RE = re.compile(r"[0-9a-f]{12}")
 MAX_ATTEMPT = 10
-MAX_SCRIPT_BYTES = 64 * 1024
 MAX_REQUEST_BYTES = 512 * 1024
 MAX_OUTPUT_CHARS = 8000
 REQUEST_DEADLINE_SECONDS = 10
@@ -65,8 +65,8 @@ class Refused(ValueError):
     """The request is not one this runner allows."""
 
 
-def parse_request(raw: bytes) -> tuple[RunId, int, str]:
-    """Return (run_id, attempt, script), or raise Refused."""
+def parse_request(raw: bytes) -> tuple[RunId, int, CheckSpec]:
+    """Return (run_id, attempt, check), or raise Refused."""
     if len(raw) > MAX_REQUEST_BYTES:
         raise Refused("request too large")
     try:
@@ -74,28 +74,24 @@ def parse_request(raw: bytes) -> tuple[RunId, int, str]:
     except ValueError:
         raise Refused("not valid JSON") from None
     if not isinstance(data, dict) or set(data) != FIELDS:
-        raise Refused("only action, run_id, attempt and script are accepted")
+        raise Refused("only action, run_id, attempt and check are accepted")
     # The caller chose these values, so each one is unknown until its own check below passes.
     sent: dict[str, object] = data
-    action, run_id, attempt, script = (sent[name] for name in RunRequest._fields)
+    action, run_id, attempt, raw_check = (sent[name] for name in RunRequest._fields)
     if action != "run":
         raise Refused("unknown action")
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
         raise Refused("bad run_id")
     if type(attempt) is not int or not 1 <= attempt <= MAX_ATTEMPT:
         raise Refused("bad attempt")
-    if not isinstance(script, str):
-        raise Refused("bad script")
     try:
-        size = len(script.encode("utf-8"))
-    except UnicodeEncodeError:
-        raise Refused("bad script") from None
-    if size > MAX_SCRIPT_BYTES:
-        raise Refused("script too large")
-    return RunId(run_id), attempt, script
+        check = parse_check_spec(raw_check)
+    except InvalidCheckSpecError as exc:
+        raise Refused(f"bad check: {exc}") from None
+    return RunId(run_id), attempt, check
 
 
-def prepare_attempt(runs_dir: Path, run_id: RunId, attempt: int, script: str) -> Path:
+def prepare_attempt(runs_dir: Path, run_id: RunId, attempt: int, check: CheckSpec) -> Path:
     """Create a new attempt folder. An existing one is refused, so results are never overwritten."""
     run_dir = runs_dir / run_id
     run_dir.mkdir(exist_ok=True)
@@ -107,7 +103,7 @@ def prepare_attempt(runs_dir: Path, run_id: RunId, attempt: int, script: str) ->
     except FileExistsError:
         raise Refused("attempt already exists") from None
     (attempt_dir / "artifacts").mkdir()
-    (attempt_dir / "repro.py").write_text(script, encoding="utf-8")
+    (attempt_dir / "check.json").write_text(dump_check_spec(check), encoding="utf-8")
     return attempt_dir
 
 
@@ -172,17 +168,17 @@ def handle_request(
 
     Returns the reply as the JSON object that goes to the caller: the fields of a ContainerResult.
     """
-    run_id, attempt, script = parse_request(raw)
+    run_id, attempt, check = parse_request(raw)
     website = free.get()
     print(f"run {run_id} attempt {attempt}: uses {website}", flush=True)
     try:
-        return _run_test(run_id, attempt, script, website, settings, caller_gone)._asdict()
+        return _run_test(run_id, attempt, check, website, settings, caller_gone)._asdict()
     finally:
         free.put(website)
 
 
 def _run_test(
-    run_id: RunId, attempt: int, script: str, website: str, settings: Settings, caller_gone: Callable[[], bool]
+    run_id: RunId, attempt: int, check: CheckSpec, website: str, settings: Settings, caller_gone: Callable[[], bool]
 ) -> ContainerResult:
     """Run one test with fixed settings and return the container result, with its output trimmed."""
     runs_dir = Path(settings["BF_RUNS_DIR"])
@@ -190,7 +186,7 @@ def _run_test(
         raise Refused("caller left")
     if disk_is_low(runs_dir):
         raise Refused("server disk is nearly full")
-    attempt_dir = prepare_attempt(runs_dir, run_id, attempt, script)
+    attempt_dir = prepare_attempt(runs_dir, run_id, attempt, check)
     reset_website(website)
 
     def _should_stop() -> str | None:

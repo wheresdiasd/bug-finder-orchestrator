@@ -127,14 +127,14 @@ def right(state: SharedState, feature_map: str, target_url: str, folder: Path) -
     run_reproduce(state, feature_map=feature_map, target_url=target_url, artifacts_dir=folder)
     get_model(StageName.REPRODUCE)
 """,
-    "a_browser_runner_takes_address_folder_and_checked_script": """
+    "a_browser_runner_takes_address_folder_and_check_spec": """
 from pathlib import Path
 from src.orchestrator.reproduce import RunnerFn, try_way
 from src.orchestrator.stage2_schemas import CheckPlan, WayIn
+from src.sandbox.check_spec import CheckSpec
 from src.sandbox.results import BrowserRecord
-from src.sandbox.script_validator import ValidatedScript
 
-def swapped(attempt_dir: Path, target_url: str, script: ValidatedScript) -> BrowserRecord:
+def swapped(attempt_dir: Path, target_url: str, check: CheckSpec) -> BrowserRecord:
     raise NotImplementedError
 
 def wrong(plan: CheckPlan, way: WayIn, folder: Path) -> None:
@@ -212,11 +212,12 @@ def right(argv: list[str]) -> str:
 """,
     "a_runner_reply_is_read_by_its_field_names": """
 from pathlib import Path
+from src.sandbox.check_spec import CheckSpec
 from src.sandbox.launch import ContainerResult
 from src.sandbox.runner_client import request
 
-def wrong(folder: Path, script: str) -> bool:
-    return request("run", folder, script)["exit_cod"] == 0  # rejected: call-overload
+def wrong(folder: Path, check: CheckSpec) -> bool:
+    return request("run", folder, check)["exit_cod"] == 0  # rejected: call-overload
 
 def wrong_name(done: ContainerResult) -> str:
     return done.std_err or done.stdout  # rejected: attr-defined
@@ -224,8 +225,8 @@ def wrong_name(done: ContainerResult) -> str:
 def wrong_count(code: int, output: str, errors: str) -> ContainerResult:
     return ContainerResult(exit_code=code, stdout=output, stderr=errors)  # rejected: call-arg
 
-def right(folder: Path, script: str) -> ContainerResult:
-    done = request("run", folder, script)
+def right(folder: Path, check: CheckSpec) -> ContainerResult:
+    done = request("run", folder, check)
     return ContainerResult(exit_code=done.exit_code, stdout=done.stdout, stderr=done.stderr, timeout_error=None)
 """,
     "the_runner_reads_only_a_setting_that_main_loads": """
@@ -244,31 +245,32 @@ def right(raw: bytes, free: queue.SimpleQueue[str], settings: Settings) -> str:
 """,
     "only_a_checked_run_id_names_a_folder": """
 from pathlib import Path
+from src.sandbox.check_spec import CheckSpec
 from src.sandbox.runner_service import parse_request, prepare_attempt
 
-def wrong(runs: Path, unchecked: str, script: str) -> Path:
-    return prepare_attempt(runs, unchecked, 1, script)  # rejected: arg-type
+def wrong(runs: Path, unchecked: str, check: CheckSpec) -> Path:
+    return prepare_attempt(runs, unchecked, 1, check)  # rejected: arg-type
 
 def swapped(runs: Path, raw: bytes) -> Path:
-    run_id, attempt, script = parse_request(raw)
-    return prepare_attempt(runs, script, attempt, run_id)  # rejected: arg-type
+    run_id, attempt, check = parse_request(raw)
+    return prepare_attempt(runs, check, attempt, run_id)  # rejected: arg-type
 
 def right(runs: Path, raw: bytes) -> Path:
-    run_id, attempt, script = parse_request(raw)
-    return prepare_attempt(runs, run_id, attempt, script)
+    run_id, attempt, check = parse_request(raw)
+    return prepare_attempt(runs, run_id, attempt, check)
 """,
     "a_playwright_call_in_the_browser_container_is_checked": """
-from pathlib import Path
 from playwright.sync_api import Page, Playwright
-from src.sandbox.container_entry import _launch_browser, _load_repro_fn
+from src.sandbox.check_spec import CheckStep
+from src.sandbox.container_entry import _launch_browser, _run_step
 
-def wrong(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+def wrong(playwright: Playwright, page: Page, step: CheckStep) -> None:
     _launch_browser(playwright).new_contxt()  # rejected: attr-defined
-    _load_repro_fn(script)(target_url, page)  # rejected: arg-type
+    _run_step(step, page)  # rejected: arg-type
 
-def right(playwright: Playwright, script: Path, page: Page, target_url: str) -> None:
+def right(playwright: Playwright, page: Page, step: CheckStep) -> None:
     _launch_browser(playwright).new_context()
-    _load_repro_fn(script)(page, target_url)
+    _run_step(page, step)
 """,
     "a_check_reads_only_names_that_its_stage_writes": """
 from prompt_checks.checks import OpinionAnswer, SummaryAnswer

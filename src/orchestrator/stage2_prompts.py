@@ -151,7 +151,7 @@ def build_failure_opinion_messages(
         _report(report_text, summary),
         "Every way that was tried:\n" + "\n".join(tried),
         f"The browser test that failed:\n{shown.script}",
-        f"Failed line: {shown.record.failing_statement}",
+        f"Failed step: {shown.record.failing_statement}",
         f"What failed:\n{_what_failed(shown)}",
     ]
     return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]

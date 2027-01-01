@@ -24,14 +24,16 @@ DOCKER_SOCKET = Path("/var/run/docker.sock")
 # program that makes a minute last one second, so a limit of several minutes can be watched running out.
 STAND_INS = r"""
 FROM python:3.12-slim AS endless
-COPY <<'PY' /app/container_entry.py
+WORKDIR /app
+RUN mkdir -p /app/src/sandbox && touch /app/src/sandbox/__init__.py
+COPY <<'PY' /app/src/sandbox/container_entry.py
 import sys, time
 from pathlib import Path
 while True:
     Path(sys.argv[3], ".heartbeat").touch()
     time.sleep(1)
 PY
-ENTRYPOINT ["python3", "/app/container_entry.py"]
+ENTRYPOINT ["python3", "-m", "src.sandbox.container_entry"]
 
 FROM endless AS endless-fast
 COPY --chmod=755 <<'SH' /usr/local/bin/timeout
@@ -114,7 +116,8 @@ class Copy:
         conn = self._connect()
         assert conn is not None
         # The connection stays open: the runner ends a test whose caller has left.
-        conn.sendall(json.dumps({"action": "run", "run_id": run_id, "attempt": 1, "script": ""}).encode() + b"\n")
+        check = {"route": "/", "phone_screen": False, "steps": [{"action": "see", "name": "#ok", "value": ""}]}
+        conn.sendall(json.dumps({"action": "run", "run_id": run_id, "attempt": 1, "check": check}).encode() + b"\n")
         find = ("ps", "-q", "--filter", f"volume={self.runs / run_id / 'attempt_1'}", "--filter", "status=running")
         _wait("the browser test runs", lambda: _docker(*find))
         return _docker(*find)
