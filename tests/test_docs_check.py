@@ -7,8 +7,9 @@ from typing import get_args
 
 import pytest
 
-from src.orchestrator import schemas, stage2_schemas
+from src.orchestrator import finished_run, schemas, stage2_schemas
 from src.orchestrator.gates import NoBugReason
+from src.records import record
 from src.sandbox import results
 
 ROOT = Path(__file__).parents[1]
@@ -59,9 +60,15 @@ def test_the_contract_diagrams_show_the_real_fields() -> None:
         name: re.findall(r"^\s+(\w+):", body, re.MULTILINE)
         for name, body in re.findall(r"^    class (\w+) \{\n(.*?)^    \}", page, re.MULTILINE | re.DOTALL)
     }
-    models = {name: next(m for m in (schemas, stage2_schemas, results) if hasattr(m, name)) for name in drawn}
+    modules = (schemas, stage2_schemas, results, finished_run, record)
+    models = {name: next(m for m in modules if hasattr(m, name)) for name in drawn}
     assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
-    assert {"ReportSummary", "CheckPlan", "BrowserRecord", "CodeQuote"} <= set(drawn), "the test must find the diagrams"
+    found = {
+        "ReportSummary", "CheckPlan", "BrowserRecord", "CodeQuote",
+        "StepUse", "ModelTokens", "StoppedAfterReading", "Tested", "Crashed",
+        "FinishedRun", "Place", "FileRef", "NoAnswer", "RunRecord",
+    }
+    assert found <= set(drawn), "the test must find the diagrams"
 
 
 def test_the_stop_diagram_shows_every_reason_without_a_bug() -> None:

@@ -341,6 +341,49 @@ def right(row: ExperimentResultRow) -> tuple[str | None, float, list[float]]:
     seconds = (run.end_time - run.start_time).total_seconds() if run.end_time is not None else 0.0
     return run.error, seconds, [float(item.score) for item in row["evaluation_results"]["results"] if item.score is not None]
 """,
+    "every_ending_of_a_run_is_handled": """
+from src.orchestrator.finished_run import Crashed, Ending, StoppedAfterReading, Tested
+
+def wrong(ending: Ending) -> str:  # rejected: return
+    match ending:
+        case StoppedAfterReading():
+            return "stopped after reading"
+        case Tested():
+            return "tested"
+
+def right(ending: Ending) -> str:
+    match ending:
+        case StoppedAfterReading():
+            return "stopped after reading"
+        case Tested():
+            return "tested"
+        case Crashed():
+            return "crashed"
+""",
+    "only_the_recorder_says_there_was_no_answer": """
+from src.orchestrator.finished_run import FinishedRun, StoppedAfterReading
+from src.orchestrator.gates import ReadingResult
+from src.records.record import NoAnswer, Place, RunRecord
+
+def wrong(empty: NoAnswer) -> FinishedRun:
+    return FinishedRun(run_id="0123456789ab", ended_at="t", ending=empty, attempts=[], steps=[], tokens={}, bug_finder_commit="c")  # rejected: arg-type
+
+def wrong_reason() -> NoAnswer:
+    return NoAnswer(reason="it broke somehow")  # rejected: arg-type
+
+def wrong_name(place: Place, empty: NoAnswer) -> RunRecord:
+    return RunRecord(run_id="0123456789ab", place=place, report="r", started_at="t", finished=empty, files=[], customer="acme")  # rejected: call-arg
+
+def wrong_version(place: Place, empty: NoAnswer) -> RunRecord:
+    return RunRecord(record_version=2, run_id="0123456789ab", place=place, report="r", started_at="t", finished=empty, files=[])  # rejected: arg-type
+
+def right(place: Place, reading: ReadingResult) -> tuple[RunRecord, RunRecord]:
+    ending = StoppedAfterReading(reading=reading)
+    run = FinishedRun(run_id="0123456789ab", ended_at="t", ending=ending, attempts=[], steps=[], tokens={}, bug_finder_commit="c")
+    empty = NoAnswer(reason="empty_output", exit_code=1)
+    saved = RunRecord(run_id="0123456789ab", place=place, report="r", started_at="t", finished=run, files=[])
+    return saved, RunRecord(run_id="0123456789ab", place=place, report="r", started_at="t", finished=empty, files=[])
+""",
 }
 
 

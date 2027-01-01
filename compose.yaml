@@ -20,7 +20,7 @@ services:
     <<: *locked
     profiles: [run]
     image: bug-finder:${BF_VERSION:-dev}
-    build: {context: ., dockerfile: docker/bug-finder/Dockerfile}
+    build: {context: ., dockerfile: docker/bug-finder/Dockerfile, args: {BF_COMMIT: "${BF_COMMIT:-unknown}"}}
     user: "${BF_UID}:${BF_GID}"
     init: true
     mem_limit: 1g
@@ -43,6 +43,24 @@ services:
       - ${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro
       - ${BF_SITE_DIR}:/repo:ro
       - ${BF_IDENTITY_DIR}:/run/identity:ro
+
+  # Saves one record per run, from the line the bug finder printed. The same image, started for that alone.
+  # Has no keys, no network and no Docker. Can read run folders, and write only records.
+  recorder:
+    <<: *locked
+    profiles: [record]
+    image: bug-finder:${BF_VERSION:-dev}
+    entrypoint: ["python", "-m", "src.records.save"]
+    user: "${BF_UID}:${BF_GID}"
+    init: true
+    network_mode: none
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes:
+      - ${BF_RECORDS_DIR}:${BF_RECORDS_DIR}:rw
+      - ${BF_RUNS_DIR}:${BF_RUNS_DIR}:ro
 
   # Controls Docker, which means it controls the server. Has no keys and no network.
   runner:
