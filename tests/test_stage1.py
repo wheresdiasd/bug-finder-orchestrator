@@ -77,8 +77,6 @@ def test_complete_report_with_image_routes_to_vision_and_logs_jsonl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Complete report with image routes to vision tier, encodes base64, and logs."""
-    monkeypatch.delenv("VISION_MODEL", raising=False)
-    monkeypatch.delenv("TRIAGE_MODEL", raising=False)
     monkeypatch.setenv("OPENAI_VISION_MODEL", "gpt-4o-vision-test")
     monkeypatch.setenv("OPENAI_TRIAGE_MODEL", "gpt-4o-mini-test")
     log_path = tmp_path / "pipeline.jsonl"
@@ -179,11 +177,6 @@ def test_get_model_tiers_defaults_and_env_overrides(
 ) -> None:
     """get_model routes vision, triage, and coding tiers with defaults and env vars."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
-    for var in (
-        "VISION_MODEL", "TRIAGE_MODEL", "CODING_MODEL",
-        "OPENAI_VISION_MODEL", "OPENAI_TRIAGE_MODEL", "OPENAI_CODING_MODEL", "INVESTIGATE_MODEL",
-    ):
-        monkeypatch.delenv(var, raising=False)
 
     vision_default = get_model(StageName.EXTRACT_INTENT, has_image=True)
     triage_default = get_model(StageName.EXTRACT_INTENT, has_image=False)
@@ -274,7 +267,6 @@ def test_get_model_tiers_defaults_and_env_overrides(
     monkeypatch.setenv("INVESTIGATE_MODEL", "google_genai:gemini-3.5-flash-lite")
     assert resolve_model_name(StageName.EXTRACT_INTENT) == "openrouter:prime-intellect/intellect-4:free"
     assert resolve_model_name(StageName.INVESTIGATE) == "google_genai:gemini-3.5-flash-lite"
-    monkeypatch.delenv("INVESTIGATE_MODEL", raising=False)
 
     with pytest.raises(ValueError, match="Unknown stage"):
         get_model("unknown_stage")

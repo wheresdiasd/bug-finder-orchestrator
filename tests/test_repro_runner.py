@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import socket
 import subprocess
@@ -15,29 +16,28 @@ import pytest
 from playwright.sync_api import Browser, Error as PlaywrightError
 
 from demo_app.server import create_server
+from src.orchestrator.failure_sorting import find_setup_block
+from src.orchestrator.stage2_prompts import _format_page_evidence
+from src.sandbox import container_entry
+from src.sandbox.check_spec import CheckSpec, CheckStep, StepAction, dump_check_spec, parse_check_spec
 from src.sandbox.container_entry import (
     EXIT_ASSERTION_FAILED,
     EXIT_PASSED,
     _launch_browser,
     run_container_repro,
 )
-from src.orchestrator.failure_sorting import find_setup_block
-from src.orchestrator.stage2_prompts import _format_page_evidence
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import AttemptOutcome, PageEvidence, SetupProblem
-from src.sandbox.script_validator import ValidatedScript
 
-PROMO_REPRO_SCRIPT = """from playwright.sync_api import expect
-
-
-def repro(page, target_url):
-    page.goto(target_url, wait_until="domcontentloaded")
-    page.locator("#promo-code").fill("SAVE20")
-    with page.expect_response(lambda res: "/api/apply-promo" in res.url):
-        page.get_by_role("button", name="Apply Promo").click()
-    expect(page.locator("#promo-status")).not_to_be_empty(timeout=2000)
-    expect(page.locator("#total")).to_have_text("$80.00", timeout=2000)
-"""
+PROMO_CHECK = CheckSpec(
+    route="/",
+    phone_screen=False,
+    steps=(
+        CheckStep(action=StepAction.TYPE, name="#promo-code", value="SAVE20"),
+        CheckStep(action=StepAction.CLICK, name="#apply-promo"),
+        CheckStep(action=StepAction.TEXT, name="#total", value="$80.00"),
+    ),
+)
 
 
 @pytest.fixture()
@@ -55,13 +55,12 @@ def demo_server_url() -> Iterator[str]:
 
 
 def test_container_entry_captures_promo_bug_artifacts(demo_server_url: str, tmp_path: Path) -> None:
-    """Running a validated SAVE20 repro via run_container_repro fails and writes all artifacts."""
-    validated_script = ValidatedScript(PROMO_REPRO_SCRIPT)
-    script_path = tmp_path / "repro.py"
-    script_path.write_text(str(validated_script), encoding="utf-8")
+    """Running a validated SAVE20 CheckSpec via run_container_repro fails and writes all artifacts."""
+    check_path = tmp_path / "check.json"
+    check_path.write_text(dump_check_spec(PROMO_CHECK), encoding="utf-8")
     artifacts_dir = tmp_path / "artifacts"
 
-    exit_code = run_container_repro(demo_server_url, script_path, artifacts_dir)
+    exit_code = run_container_repro(demo_server_url, check_path, artifacts_dir)
 
     assert exit_code == EXIT_ASSERTION_FAILED == 1
 
@@ -69,8 +68,8 @@ def test_container_entry_captures_promo_bug_artifacts(demo_server_url: str, tmp_
     assert result_path.exists(), "Missing artifact: result.json"
     result_data = json.loads(result_path.read_text(encoding="utf-8"))
     assert result_data["exit_code"] == EXIT_ASSERTION_FAILED
-    assert isinstance(result_data["failing_line"], int) and not isinstance(result_data["failing_line"], bool)
-    assert isinstance(result_data["failing_statement"], str) and result_data["failing_statement"].strip()
+    assert result_data["failing_step"] == 2
+    assert result_data["failing_statement"] == "text #total '$80.00'"
 
     page_evidence_path = artifacts_dir / "page_evidence.json"
     assert page_evidence_path.exists(), "Missing artifact: page_evidence.json"
@@ -104,27 +103,53 @@ def test_container_entry_captures_promo_bug_artifacts(demo_server_url: str, tmp_
     ), f"Expected 500 on /api/apply-promo, got: {network_errors}"
 
 
-BLOCKED_PAGE = (
-    '<div role="alert" hidden>Payment API key is missing</div>'
-    '<div role="alert">Verification failed</div>'
-    "<button disabled>Pay now</button>"
-    '<input aria-invalid="true" aria-label="Card number">'
-    '<button aria-disabled="true">Later</button>'
-    "<dialog><button disabled>Unseen</button></dialog>"
-)
-BLOCKED_REPRO_SCRIPT = """def repro(page, target_url):
-    page.goto(target_url, wait_until="domcontentloaded")
-    page.evaluate("html => document.body.insertAdjacentHTML('beforeend', html)", {page!r})
-    with page.expect_response(lambda res: res.url == "{outside}missing"):
-        page.evaluate("url => fetch(url, {{mode: 'no-cors'}}).catch(() => 0)", "{outside}missing")
-    with page.expect_event("requestfailed"):
-        page.evaluate("url => fetch(url).catch(() => 0)", "{closed}gone")
-    page.get_by_role("button", name="Pay now").click(timeout=500)
+BLOCKED_PAGE_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Blocked Checkout</title></head>
+<body>
+  <div role="alert" hidden>Payment API key is missing</div>
+  <div role="alert">Verification failed</div>
+  <button id="pay-now" disabled>Pay now</button>
+  <input aria-invalid="true" aria-label="Card number">
+  <button aria-disabled="true">Later</button>
+  <dialog><button disabled>Unseen</button></dialog>
+  <div id="ready" hidden>ready</div>
+  <script>
+    Promise.allSettled([
+      fetch("{outside}missing", {{ mode: "no-cors" }}),
+      fetch("{closed}gone"),
+    ]).then(() => {{
+      document.getElementById("ready").hidden = false;
+    }});
+  </script>
+</body>
+</html>
 """
 
 
-def test_the_reader_takes_everything_the_browser_container_writes(demo_server_url: str, tmp_path: Path) -> None:
-    """container_entry.py runs without `src`, so its files and their reader share no code, only names.
+def _serve_html(html: str) -> http.server.ThreadingHTTPServer:
+    body = html.encode("utf-8")
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_the_reader_takes_everything_the_browser_container_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """container_entry.py and docker_runner.py share no artifact-reading code, only names.
 
     The real writer runs in a real browser, and the real reader then reads its folder. Each check
     compares the two, so a file name, key or shape that changes on one side alone fails here.
@@ -135,27 +160,42 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
         unused.bind(("127.0.0.1", 0))
         closed_url = f"http://127.0.0.1:{unused.getsockname()[1]}/"
     outside_url = f"http://127.0.0.1:{outside.server_port}/"
-    script = ValidatedScript(BLOCKED_REPRO_SCRIPT.format(page=BLOCKED_PAGE, outside=outside_url, closed=closed_url))
+    blocked_server = _serve_html(BLOCKED_PAGE_TEMPLATE.format(outside=outside_url, closed=closed_url))
+    blocked_url = f"http://127.0.0.1:{blocked_server.server_port}/"
+
+    check = CheckSpec(
+        route="/",
+        phone_screen=False,
+        steps=(
+            CheckStep(action=StepAction.SEE, name="#ready"),
+            CheckStep(action=StepAction.CLICK, name="#pay-now"),
+            CheckStep(action=StepAction.SEE, name="#done"),
+        ),
+    )
     attempt = tmp_path / "attempt_1"
     artifacts = attempt / "artifacts"
+    monkeypatch.setattr("src.sandbox.container_entry.DEFAULT_ACTION_TIMEOUT_MS", 500)
 
     def _container(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         """Do what the browser container does with this command, in this process."""
-        return subprocess.CompletedProcess(cmd, run_container_repro(cmd[-3], attempt / "repro.py", artifacts), "", "")
+        return subprocess.CompletedProcess(cmd, run_container_repro(cmd[-3], attempt / "check.json", artifacts), "", "")
 
     try:
-        record = run_in_docker(demo_server_url, attempt, script, run_cmd=_container)
+        record = run_in_docker(blocked_url, attempt, check, run_cmd=_container)
     finally:
+        blocked_server.shutdown()
+        blocked_server.server_close()
         outside.shutdown()
         outside.server_close()
     written = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in artifacts.glob("*.json")}
 
     # result.json, error.txt and the two files the reader only reports the path of.
     assert record.outcome == AttemptOutcome.SCRIPT_ERROR
-    assert record.failing_statement == 'page.get_by_role("button", name="Pay now").click(timeout=500)'
+    assert record.failing_step == 1
+    assert record.failing_statement == "click #pay-now"
     assert written["result.json"] == {
         "exit_code": record.exit_code,
-        "failing_line": record.failing_line,
+        "failing_step": record.failing_step,
         "failing_statement": record.failing_statement,
     }
     assert record.error == (artifacts / "error.txt").read_text(encoding="utf-8").strip()
@@ -190,12 +230,12 @@ def test_the_reader_takes_everything_the_browser_container_writes(demo_server_ur
     # The keys inside an entry are spelled by the page scripts and by the code that sorts failures and
     # writes the prompt. Each check below needs both spellings to match.
     refused = f"a call to {closed_url}gone (net::ERR_CONNECTION_REFUSED) failed"
-    assert find_setup_block(record, demo_server_url) == (
+    assert find_setup_block(record, blocked_url) == (
         SetupProblem.APP_TO_THIRD_PARTY,
         f"the page says 'Verification failed' and {refused}",
     )
     evidence.failed_requests.clear()
-    assert find_setup_block(record, demo_server_url) == (
+    assert find_setup_block(record, blocked_url) == (
         SetupProblem.APP_TO_THIRD_PARTY,
         f"the page says 'Verification failed' and a call to {outside_url}missing (404) failed",
     )
@@ -250,6 +290,8 @@ def test_container_entry_does_not_inject_turnstile_stand_in(
     """Setting BF_TURNSTILE_STAND_IN=1 does not inject window.turnstile into the browser context."""
     monkeypatch.setenv("BF_TURNSTILE_STAND_IN", "1")
     original_new_context = Browser.new_context
+    original_run_step = container_entry._run_step
+    turnstile_status: dict[str, Any] = {}
 
     def _new_context_with_offline_abort(self: Browser, *args: Any, **kwargs: Any) -> Any:
         # Registered before container_entry creates its page; Playwright checks routes LIFO,
@@ -258,37 +300,33 @@ def test_container_entry_does_not_inject_turnstile_stand_in(
         context.route("https://challenges.cloudflare.com/**", lambda route: route.abort())
         return context
 
+    def _run_step_and_probe_turnstile(page: Any, step: Any) -> None:
+        original_run_step(page, step)
+        if not turnstile_status:
+            result = page.evaluate(
+                """() => new Promise((resolve) => {
+                    const script = document.createElement("script");
+                    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+                    script.onload = () => resolve({ loaded: true, hasTurnstile: typeof window.turnstile !== "undefined" });
+                    script.onerror = () => resolve({ loaded: false, hasTurnstile: typeof window.turnstile !== "undefined" });
+                    document.head.appendChild(script);
+                })"""
+            )
+            turnstile_status.update(result)
+
     monkeypatch.setattr(Browser, "new_context", _new_context_with_offline_abort)
+    monkeypatch.setattr(container_entry, "_run_step", _run_step_and_probe_turnstile)
 
-    script = ValidatedScript(
-        """from playwright.sync_api import expect
-
-
-def repro(page, target_url):
-    page.goto(target_url, wait_until="domcontentloaded")
-    status = page.evaluate(
-        '''() => new Promise((resolve) => {
-            const script = document.createElement("script");
-            script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
-            script.onload = () => resolve({ loaded: true, hasTurnstile: typeof window.turnstile !== "undefined" });
-            script.onerror = () => resolve({ loaded: false, hasTurnstile: typeof window.turnstile !== "undefined" });
-            document.head.appendChild(script);
-        })'''
-    )
-    page.evaluate(
-        "s => { document.body.dataset.turnstileCheck = JSON.stringify(s); }",
-        status,
-    )
-    expect(page.locator("body")).to_have_attribute(
-        "data-turnstile-check",
-        '{"loaded":false,"hasTurnstile":false}',
-    )
-"""
-    )
-    script_path = tmp_path / "repro.py"
-    script_path.write_text(str(script), encoding="utf-8")
+    spec = parse_check_spec({
+        "route": "/",
+        "phone_screen": False,
+        "steps": [{"action": "see", "name": "#total", "value": ""}],
+    })
+    check_path = tmp_path / "check.json"
+    check_path.write_text(dump_check_spec(spec), encoding="utf-8")
     artifacts_dir = tmp_path / "artifacts"
 
-    exit_code = run_container_repro(demo_server_url, script_path, artifacts_dir)
+    exit_code = run_container_repro(demo_server_url, check_path, artifacts_dir)
     assert exit_code == EXIT_PASSED
+    assert turnstile_status == {"loaded": False, "hasTurnstile": False}
 

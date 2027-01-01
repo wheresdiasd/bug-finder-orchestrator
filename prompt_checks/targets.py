@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -20,6 +21,7 @@ from src.orchestrator.stage1_intent import run_stage1
 from src.orchestrator.stage2_prompts import build_check_plan_messages
 from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, CheckPlan, ProblemMatch, TriageTag
 from src.orchestrator.state import create_initial_state
+from src.sandbox.check_spec import parse_check_spec
 from src.sandbox.results import AttemptOutcome, BrowserRecord, JsonObject
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,11 +62,10 @@ def run_check_target(
             return PlanAnswer(plan=plan, problem=problem).model_dump(mode="json")
 
         case OpinionInputs():
-            lines = [line.strip() for line in case.script.splitlines()]
-            body = [line for line in lines[lines.index(next(x for x in lines if x.startswith("def repro"))) + 1 :] if line]
-            failing = case.record.failing_statement
-            failed = body.index(failing) if failing in body else len(body) - 1
-            way = Attempt(label="test", steps=body, failed_step=failed, script=case.script, record=case.record)
+            spec = parse_check_spec(json.loads(case.script))
+            steps = [step.describe() for step in spec.steps]
+            failed = case.record.failing_step if case.record.failing_step is not None else len(steps) - 1
+            way = Attempt(label="test", steps=steps, failed_step=failed, script=case.script, record=case.record)
             return run_classify(
                 state, [way], case.feature_map, model=model, prompt_version=prompt_version
             ).model_dump(mode="json")
@@ -73,7 +74,7 @@ def run_check_target(
             repo_root = (repo_root_base / case.repo_path).resolve()
             record = BrowserRecord(
                 outcome=AttemptOutcome.ASSERTION_FAILED, exit_code=1, error=case.error,
-                repro_script_path="repro.py", artifacts_dir="artifacts",
+                repro_script_path="check.json", artifacts_dir="artifacts",
                 network_errors=case.network_errors, page_evidence=case.page_evidence,
             )
             way = Attempt(label="page", steps=case.steps, failed_step=len(case.steps) - 1, script="", record=record)

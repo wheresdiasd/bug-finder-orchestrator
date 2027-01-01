@@ -1,24 +1,36 @@
-"""Container entrypoint that runs mounted repro.py and exits with strict codes."""
+"""Container entrypoint that interprets mounted check.json and exits with strict codes."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
+import re
 import sys
 import time
-import traceback
-from collections.abc import Callable
 from pathlib import Path
+from typing import assert_never
+from urllib.parse import urljoin
 
 from playwright.sync_api import (
     Browser,
     ConsoleMessage,
     Error as PlaywrightError,
+    Locator,
     Page,
     Playwright,
     Request,
     Response,
+    TimeoutError as PlaywrightTimeoutError,
+    expect,
     sync_playwright,
+)
+
+from src.sandbox.check_spec import (
+    MAX_CHECK_BYTES,
+    CheckSpec,
+    CheckStep,
+    InvalidCheckSpecError,
+    StepAction,
+    parse_check_spec,
 )
 
 EXIT_PASSED = 0
@@ -29,6 +41,8 @@ EXIT_SETUP_BLOCKED = 4
 
 DEFAULT_ACTION_TIMEOUT_MS = 10_000
 DEFAULT_NAVIGATION_TIMEOUT_MS = 15_000
+CHECK_TIMEOUT_MS = 10_000
+NETWORKIDLE_TIMEOUT_MS = 8_000
 
 MAX_FAILED_REQUESTS = 25
 MAX_NETWORK_RESPONSES = 25
@@ -164,16 +178,56 @@ def _touch_heartbeat(artifacts_dir: Path) -> None:
         pass
 
 
-def _load_repro_fn(script_path: Path) -> Callable[[Page, str], object]:
-    spec = importlib.util.spec_from_file_location("repro_module", script_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load module from {script_path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    fn: object = getattr(module, "repro", None)
-    if not callable(fn):
-        raise AttributeError("repro.py must define a callable repro(page, target_url).")
-    return fn
+def _load_check_spec(check_path: Path) -> CheckSpec:
+    """Read and validate /work/check.json before starting Chromium."""
+    try:
+        raw_bytes = check_path.read_bytes()
+    except OSError as exc:
+        raise InvalidCheckSpecError(f"could not read check spec: {exc}") from None
+    if len(raw_bytes) > MAX_CHECK_BYTES:
+        raise InvalidCheckSpecError(f"check spec exceeds {MAX_CHECK_BYTES} bytes")
+    try:
+        data: object = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise InvalidCheckSpecError(f"invalid check JSON: {exc}") from None
+    return parse_check_spec(data)
+
+
+def _locator(page: Page, name: str) -> Locator:
+    return page.locator(name) if name.startswith("#") else page.get_by_test_id(name)
+
+
+def _run_step(page: Page, step: CheckStep) -> None:
+    """Execute one validated CheckStep using Playwright directly."""
+    match step.action:
+        case StepAction.CLICK:
+            _locator(page, step.name).click()
+        case StepAction.TYPE:
+            # Real key presses, then a look at the box, because a broken box loses what the user types.
+            box = _locator(page, step.name)
+            box.clear()
+            box.press_sequentially(step.value)
+            expect(box).not_to_have_value("")
+        case StepAction.CHOOSE:
+            _locator(page, step.name).select_option(step.value)
+        case StepAction.PRESS:
+            if step.name:
+                _locator(page, step.name).press(step.value)
+            else:
+                page.keyboard.press(step.value)
+        case StepAction.SEE:
+            expect(_locator(page, step.name)).to_be_visible(timeout=CHECK_TIMEOUT_MS)
+        case StepAction.NOT_SEE:
+            expect(_locator(page, step.name)).to_be_hidden(timeout=CHECK_TIMEOUT_MS)
+        case StepAction.TEXT:
+            expect(_locator(page, step.name)).to_contain_text(step.value, timeout=CHECK_TIMEOUT_MS)
+        case StepAction.ADDRESS:
+            expect(page).to_have_url(re.compile(re.escape(step.value)), timeout=CHECK_TIMEOUT_MS)
+        case StepAction.ATTRIBUTE:
+            attribute, _, expected = step.value.partition("=")
+            expect(_locator(page, step.name)).to_have_attribute(attribute, expected, timeout=CHECK_TIMEOUT_MS)
+        case _:
+            assert_never(step.action)
 
 
 def _classify_exception(exc: Exception) -> int:
@@ -185,40 +239,6 @@ def _classify_exception(exc: Exception) -> int:
     if isinstance(exc, PlaywrightError) and any(m in str(exc).lower() for m in ENV_ERROR_MARKERS):
         return EXIT_ENV_ERROR
     return EXIT_SCRIPT_ERROR
-
-
-def _extract_failing_frame(exc: BaseException, script_path: Path) -> tuple[int | None, str | None]:
-    """Return (failing_line, failing_statement) for the deepest frame inside script_path."""
-    tb = exc.__traceback__
-    if tb is None:
-        return None, None
-    try:
-        target = script_path.resolve()
-    except OSError:
-        target = script_path
-
-    matched_frame: traceback.FrameSummary | None = None
-    for frame in traceback.extract_tb(tb):
-        try:
-            frame_path = Path(frame.filename).resolve()
-        except OSError:
-            frame_path = Path(frame.filename)
-        if frame_path == target or frame.filename == str(script_path):
-            matched_frame = frame
-
-    if matched_frame is None:
-        return None, None
-
-    lineno = matched_frame.lineno
-    statement = matched_frame.line.strip() if matched_frame.line else None
-    if not statement and lineno is not None:
-        try:
-            lines = script_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            if 1 <= lineno <= len(lines):
-                statement = lines[lineno - 1].strip() or None
-        except OSError:
-            statement = None
-    return lineno, statement or None
 
 
 def _is_text_response(content_type: str, resource_type: str | None) -> bool:
@@ -393,12 +413,12 @@ def _capture_page_evidence(
 def _write_result_json(
     artifacts_dir: Path,
     exit_code: int,
-    failing_line: int | None = None,
+    failing_step: int | None = None,
     failing_statement: str | None = None,
 ) -> None:
     payload: dict[str, object] = {
         "exit_code": exit_code,
-        "failing_line": failing_line,
+        "failing_step": failing_step,
         "failing_statement": failing_statement,
     }
     (artifacts_dir / "result.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -415,26 +435,25 @@ def _launch_browser(playwright: Playwright) -> Browser:
         return playwright.chromium.launch(headless=True, channel="chrome", args=args)
 
 
-def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path) -> int:
-    """Execute repro.py in headless Chromium, write artifacts safely, and return exit code."""
+def run_container_repro(target_url: str, check_path: Path, artifacts_dir: Path) -> int:
+    """Interpret check.json in headless Chromium, write artifacts safely, and return exit code."""
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     console_errors: list[dict[str, object]] = []
     network_errors: list[dict[str, object]] = []
     failed_requests: list[dict[str, object]] = []
     network_responses: list[dict[str, object]] = []
     error_text: str | None = None
-    failing_line: int | None = None
+    failing_step: int | None = None
     failing_statement: str | None = None
     exit_code = EXIT_ENV_ERROR
 
     try:
-        repro_fn = _load_repro_fn(script_path)
-    except Exception as exc:
-        failing_line, failing_statement = _extract_failing_frame(exc, script_path)
+        spec = _load_check_spec(check_path)
+    except InvalidCheckSpecError as exc:
         (artifacts_dir / "console.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "network_errors.json").write_text("[]", encoding="utf-8")
         (artifacts_dir / "error.txt").write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8")
-        _write_result_json(artifacts_dir, EXIT_SCRIPT_ERROR, failing_line, failing_statement)
+        _write_result_json(artifacts_dir, EXIT_SCRIPT_ERROR, None, None)
         return EXIT_SCRIPT_ERROR
 
     try:
@@ -486,14 +505,33 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
                     except Exception:
                         pass
 
+            current_step: int | None = None
+            current_statement: str | None = None
             try:
                 _touch_heartbeat(artifacts_dir)
-                repro_fn(page, target_url)
+                current_statement = f"open {spec.route}"
+                page.emulate_media(reduced_motion="reduce")
+                page.set_viewport_size(
+                    {"width": 390, "height": 844} if spec.phone_screen else {"width": 1280, "height": 800}
+                )
+                page.goto(urljoin(target_url, spec.route))
+                # Hydration and first requests must finish, or a click on a ready-looking button is lost.
+                # Pages that never go quiet are used as they are after the timeout.
+                try:
+                    page.wait_for_load_state("networkidle", timeout=NETWORKIDLE_TIMEOUT_MS)
+                except PlaywrightTimeoutError:
+                    pass
+                for index, step in enumerate(spec.steps):
+                    current_step = index
+                    current_statement = step.describe()
+                    _touch_heartbeat(artifacts_dir)
+                    _run_step(page, step)
                 exit_code = EXIT_PASSED
             except Exception as exc:
                 exit_code = _classify_exception(exc)
                 error_text = f"{type(exc).__name__}: {exc}"
-                failing_line, failing_statement = _extract_failing_frame(exc, script_path)
+                failing_step = current_step
+                failing_statement = current_statement
                 if exit_code != EXIT_PASSED:
                     _capture_failure_screenshot(page, artifacts_dir)
                     _capture_page_evidence(page, artifacts_dir, failed_requests, network_responses)
@@ -508,7 +546,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
         (artifacts_dir / "network_errors.json").write_text(json.dumps(network_errors, indent=2), encoding="utf-8")
         if error_text:
             (artifacts_dir / "error.txt").write_text(error_text, encoding="utf-8")
-        _write_result_json(artifacts_dir, exit_code, failing_line, failing_statement)
+        _write_result_json(artifacts_dir, exit_code, failing_step, failing_statement)
 
     return exit_code
 
@@ -516,7 +554,7 @@ def run_container_repro(target_url: str, script_path: Path, artifacts_dir: Path)
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     if len(args) != 3:
-        sys.stderr.write("Usage: container_entry.py <target_url> <script_path> <artifacts_dir>\n")
+        sys.stderr.write("Usage: python3 -m src.sandbox.container_entry <target_url> <check_path> <artifacts_dir>\n")
         return EXIT_ENV_ERROR
     return run_container_repro(args[0], Path(args[1]), Path(args[2]))
 

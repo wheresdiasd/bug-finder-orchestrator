@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,35 +11,6 @@ import pytest
 
 from src.orchestrator import models
 from src.orchestrator.schemas import ReportSummary, StageName
-
-
-def _clear_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    keys = [
-        "VISION_MODEL",
-        "TRIAGE_MODEL",
-        "CODING_MODEL",
-        "OPENAI_VISION_MODEL",
-        "OPENAI_TRIAGE_MODEL",
-        "OPENAI_CODING_MODEL",
-        "EXTRACT_INTENT_MODEL",
-        "INVESTIGATE_MODEL",
-        "REPRODUCE_MODEL",
-        "CLASSIFY_MODEL",
-    ]
-    for key in keys:
-        monkeypatch.delenv(key, raising=False)
-
-
-def _patch_init_chat_model(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
-    calls: list[tuple[str, dict[str, Any]]] = []
-
-    def _fake_init(spec: str, **kwargs: Any) -> dict[str, Any]:
-        calls.append((spec, kwargs))
-        return {"spec": spec, "kwargs": kwargs}
-
-    monkeypatch.setattr(models, "init_chat_model", _fake_init)
-    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
-    return calls
 
 
 @pytest.mark.parametrize(
@@ -57,9 +30,24 @@ def test_per_stage_env_overrides(
     expected: str,
 ) -> None:
     """Each Stage 1/2 step honors its dedicated `<STAGE>_MODEL` override."""
-    _clear_model_env(monkeypatch)
     monkeypatch.setenv(env_var, raw_spec)
     assert models.resolve_model_name(stage) == expected
+
+
+def test_model_env_vars_cover_every_stage_and_models_env() -> None:
+    """MODEL_ENV_VARS covers every StageName and config/models.env key, and conftest clears them."""
+    env_vars = set(models.MODEL_ENV_VARS)
+    assert {f"{stage.value.upper()}_MODEL" for stage in StageName} <= env_vars
+
+    models_env_path = Path(__file__).resolve().parent.parent / "config" / "models.env"
+    models_env_keys = {
+        line.split("=", 1)[0].strip()
+        for line in models_env_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    assert models_env_keys
+    assert models_env_keys <= env_vars
+    assert [var for var in models.MODEL_ENV_VARS if os.getenv(var) is not None] == []
 
 
 def test_structured_output_uses_json_schema_for_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,6 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from playwright.sync_api import Error as PlaywrightError
+import pytest
+
+from src.sandbox.check_spec import CheckSpec, CheckStep, InvalidCheckSpecError, StepAction, dump_check_spec
 from src.sandbox.container_entry import (
     EXIT_SETUP_BLOCKED,
     INTERACTIVE_CONTROLS_JS,
@@ -16,7 +20,7 @@ from src.sandbox.container_entry import (
     MAX_RESPONSE_BODY_SNIPPET,
     STATUS_AND_ALERTS_JS,
     _capture_page_evidence,
-    _extract_failing_frame,
+    _load_check_spec,
     _record_failed_request,
     _record_network_response,
     run_container_repro,
@@ -84,34 +88,20 @@ def test_evidence_js_checks_visibility_and_sorts_visible_alerts_first() -> None:
     assert "visibleItems.concat(hiddenItems).slice(0, maxItems)" in STATUS_AND_ALERTS_JS
 
 
-def test_extract_failing_frame_finds_script_line_and_statement(tmp_path: Path) -> None:
-    """_extract_failing_frame returns the deepest frame inside repro.py with source text."""
-    script_path = tmp_path / "repro.py"
-    script_code = (
-        "def helper():\n"
-        "    raise AssertionError('boom')\n"
-        "\n"
-        "def repro(page, target_url):\n"
-        "    helper()\n"
-    )
-    script_path.write_text(script_code, encoding="utf-8")
+def test_load_check_spec_validates_and_rejects_bad_files(tmp_path: Path) -> None:
+    """_load_check_spec parses valid check.json and rejects malformed or invalid specs."""
+    check_path = tmp_path / "check.json"
+    spec = CheckSpec(route="/", phone_screen=False, steps=(CheckStep(action=StepAction.SEE, name="#total"),))
+    check_path.write_text(dump_check_spec(spec), encoding="utf-8")
+    assert _load_check_spec(check_path) == spec
 
-    ns: dict[str, Any] = {}
-    exec(compile(script_code, str(script_path), "exec"), ns)
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_text('{"route": "https://evil.example/", "phone_screen": false, "steps": []}', encoding="utf-8")
+    with pytest.raises(InvalidCheckSpecError):
+        _load_check_spec(bad_path)
 
-    caught: Exception | None = None
-    try:
-        ns["repro"](None, "http://demo:8000/")
-    except AssertionError as exc:
-        caught = exc
-
-    assert caught is not None
-    lineno, statement = _extract_failing_frame(caught, script_path)
-    assert lineno == 2
-    assert statement == "raise AssertionError('boom')"
-
-    other_exc = RuntimeError("outside")
-    assert _extract_failing_frame(other_exc, script_path) == (None, None)
+    with pytest.raises(InvalidCheckSpecError):
+        _load_check_spec(tmp_path / "missing.json")
 
 
 def test_capture_page_evidence_writes_valid_json_and_truncates(tmp_path: Path) -> None:
@@ -280,12 +270,12 @@ def test_record_network_response_handles_body_read_error() -> None:
 def test_run_container_repro_captures_evidence_on_env_error(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """On EXIT_ENV_ERROR while page is alive, failure.png, page_evidence.json, and failing frame are captured."""
-    script_path = tmp_path / "repro.py"
-    script_path.write_text(
-        "from playwright.sync_api import Error as PlaywrightError\n"
-        "def repro(page, target_url):\n"
-        "    raise PlaywrightError('net::ERR_CONNECTION_REFUSED')\n",
+    """On EXIT_ENV_ERROR while page is alive, failure.png, page_evidence.json, and failing step are captured."""
+    check_path = tmp_path / "check.json"
+    check_path.write_text(
+        dump_check_spec(
+            CheckSpec(route="/settings", phone_screen=False, steps=(CheckStep(action=StepAction.SEE, name="#save"),))
+        ),
         encoding="utf-8",
     )
     artifacts = tmp_path / "artifacts"
@@ -304,6 +294,15 @@ def test_run_container_repro_captures_evidence_on_env_error(
 
         def set_default_timeout(self, ms: int) -> None:
             pass
+
+        def emulate_media(self, **kwargs: Any) -> None:
+            pass
+
+        def set_viewport_size(self, viewport: Any) -> None:
+            pass
+
+        def goto(self, url: str) -> None:
+            raise PlaywrightError("net::ERR_CONNECTION_REFUSED")
 
         def on(self, event: str, handler: Any) -> None:
             pass
@@ -339,26 +338,26 @@ def test_run_container_repro_captures_evidence_on_env_error(
 
     monkeypatch.setattr("src.sandbox.container_entry.sync_playwright", lambda: _FakePWManager())
 
-    code = run_container_repro("http://demo:8000/", script_path, artifacts)
+    code = run_container_repro("http://demo:8000/", check_path, artifacts)
     assert code == 3
     assert screenshot_called["value"] is True
     assert (artifacts / "failure.png").is_file()
     assert (artifacts / "page_evidence.json").is_file()
     result = json.loads((artifacts / "result.json").read_text(encoding="utf-8"))
     assert result["exit_code"] == 3
-    assert result["failing_line"] == 3
-    assert result["failing_statement"] == "raise PlaywrightError('net::ERR_CONNECTION_REFUSED')"
+    assert result["failing_step"] is None
+    assert result["failing_statement"] == "open /settings"
 
 
-def test_run_container_repro_writes_failing_frame_fields_on_syntax_error(tmp_path: Path) -> None:
-    """result.json keeps exit_code and includes failing_line/failing_statement keys."""
-    bad_script = tmp_path / "repro.py"
-    bad_script.write_text("def broken(:\n", encoding="utf-8")
+def test_run_container_repro_writes_failing_step_fields_on_invalid_check(tmp_path: Path) -> None:
+    """result.json keeps exit_code and includes failing_step/failing_statement keys."""
+    bad_check = tmp_path / "check.json"
+    bad_check.write_text("{not valid json", encoding="utf-8")
     artifacts = tmp_path / "artifacts"
 
-    code = run_container_repro("http://demo:8000/", bad_script, artifacts)
+    code = run_container_repro("http://demo:8000/", bad_check, artifacts)
     assert code == 2
     result = json.loads((artifacts / "result.json").read_text(encoding="utf-8"))
     assert result["exit_code"] == 2
-    assert "failing_line" in result
-    assert "failing_statement" in result
+    assert "failing_step" in result and result["failing_step"] is None
+    assert "failing_statement" in result and result["failing_statement"] is None

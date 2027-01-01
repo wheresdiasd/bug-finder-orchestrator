@@ -79,14 +79,14 @@ Steps 2 to 4 are only for a field without a default.
 
 | # | Do | Where | If you forget |
 |---|---|---|---|
-| 1 | Add the member | `StepAction` | |
-| 2 | Write its line of Playwright, with the value in `repr()` | `_code`, in `page_steps.py` | mypy: `return` |
-| 3 | Say if it checks the page, and if it needs a name and a value | `rule_for`, in `page_steps.py` | mypy: `return` |
+| 1 | Add the member | `StepAction`, in `check_spec.py` | |
+| 2 | Say if it checks the page, and if it needs a name and a value | `rule_for`, in `check_spec.py` | mypy: `return` |
+| 3 | Interpret it directly in Playwright | `_run_step`, in `container_entry.py` | mypy: `arg-type` |
 | 4 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
-| 5 | Test it | `test_each_step_is_one_line_of_the_test` and `test_text_from_a_report_cannot_become_code` | **Nothing** |
-| 6 | Run the paid prompt checks | `plan_page_steps` | **Nothing** |
+| 5 | Test it | `test_each_step_becomes_a_check_spec_step` and `test_text_from_a_report_stays_data_in_check_spec` | **Nothing** |
+| 6 | Build both images and run the paid prompt checks | `./bf build`, `plan_page_steps` | **Nothing** |
 
-`repr()` in step 2 stops text from a bug report from becoming code.
+Steps stay structured JSON data all the way into `container_entry.py`, so report text is never turned into code.
 
 ## Add a stop reason
 

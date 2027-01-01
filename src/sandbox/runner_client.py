@@ -8,6 +8,7 @@ import re
 import socket
 from pathlib import Path
 
+from src.sandbox.check_spec import CheckSpec, check_spec_to_dict
 from src.sandbox.launch import REFUSED, ContainerResult, RunRequest
 
 SOCKET_ENV = "BF_RUNNER_SOCKET"
@@ -60,17 +61,22 @@ def parse_reply(reply: object) -> ContainerResult:
     )
 
 
-def request(action: str, attempt_dir: Path, script: str, *, timeout: float = 1800) -> ContainerResult:
+def request(action: str, attempt_dir: Path, check: CheckSpec, *, timeout: float = 1800) -> ContainerResult:
     """Send one request, waiting while other tests finish first. The runner derives the folder itself from the run ID and attempt number."""
     match = _ATTEMPT_RE.fullmatch(attempt_dir.name)
     if match is None:
         raise RunnerError(f"Unexpected attempt folder name: {attempt_dir.name}")
-    body = RunRequest(action=action, run_id=attempt_dir.parent.name, attempt=int(match[1]), script=script)
+    body = RunRequest(
+        action=action,
+        run_id=attempt_dir.parent.name,
+        attempt=int(match[1]),
+        check=check_spec_to_dict(check),
+    )
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(timeout)
             conn.connect(runner_socket() or "")
-            conn.sendall(json.dumps(body._asdict()).encode() + b"\n")
+            conn.sendall(json.dumps(body._asdict(), allow_nan=False).encode() + b"\n")
             with conn.makefile("rb") as handle:
                 raw = handle.readline(MAX_REPLY_BYTES + 1)
         reply: object = json.loads(raw)
