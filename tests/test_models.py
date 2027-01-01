@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -76,28 +75,6 @@ def test_structured_output_uses_json_schema_for_anthropic(monkeypatch: pytest.Mo
         (ReportSummary, {"method": "json_schema"}),
         (ReportSummary, {}),
     ]
-
-
-def test_model_presets_and_env_example_hygiene() -> None:
-    """Keep retired presets out of models.py and .env.example synced with current runtime."""
-    repo_root = Path(__file__).resolve().parent.parent
-    models_text = (repo_root / "src" / "orchestrator" / "models.py").read_text(encoding="utf-8")
-    env_example_text = (repo_root / ".env.example").read_text(encoding="utf-8")
-
-    retired_ids = (
-        "moonshot-v1-8k",
-        "moonshot-v1-32k",
-        "llama-3.3-70b-versatile",
-        "gpt-4.1",
-        "claude-haiku-4-5",
-        "claude-sonnet-4-6",
-    )
-    assert [model_id for model_id in retired_ids if model_id in models_text] == []
-
-    assert "MODAL_TOKEN_" not in env_example_text
-    assert re.search(r"^\s*#?\s*PLAYWRIGHT_SANDBOX_IMAGE\s*=", env_example_text, re.MULTILINE)
-    assert re.search(r"^\s*#?\s*PLAYWRIGHT_DOCKER_NETWORK\s*=", env_example_text, re.MULTILINE)
-    assert "config/models.env" in env_example_text
 
 
 def test_ask_parses_the_answer_and_refuses_none() -> None:

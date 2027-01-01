@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-import traceback
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
-from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
+from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.repo_agent import (
@@ -17,8 +16,9 @@ from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
     create_repo_agent,
     load_architecture_doc_with_path,
+    resolve_repo_file,
 )
-from src.orchestrator.schemas import EventType, RunStatus, StageName
+from src.orchestrator.schemas import EventType, StageName
 from src.orchestrator.stage2_prompts import (
     INVESTIGATE_SUMMARIZE_INSTRUCTION,
     build_investigate_user_message,
@@ -131,12 +131,9 @@ def _one_line(text: str) -> str:
 
 
 def _resolve_source_file(root: Path, file_path: str) -> Path | None:
-    """Return resolved source path strictly inside root, or None for invalid or non-source paths."""
-    try:
-        path = (root / file_path.lstrip("/")).resolve()
-        if not path.is_relative_to(root) or not path.is_file() or path.suffix == ".md":
-            return None
-    except (OSError, ValueError, RuntimeError):
+    """Return resolved non-markdown repo file allowed by DENIED_PATHS, or None otherwise."""
+    path = resolve_repo_file(root, file_path)
+    if path is None or path.suffix == ".md":
         return None
     return path
 
@@ -197,7 +194,7 @@ def run_investigate(
         "repo_root": str(root), "architecture_doc_path": arch_path, **stamp_prompt_metadata(prompt),
     })
 
-    try:
+    with failure_logged(state, logger, stage):
         llm = model or get_model(StageName.INVESTIGATE)
         system_prompt = build_investigate_system_prompt(
             prompt.body, arch_doc=arch_text, arch_path=arch_path, feature_map=feature_map
@@ -212,14 +209,6 @@ def run_investigate(
             problems = [f"{p.file}, quote `{p.quote}`: {_quote_problem(root, p)}." for p in answers[0].causes]
             messages += [AIMessage(content=answers[0].model_dump_json()), build_quote_problem_message(problems)]
             answers.append(_summarize(llm, messages))
-    except Exception as exc:
-        state["status"] = RunStatus.FAILED
-        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
-            "error_type": type(exc).__name__,
-            "error": safe_error_text(exc),
-            "traceback": "".join(traceback.format_exception(exc)),
-        })
-        raise
 
     code = _quote_checked(root, answers[-1])
     log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {

@@ -11,7 +11,8 @@ from langchain_openai import ChatOpenAI
 
 from src.orchestrator.cli import main as cli_main
 from src.orchestrator.event_logger import EventLogger
-from src.orchestrator.models import STAGE_TIERS, get_model, get_model_by_spec, resolve_model_name
+from src.orchestrator import models
+from src.orchestrator.models import get_model, get_model_by_spec, resolve_model_name
 from src.orchestrator.prompt_registry import load_manifest
 from src.orchestrator.schemas import ReportSummary, BugReportInput, EventType, RunStatus, StageName
 from src.orchestrator.stage1_intent import run_stage1
@@ -181,7 +182,7 @@ def test_get_model_tiers_defaults_and_env_overrides(
     triage_default = get_model(StageName.EXTRACT_INTENT, has_image=False)
     repro_default = get_model("classify", has_image=False)
     # No stage uses the coding tier today, so the test puts one on it.
-    monkeypatch.setitem(STAGE_TIERS, StageName.INVESTIGATE, "coding")
+    monkeypatch.setattr(models, "_stage_tier", lambda stage: "coding" if stage == StageName.INVESTIGATE else "triage")
     coding_default = get_model(StageName.INVESTIGATE, has_image=False)
     coding_by_text = get_model("investigate", has_image=False)
 
@@ -401,4 +402,6 @@ def test_model_crash_logs_stage_failed(tmp_path: Path) -> None:
         EventType.STAGE_STARTED.value,
         EventType.STAGE_FAILED.value,
     ]
-    assert records[1]["payload"] == {"error_type": "RuntimeError", "error": "API timeout"}
+    payload = records[1]["payload"]
+    assert (payload["error_type"], payload["error"]) == ("RuntimeError", "API timeout")
+    assert "Traceback (most recent call last):" in payload["traceback"]

@@ -1,0 +1,9 @@
+{
+  "name": "mini-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-local.mjs --port 5173"
+  }
+}

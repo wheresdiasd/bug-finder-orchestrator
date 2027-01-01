@@ -33,7 +33,7 @@ from langsmith import utils as ls_utils
 from prompt_checks.checks import check_case, make_langsmith_checkers
 from prompt_checks.datasets import CheckCase, sync_langsmith_dataset
 from prompt_checks.run_checks import main as checks_main
-from src.orchestrator.cli import _run_pipeline
+from src.orchestrator.cli import Stage1Output, _run_pipeline
 from src.orchestrator.models import get_model, get_model_by_spec, structured_output
 from src.orchestrator.repo_agent import create_repo_agent
 from src.orchestrator.schemas import ReportSummary, BugReportInput
@@ -568,7 +568,7 @@ def test_cli_pipeline_redacts_top_level_and_nested_runs(
     state = create_initial_state(BugReportInput(text=f"Help with {FAKE_GH_TOKEN} and {FAKE_OWN_SECRET}"))
 
     output = _run_pipeline(state, repo_path=None, target_url=None, artifacts_dir=".artifacts", logger=None)
-    assert isinstance(output, str)
+    assert isinstance(output, Stage1Output)
 
     runs = langsmith_wire.all_runs()
     assert {"bug_finder_run", "stage1_extract_intent"} <= {r.get("name") for r in runs}

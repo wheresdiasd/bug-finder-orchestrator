@@ -135,15 +135,10 @@ You need Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/). The tests use
 ```bash
 uv sync
 uv run playwright install chromium
-uv run pytest -q
+./check
 ```
 
-GitHub also checks the style, the types and the dependencies of every pull request. Run the first two yourself before you push:
-
-```bash
-uv run ruff check src tests prompt_checks
-uv run mypy
-```
+`./check` runs the tests and checks the style, the types and the dependencies. GitHub runs the same command on every pull request, so run it before you push.
 
 [How we test the bug finder](docs/testing.md) explains every kind of test. You can also [run the bug finder without containers](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#run-without-containers). It then takes the keys from your shell or `.env`.
 

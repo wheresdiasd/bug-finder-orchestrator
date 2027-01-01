@@ -1,5 +1,7 @@
 # Container Sandbox Design
 
+<!-- Not in our code: NetworkMode, HostConfig, SO_PEERCRED, userns_mode, run_sandbox, BF_REQUIRE_USERNS -->
+
 This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, what each container can reach today, and where the remaining host isolation gaps sit. For the step-by-step flow from a bug report to a `BrowserRecord`, see [execution-topology.md](execution-topology.md).
 
 ## 1. Trust Boundaries
@@ -39,7 +41,7 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | Timeouts | `30s` idle (`.heartbeat`), `300s` max, `330s` in-container `timeout -s KILL` | Stops hung or orphaned browser containers and maps them to `env_error` |
 | Network | `--network container:<website>`, explicit bridge, or `none` | Never allows `--network=host`; blocks outbound internet by default |
 | Mount | `<attempt_dir>:/work:rw` only | Exposes `repro.py` and writable `artifacts/` inside `/work` |
-| Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py`; optional `BF_TURNSTILE_STAND_IN=1` mocks Turnstile |
+| Browser timeouts | `10s` action, `15s` navigation | Set in `container_entry.py` |
 
 In `compose.yaml`, `runner` limits concurrency to the pool of test sites (`BF_COPIES`, default `5`) and restarts one before each check so state never leaks across attempts. Each attempt writes to its own `<run_id>/attempt_N/` directory containing `repro.py` and `artifacts/` (`console.json`, `network_errors.json`, `result.json`, `trace.zip`, plus `failure.png`, `error.txt`, and `page_evidence.json` when a step fails). A check that never starts a browser leaves fewer files.
 
@@ -63,12 +65,7 @@ The exit code is not the final outcome. After the check, `src/orchestrator/repro
 - A planned step that ended with exit code `2` becomes `assertion_failed`, because a click that cannot happen is a failed step too. Two elements with one name stay `script_error`, because the plan is wrong.
 - A failure that the page blames on a missing setting or an outside service becomes `setup_blocked`.
 
-## 5. Pipeline Integration
-
-- **Stage 2 (`src/orchestrator/reproduce.py`, `src/orchestrator/page_steps.py`):** The model outputs a structured `CheckPlan` of steps rather than raw Playwright code. Our code validates names against `feature_map.md`, compiles each way in to a `ValidatedScript`, and runs it in the sandbox.
-- **Deterministic gating (`src/orchestrator/gates.py`):** `RunResult` gives no stop reason only when an `assertion_failed` outcome has a matching code-bug opinion and a quoted line that is in its file. [Why a run stops](contracts.md#why-a-run-stops) shows the decision.
-
-## 6. Known Boundary Gaps and Hardening Direction
+## 5. Known Boundary Gaps and Hardening Direction
 
 The current split keeps keys away from Docker and blocks external network egress from `runner`, `website`, and `sandbox`. Two host-level gaps still widen the blast radius if `runner`, `website`, or `sandbox` is compromised. (For the separate gap in where `repro.py` is validated, see [Why the script check has a gap](execution-topology.md#why-the-script-check-has-a-gap).)
 
