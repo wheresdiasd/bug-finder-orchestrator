@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import sys
 from pathlib import Path
 
 import requests
@@ -16,6 +17,8 @@ from dotenv import load_dotenv
 from google.auth import exceptions as google_errors
 from google.auth import identity_pool
 from google.auth.transport.requests import Request
+
+from src.orchestrator.event_logger import print_crash
 
 SOURCE_ENV = "BF_KEY_SOURCE"
 CREDENTIALS_ENV = "BF_GOOGLE_CREDENTIALS"
@@ -41,6 +44,8 @@ class KeysUnavailable(SystemExit):
 
 def load_keys() -> None:
     """Put the keys in this process's environment, where the model and tracing libraries look for them."""
+    # From here on this process holds keys, so a crash must not print one.
+    sys.excepthook = print_crash
     source = os.environ.get(SOURCE_ENV, "")
     if source == "google":
         _load_from_google()

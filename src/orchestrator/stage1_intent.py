@@ -2,13 +2,13 @@
 
 from langchain_core.language_models import BaseChatModel
 
-from src.orchestrator.event_logger import EventLogger, log_stage
+from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.gates import ReadingResult
 from src.orchestrator.inputs import build_stage1_messages
 from src.orchestrator.models import ask, get_model
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import (
-    ReportSummary, EventType, RunStatus, StageName,
+    ReportSummary, EventType, StageName,
 )
 from src.orchestrator.state import SharedState
 from src.orchestrator.tracing import traced
@@ -31,14 +31,10 @@ def run_stage1(
     stage, run_id = StageName.EXTRACT_INTENT, state["run_id"]
     log_stage(logger, run_id, stage, EventType.STAGE_STARTED, {"has_image": has_image, **prompt_meta})
 
-    try:
+    with failure_logged(state, logger, stage):
         messages = build_stage1_messages(prompt.body, report)
         llm = model or get_model(StageName.EXTRACT_INTENT, has_image=has_image)
         summary = ask(llm, ReportSummary, messages, who="Stage 1 model")
-    except Exception as exc:
-        state["status"] = RunStatus.FAILED
-        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {"error_type": type(exc).__name__, "error": str(exc)})
-        raise
 
     result = ReadingResult(summary=summary)
     state["summary"] = summary

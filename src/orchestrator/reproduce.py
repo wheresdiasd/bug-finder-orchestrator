@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-import traceback
 from typing import Callable
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import JsonValue
 from langsmith.utils import ContextThreadPoolExecutor
 
-from src.orchestrator.event_logger import EventLogger, log_stage, safe_error_text
+from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import RunResult
 from src.orchestrator.models import ask, get_model
@@ -133,18 +132,10 @@ def run_reproduce(
         started["rejected_because"] = rejected.wrong_steps_because
     log_stage(logger, run_id, stage, EventType.STAGE_STARTED, started)
 
-    try:
+    with failure_logged(state, logger, stage):
         plan = make_plan(state, feature_map, model or get_model(StageName.REPRODUCE), prompt.body, rejected)
-        ways = _try_all(plan, len(state["repro_history"]) + 1, target_url, Path(artifacts_dir), runner_fn)
-        state["repro_history"] += [way.model_dump(mode="json") for way in ways]
-    except Exception as exc:
-        state["status"] = RunStatus.FAILED
-        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
-            "error_type": type(exc).__name__,
-            "error": safe_error_text(exc),
-            "traceback": "".join(traceback.format_exception(exc)),
-        })
-        raise
+        ways = _try_all(plan, len(state["attempts"]) + 1, target_url, Path(artifacts_dir), runner_fn)
+        state["attempts"].extend(ways)
 
     logged_ways: list[JsonValue] = [{"result": way.describe(), "outcome": way.record.outcome.value, "attempt": way.record.attempt} for way in ways]
     shown = RunResult(ways=ways).shown
