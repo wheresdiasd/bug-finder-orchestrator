@@ -15,6 +15,7 @@ This folder is for people who change the bug finder's code. To run the app, star
 | Tests, AI checks, verification skills and the demo shop | [testing.md](testing.md) |
 | How a check is locked down, its exit codes, and the Docker socket and UID boundaries | [vps-sandbox-design.md](vps-sandbox-design.md) |
 | How a browser test is planned, sent and run, and where its script is checked | [execution-topology.md](execution-topology.md) |
+| Saved run records and database boundary | [customer-data.md](customer-data.md) |
 | Why the app tries the page before it reads the code | [try-the-page-first.md](try-the-page-first.md) |
 | Writing a feature map for a website | [feature_map.template.md](feature_map.template.md), with the [demo shop's map](../demo_app/feature_map.md) as an example |
 
@@ -33,6 +34,7 @@ A run goes through these files in order. The last column shows which steps are [
 | 4. Opinion | `orchestrator/classify.py` | AI says whether the failed step is the reported bug | No |
 | 5. Find the code | `orchestrator/investigate.py`, `repo_agent.py` | AI searches the website's code. Code looks up every quoted line | The search is not. The lookup is |
 | Decide | `orchestrator/gates.py` | The only place that decides whether a run continues | Yes |
+| 6. Save the record | `records/save.py`, `records/record.py` | Recorder checks the `FinishedRun` line and writes one `RunRecord` file in `var/records` | Yes |
 
 [contracts.md](contracts.md) names the type that each step hands to the next.
 

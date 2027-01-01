@@ -17,7 +17,7 @@ What each part of the bug finder hands to the next. To change something here, us
 | Customer | Who a run is for. One lowercase name in `$BF_CUSTOMER_DIR/customer` |
 | Application | The website's repository, named from its folder. Each record names it and its commit |
 | Run ID | 12 lowercase hex characters that `./bf run` picks. Run folders and records are named by it |
-| Record | What is saved about one run, in `var/records/<run ID>.json`. It is never changed after it is written |
+| Record | What is saved about one run, in `var/records/<run_id>.json` (`record_version` 1). It is never changed after it is written, and is the public boundary handed off to the separate private repository `wheresdiasd/bug-finder-database` |
 
 We don't say proven, root cause, fix or introduced by yet. The [product goals](product.md) promise them, but the bug finder can't do them today.
 
@@ -35,13 +35,14 @@ flowchart TD
     judge -->|FailureOpinion| search["Search the code"]
     search -->|SuspectedCode| quotes["Look up every quote in its file"]
     quotes -->|QuoteCheckedCode| gate["Decide"]
-    gate -->|RunResult| out(["Printed JSON"])
+    gate -->|"RunResult, inside a FinishedRun"| save["Save in the recorder"]
+    save -->|RunRecord| out(["Record file and printed JSON"])
 
     classDef ai fill:#2b6cb0,stroke:#1e4e8c,color:#ffffff
     classDef code fill:#475569,stroke:#334155,color:#ffffff
     classDef box fill:#0f766e,stroke:#115e59,color:#ffffff
     class read,plan,judge,search ai
-    class write,quotes,gate code
+    class write,quotes,gate,save code
     class run box
 ```
 
@@ -220,8 +221,9 @@ flowchart TD
 ## What a run saves
 
 `./bf run` gives the bug finder a run ID. The bug finder prints one `FinishedRun` line, and everything
-else it prints goes to stderr. The recorder, a container with no keys and no network, checks that line
-and writes one `RunRecord`. It prints the same answer that the bug finder printed before records.
+else it prints goes to stderr. The recorder, a container with no keys, no network and no Docker, checks
+that line and writes one `RunRecord` to `var/records/<run_id>.json`. It prints the same answer that the
+bug finder printed before records.
 
 ```mermaid
 classDiagram
@@ -242,7 +244,7 @@ classDiagram
     }
     class FileRef {
         attempt: number
-        name: evidence file
+        name: ArtifactName
         path: path in the runs folder
         size: bytes
         sha256: hash
@@ -307,10 +309,13 @@ classDiagram
     FinishedRun --> Crashed
 ```
 
+- `var/records/<run_id>.json` (`record_version = 1`) is the public boundary for downstream persistence in the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender). This repository writes and validates `RunRecord` files; database code, migrations and database credentials stay outside this repository.
+- Changing `RunRecord` (or any model inside it) requires keeping compatibility with downstream v1 consumers such as `wheresdiasd/bug-finder-database`, and bumping `record_version` for breaking changes.
+- `save_record` writes to `<run_id>.part` and renames it atomically to `<run_id>.json`, leaving any existing record untouched.
 - A `NoAnswer` is made only by the recorder, so a bug finder line can't say that it gave none.
 - `outcome_for_db` turns any record into a status and a reason to stop. mypy reports a new ending that it misses.
 - Text is saved without NUL or lone surrogates, and keys are hidden, before the line is written and again in the recorder.
-- An evidence file that is a link, a pipe or anything but a plain file is left out of `files`.
+- An evidence file that is a link, a pipe or anything but a plain file is left out of `files`. Only the names in `ARTIFACT_NAMES` (`trace.zip`, `failure.png`, `page_evidence.json`) are listed.
 
 ## Around a run
 

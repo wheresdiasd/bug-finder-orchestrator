@@ -63,7 +63,11 @@ def test_the_contract_diagrams_show_the_real_fields() -> None:
     modules = (schemas, stage2_schemas, results, finished_run, record)
     models = {name: next(m for m in modules if hasattr(m, name)) for name in drawn}
     assert drawn == {name: list(getattr(module, name).model_fields) for name, module in models.items()}
-    found = {"ReportSummary", "CheckPlan", "BrowserRecord", "CodeQuote", "FinishedRun", "RunRecord", "NoAnswer"}
+    found = {
+        "ReportSummary", "CheckPlan", "BrowserRecord", "CodeQuote",
+        "StepUse", "ModelTokens", "StoppedAfterReading", "Tested", "Crashed",
+        "FinishedRun", "Place", "FileRef", "NoAnswer", "RunRecord",
+    }
     assert found <= set(drawn), "the test must find the diagrams"
 
 
