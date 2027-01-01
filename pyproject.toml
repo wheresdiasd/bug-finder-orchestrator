@@ -17,6 +17,7 @@ dependencies = [
 	"langsmith>=0.18.0,<=0.18.3",
 	"pydantic>=2.12.0",
 	"python-dotenv>=1.0.1",
+	"wcmatch>=11.0",
 ]
 
 # Optional cloud/hosted provider extras referenced by src/orchestrator/models.py

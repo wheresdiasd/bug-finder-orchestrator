@@ -16,6 +16,7 @@ from src.orchestrator.repo_agent import (
     build_investigate_system_prompt,
     create_repo_agent,
     load_architecture_doc_with_path,
+    resolve_repo_file,
 )
 from src.orchestrator.schemas import EventType, StageName
 from src.orchestrator.stage2_prompts import (
@@ -130,12 +131,9 @@ def _one_line(text: str) -> str:
 
 
 def _resolve_source_file(root: Path, file_path: str) -> Path | None:
-    """Return resolved source path strictly inside root, or None for invalid or non-source paths."""
-    try:
-        path = (root / file_path.lstrip("/")).resolve()
-        if not path.is_relative_to(root) or not path.is_file() or path.suffix == ".md":
-            return None
-    except (OSError, ValueError, RuntimeError):
+    """Return resolved non-markdown repo file allowed by DENIED_PATHS, or None otherwise."""
+    path = resolve_repo_file(root, file_path)
+    if path is None or path.suffix == ".md":
         return None
     return path
 
