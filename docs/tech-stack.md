@@ -19,7 +19,7 @@ The languages, libraries and models that the bug finder uses, and the settings t
 
 <!-- Not in our code: PostgreSQL -->
 
-**Database persistence is outside this repository.** `bug-finder-orchestrator` stops at writing immutable `RunRecord` v1 files in `var/records/<run_id>.json`. Neon PostgreSQL persistence, database migrations, `psycopg`, and Google Secret Manager database credentials live in the separate private repository `wheresdiasd/bug-finder-database`. See [customer-data.md](customer-data.md).
+**Database persistence is outside this repository.** `bug-finder-orchestrator` stops at writing `RunRecord` v1 files in `var/records/<run_id>.json`. Neon PostgreSQL persistence, migrations, `psycopg`, and database credentials belong to the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch currently holds only the bootstrap commit until its initial schema and one-shot `./bf-db send` sender merge). See [customer-data.md](customer-data.md).
 
 ## Model hosting and routing
 

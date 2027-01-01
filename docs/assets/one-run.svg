@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 262" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 292" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
   <title id="t">One run, step by step</title>
-  <desc id="d">Six steps: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, find the suspected code, save the record.</desc>
+  <desc id="d">Six steps: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, find the suspected code, save the record. Early stops from steps 1, 3, and 4 also reach step 6.</desc>
   <defs>
     <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" fill="#7d8590"/></marker>
   </defs>
@@ -59,6 +59,11 @@
   <path d="M980 178V213" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
   <rect x="906" y="216" width="148" height="28" rx="14" fill="#2f855a"/>
   <text x="980" y="235" fill="#fff" font-size="13" font-weight="600" text-anchor="middle">var/records/*.json</text>
+  <path d="M80 246V266Q80 274 88 274H880Q888 274 888 266V122Q888 114 892 114" fill="none" stroke="#7d8590" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <path d="M440 246V274" fill="none" stroke="#7d8590" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <path d="M620 246V274" fill="none" stroke="#7d8590" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="164" y="261" width="192" height="26" rx="13" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="260" y="278" fill="#334155" font-size="12" font-weight="600" text-anchor="middle">Early stops also reach step 6</text>
   <path d="M620 50V28Q620 16 608 16H272Q260 16 260 28V49" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
   <rect x="305" y="2" width="270" height="28" rx="14" fill="#475569"/>
   <text x="440" y="21" fill="#fff" font-size="13" font-weight="600" text-anchor="middle">Not the reported bug: plan again, once</text>

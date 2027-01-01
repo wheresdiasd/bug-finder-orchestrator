@@ -288,36 +288,36 @@ If that is `assertion_failed`, an AI gives an opinion on whether the failed step
 
 ## Save the run record
 
-When `./bf run` finishes the pipeline, `bug-finder` does not write to disk itself. Instead, it emits one `FinishedRun` JSON line over an isolated stdout descriptor, and `./bf` pipes that line into the locked-down `recorder` container to write `var/records/<run_id>.json`.
+`bug-finder` never writes to disk. It emits one `FinishedRun` JSON line on an isolated stdout descriptor, and `./bf run` pipes it to `recorder` to write `var/records/<run_id>.json`.
 
 ```mermaid
 flowchart LR
   subgraph BF["bug-finder container (--emit-finished-run)"]
     dup["stdout_for_one_answer() dup2(2, 1): stray stdout goes to stderr"]
-    emit["finished_run_line(): redact secrets, storable(), write one line on saved fd"]
+    emit["finished_run_line(): redact secrets, storable(), write one line"]
   end
   subgraph HOST["./bf run on host"]
     cap["Cap stdout at 4 MiB + 1 byte in temp file"]
   end
   subgraph REC["recorder container: no network, no keys, no Docker"]
     parse["read_finished_run(): validate FinishedRun or make NoAnswer"]
-    files["list_files(): hash plain artifacts with O_NOFOLLOW and O_NONBLOCK"]
-    save["save_record(): write .part, fsync, os.replace to var/records/<run_id>.json"]
+    files["list_files(): hash plain artifacts (no symlinks or pipes)"]
+    save["save_record(): .part, fsync, os.replace to var/records/&lt;run_id&gt;.json"]
   end
-  dup --> emit --> cap -->|"stdin + --run-id, place, report, started-at"| parse
+  dup --> emit --> cap -->|"stdin + --run-id, --customer, --application,<br>--app-commit, --report, --started-at,<br>--exit-code, --runs-dir, --records-dir"| parse
   parse --> files --> save
-  save -->|"stdout: user-facing JSON answer"| OUT(["./bf run stdout"])
+  save -->|"stdout: JSON answer"| OUT(["./bf run stdout"])
 ```
 
-| Step | Where it runs | What it guarantees | On failure |
+| Step | Where | Guarantees | On failure |
 | --- | --- | --- | --- |
-| `stdout_for_one_answer()` | `bug-finder` ([event_logger.py](../src/orchestrator/event_logger.py), [cli.py](../src/orchestrator/cli.py)) | `os.dup(1)` saves stdout and `os.dup2(2, 1)` sends Python `print`, C writes to fd 1, and child stdout to stderr | Uncaught pipeline errors become `Crashed` and still emit one redacted `FinishedRun` line |
-| Output cap and pipe | `./bf run` ([bf](../bf)) | Caps `bug-finder` stdout at `4194305` bytes (`MAX_RECORD_BYTES` + 1) and logs stderr to `var/logs/` | Oversized output still reaches `recorder`, which records `NoAnswer` with `output_too_large` |
-| `read_finished_run()` | `recorder` ([save.py](../src/records/save.py)) | Accepts only one UTF-8 JSON object line matching `FinishedRun` and `--run-id`, with no duplicate keys or unstorable text | Saves a `RunRecord` containing `NoAnswer` and exits `3` (`EXIT_NO_ANSWER`) |
-| `list_files()` | `recorder` ([save.py](../src/records/save.py)) | Walks `BF_RUNS_DIR:ro` with `O_NOFOLLOW` and `O_NONBLOCK` to measure `trace.zip`, `failure.png`, and `page_evidence.json` | Symlinks, pipes, and unreadable files are skipped; the record is still saved |
-| `save_record()` and `_answer_text()` | `recorder` ([save.py](../src/records/save.py)) | Writes `<run_id>.part`, `fsync`s file and folder, renames atomically to `var/records/<run_id>.json` without overwriting, then prints the CLI JSON answer | Exits `0` (`EXIT_ANSWERED`), `3` (`EXIT_NO_ANSWER` for `Crashed` or `NoAnswer`), or `2` (`EXIT_NOT_SAVED`) |
+| `stdout_for_one_answer()` | `bug-finder` ([event_logger.py](../src/orchestrator/event_logger.py), [cli.py](../src/orchestrator/cli.py)) | Saves fd 1 and sends stray Python, C, and child stdout to stderr | Crashes emit a redacted `Crashed` `FinishedRun` line |
+| Output cap and pipe | `./bf run` ([bf](../bf)) | Caps stdout at `4194305` bytes (`MAX_RECORD_BYTES` + 1); logs stderr to `var/logs/` | Oversized output becomes `NoAnswer` (`output_too_large`) |
+| `read_finished_run()` | `recorder` ([save.py](../src/records/save.py)) | Requires one valid UTF-8 `FinishedRun` line matching `--run-id`, no duplicate keys or unstorable text | Saves `NoAnswer` and exits `3` (`EXIT_NO_ANSWER`) |
+| `list_files()` | `recorder` ([save.py](../src/records/save.py)) | Opens folders (`O_DIRECTORY`, `O_NOFOLLOW`) and files (`O_NOFOLLOW`, `O_NONBLOCK`) to hash `ARTIFACT_NAMES` | Skips symlinks, pipes, and unreadable files |
+| `save_record()` and `_answer_text()` | `recorder` ([save.py](../src/records/save.py)) | Writes `.part`, `fsync`s file and folder, renames atomically (sequential saves refuse overwrite), prints CLI JSON | Exits `0` (`EXIT_ANSWERED`), `3` (`EXIT_NO_ANSWER`), or `2` (`EXIT_NOT_SAVED`) |
 
-For the `RunRecord` fields, customer identity, and the separate `wheresdiasd/bug-finder-database` boundary, see [customer-data.md](customer-data.md) and [What a run saves](contracts.md#what-a-run-saves).
+See [customer-data.md](customer-data.md) and [What a run saves](contracts.md#what-a-run-saves) for the schema and database boundary.
 
 ## Why the script check has a gap
 
