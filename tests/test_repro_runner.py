@@ -13,14 +13,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Browser, Error as PlaywrightError
 
 from demo_app.server import create_server
 from src.orchestrator.failure_sorting import find_setup_block
 from src.orchestrator.stage2_prompts import _format_page_evidence
-from src.sandbox.check_spec import CheckSpec, CheckStep, StepAction, dump_check_spec
+from src.sandbox import container_entry
+from src.sandbox.check_spec import CheckSpec, CheckStep, StepAction, dump_check_spec, parse_check_spec
 from src.sandbox.container_entry import (
     EXIT_ASSERTION_FAILED,
+    EXIT_PASSED,
     _launch_browser,
     run_container_repro,
 )
@@ -280,3 +282,51 @@ def test_launch_browser_falls_back_to_system_chrome_when_bundled_missing() -> No
     with pytest.raises(PlaywrightError, match="SIGTRAP"):
         _launch_browser(SimpleNamespace(chromium=SimpleNamespace(launch=_other_error)))
     assert len(calls) == 1
+
+
+def test_container_entry_does_not_inject_turnstile_stand_in(
+    demo_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Setting BF_TURNSTILE_STAND_IN=1 does not inject window.turnstile into the browser context."""
+    monkeypatch.setenv("BF_TURNSTILE_STAND_IN", "1")
+    original_new_context = Browser.new_context
+    original_run_step = container_entry._run_step
+    turnstile_status: dict[str, Any] = {}
+
+    def _new_context_with_offline_abort(self: Browser, *args: Any, **kwargs: Any) -> Any:
+        # Registered before container_entry creates its page; Playwright checks routes LIFO,
+        # so any route container_entry adds for Turnstile would override this abort.
+        context = original_new_context(self, *args, **kwargs)
+        context.route("https://challenges.cloudflare.com/**", lambda route: route.abort())
+        return context
+
+    def _run_step_and_probe_turnstile(page: Any, step: Any) -> None:
+        original_run_step(page, step)
+        if not turnstile_status:
+            result = page.evaluate(
+                """() => new Promise((resolve) => {
+                    const script = document.createElement("script");
+                    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+                    script.onload = () => resolve({ loaded: true, hasTurnstile: typeof window.turnstile !== "undefined" });
+                    script.onerror = () => resolve({ loaded: false, hasTurnstile: typeof window.turnstile !== "undefined" });
+                    document.head.appendChild(script);
+                })"""
+            )
+            turnstile_status.update(result)
+
+    monkeypatch.setattr(Browser, "new_context", _new_context_with_offline_abort)
+    monkeypatch.setattr(container_entry, "_run_step", _run_step_and_probe_turnstile)
+
+    spec = parse_check_spec({
+        "route": "/",
+        "phone_screen": False,
+        "steps": [{"action": "see", "name": "#total", "value": ""}],
+    })
+    check_path = tmp_path / "check.json"
+    check_path.write_text(dump_check_spec(spec), encoding="utf-8")
+    artifacts_dir = tmp_path / "artifacts"
+
+    exit_code = run_container_repro(demo_server_url, check_path, artifacts_dir)
+    assert exit_code == EXIT_PASSED
+    assert turnstile_status == {"loaded": False, "hasTurnstile": False}
+

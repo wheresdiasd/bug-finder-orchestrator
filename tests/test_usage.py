@@ -7,6 +7,8 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
 from src.orchestrator import cli
+from src.orchestrator.gates import ReadingResult
+from src.orchestrator.schemas import ReportSummary
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -20,7 +22,16 @@ def test_usage_is_logged_even_when_the_run_fails(tmp_path, monkeypatch, fails: b
         GenericFakeChatModel(messages=iter([reply])).invoke("hello")
         if fails:
             raise RuntimeError("stopped halfway")
-        return {"run_id": state["run_id"]}
+        return cli.Stage1Output(
+            stage1=ReadingResult(
+                summary=ReportSummary(
+                    page="/",
+                    expected_behavior="works",
+                    actual_behavior="broken",
+                    possible_failure="bug",
+                )
+            )
+        )
 
     monkeypatch.setattr(cli, "_run_pipeline", fake_pipeline)
     log = tmp_path / "events.jsonl"

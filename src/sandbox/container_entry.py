@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import time
@@ -154,25 +153,6 @@ STATUS_AND_ALERTS_JS = """(maxItems) => {
   }
   return visibleItems.concat(hiddenItems).slice(0, maxItems);
 }"""
-
-# Cloudflare's published test values: the sandbox has no internet, so the bot check is simulated.
-# Only this one third-party script is replaced. The site's own form and API run unchanged.
-TURNSTILE_SCRIPT_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js*"
-TURNSTILE_STAND_IN_JS = """(() => {
-  const token = "XXXX.DUMMY.TOKEN.XXXX";
-  const widgets = new Map();
-  const solve = (w) => queueMicrotask(() => w.options.callback && w.options.callback(token));
-  window.turnstile = {
-    render(target, options) {
-      const id = "test-" + widgets.size;
-      widgets.set(id, { target, options });
-      solve(widgets.get(id));
-      return id;
-    },
-    reset(id) { const w = widgets.get(id); if (w) solve(w); },
-    remove(id) { widgets.delete(id); },
-  };
-})();"""
 
 ENV_ERROR_MARKERS = (
     "err_connection_refused",
@@ -481,13 +461,6 @@ def run_container_repro(target_url: str, check_path: Path, artifacts_dir: Path) 
             try:
                 browser = _launch_browser(playwright)
                 context = browser.new_context()
-                if os.getenv("BF_TURNSTILE_STAND_IN") == "1":
-                    context.route(
-                        TURNSTILE_SCRIPT_URL,
-                        lambda route: route.fulfill(
-                            content_type="application/javascript", body=TURNSTILE_STAND_IN_JS
-                        ),
-                    )
                 context.tracing.start(screenshots=True, snapshots=True, sources=True)
                 page = context.new_page()
                 page.set_default_navigation_timeout(DEFAULT_NAVIGATION_TIMEOUT_MS)

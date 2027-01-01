@@ -1,6 +1,6 @@
 # Bug Finder Orchestrator tech stack
 
-This document summarizes the languages, libraries, sandboxes, and planned integrations for the Bug Finder Orchestrator. Exact dependency pins and version ranges live in [pyproject.toml](../pyproject.toml) and `uv.lock`. For the containers in one picture, see [Architecture and boundaries](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries) in the wiki.
+The languages, libraries and models that the bug finder uses, and the settings that choose a model. Exact dependency pins and version ranges live in [pyproject.toml](../pyproject.toml) and `uv.lock`. For the containers in one picture, see [Architecture and boundaries](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries) in the wiki.
 
 ## Stack summary
 
@@ -34,21 +34,10 @@ Each AI task looks for its model in this order: its own setting, its tier's sett
 
 With a screenshot, `VISION_MODEL` replaces `EXTRACT_INTENT_MODEL`. No task uses `CODING_MODEL` yet, because it is for the fix stage.
 
-## Agent orchestration, schemas, and retrieval
+## How the AI reads the website's code
 
-- **Shared state and typed contracts:** Stages pass a shared state dictionary rather than an unbounded chat log. Pydantic v2 models carry the data between stages, and `src/orchestrator/gates.py` computes progression deterministically from evidence. [contracts.md](contracts.md) describes each type, and what holds each promise.
 - **Codebase retrieval:** No vector database or embedding index is used. Stage 2 loads `feature_map.md` (and architecture docs when present) and lets the investigation agent inspect files via `deepagents` `FilesystemMiddleware` backed by `FilesystemBackend(root_dir=..., virtual_mode=True)`.
 - **Permission policy:** `build_repo_permissions` applies first-match-wins `FilesystemPermission` rules denying `.env`, `.env.*`, `.dev.vars`, `node_modules`, and `.git` before allowing read-only access (or read/write in a future fix stage).
-
-## Browser sandbox and container layout
-
-`./bf` runs three Docker Compose services defined in `compose.yaml`:
-
-- **`bug-finder`:** Orchestrator container with outbound internet, `/run/identity` read-only, and no Docker access.
-- **`runner`:** `src/sandbox/runner_service.py` with `/var/run/docker.sock`, no keys, and `network_mode: none`. Manages a pool of `website` copies (`BF_COPIES`, default `5`) and starts one sandbox container per test.
-- **`website`:** Scaled target app copies with `network_mode: none`. Each sandbox container joins one copy's loopback network (`--network container:<website>`).
-
-Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.com/playwright/python`, kept aligned with `uv.lock`). `src/sandbox/check_spec.py`, `launch.py`, `docker_runner.py`, `container_entry.py`, and `safe_results.py` enforce isolation, structured JSON check validation at both the runner and sandbox seams, heartbeat timeouts, symlink-safe artifact reads, and strict exit codes (`0`..`4`). See [vps-sandbox-design.md](vps-sandbox-design.md) for the full contract.
 
 ## Observability
 
@@ -58,9 +47,3 @@ Playwright runs inside `docker/playwright-sandbox/Dockerfile` (`mcr.microsoft.co
 ## Settings
 
 [Run the app](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Run-the-app#settings) lists the settings for `./bf`. For runs without containers, see the comments in `.env.example`.
-
-## Planned (not yet in repo)
-
-- **Stage 4 fix verification:** Isolated edits in a detached `git worktree` or disposable container, replaying the failing check to verify `FAIL -> PASS`.
-- **External triggers and live UI:** Start a run from an outside event, and follow it on a live page.
-- **Persistent memory:** Remember earlier runs and the lessons that a person approved.

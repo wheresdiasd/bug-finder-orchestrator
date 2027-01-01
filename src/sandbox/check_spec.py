@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 import json
 import re
+from typing import NamedTuple
 
 ELEMENT_NAME_RE = r"#?[A-Za-z0-9_-]+"
 _ELEMENT_NAME_PATTERN = re.compile(ELEMENT_NAME_RE)
@@ -37,11 +38,32 @@ class StepAction(str, Enum):
     ATTRIBUTE = "attribute"
 
 
-CHECKS = frozenset(
-    {StepAction.SEE, StepAction.NOT_SEE, StepAction.TEXT, StepAction.ADDRESS, StepAction.ATTRIBUTE}
-)
-_NAME_OPTIONAL = frozenset({StepAction.PRESS, StepAction.ADDRESS})
-_NO_VALUE = frozenset({StepAction.CLICK, StepAction.SEE, StepAction.NOT_SEE})
+class ActionRule(NamedTuple):
+    """What a step with this action is and needs."""
+
+    is_check: bool
+    needs_name: bool
+    needs_value: bool
+
+
+def rule_for(action: StepAction) -> ActionRule:
+    """Return the rule of one action. mypy reports a missing return here when a new action has no rule."""
+    match action:
+        case StepAction.CLICK:
+            return ActionRule(is_check=False, needs_name=True, needs_value=False)
+        case StepAction.TYPE | StepAction.CHOOSE:
+            return ActionRule(is_check=False, needs_name=True, needs_value=True)
+        case StepAction.PRESS:
+            return ActionRule(is_check=False, needs_name=False, needs_value=True)
+        case StepAction.SEE | StepAction.NOT_SEE:
+            return ActionRule(is_check=True, needs_name=True, needs_value=False)
+        case StepAction.TEXT | StepAction.ATTRIBUTE:
+            return ActionRule(is_check=True, needs_name=True, needs_value=True)
+        case StepAction.ADDRESS:
+            return ActionRule(is_check=True, needs_name=False, needs_value=True)
+
+
+CHECKS = frozenset(action for action in StepAction if rule_for(action).is_check)
 
 
 class InvalidCheckSpecError(ValueError):
@@ -107,6 +129,8 @@ def _parse_step(raw: object, index: int) -> CheckStep:
     except ValueError:
         raise InvalidCheckSpecError(f"step {index} has unsupported action {raw_action!r}") from None
 
+    rule = rule_for(action)
+
     if not isinstance(raw_name, str) or len(raw_name) > MAX_NAME_CHARS:
         raise InvalidCheckSpecError(f"step {index} has invalid name")
     _require_utf8(raw_name, f"step {index} name")
@@ -115,13 +139,13 @@ def _parse_step(raw: object, index: int) -> CheckStep:
             raise InvalidCheckSpecError(f"step {index} 'address' must not set an element name")
         if _ELEMENT_NAME_PATTERN.fullmatch(raw_name) is None:
             raise InvalidCheckSpecError(f"step {index} name {raw_name!r} is not a valid element name")
-    elif action not in _NAME_OPTIONAL:
+    elif rule.needs_name:
         raise InvalidCheckSpecError(f"step {index} '{action.value}' needs an element name")
 
     if not isinstance(raw_value, str) or len(raw_value) > MAX_VALUE_CHARS:
         raise InvalidCheckSpecError(f"step {index} has invalid value")
     _require_utf8(raw_value, f"step {index} value")
-    if action in _NO_VALUE:
+    if not rule.needs_value:
         if raw_value:
             raise InvalidCheckSpecError(f"step {index} '{action.value}' must not set a value")
     elif not raw_value:
@@ -156,7 +180,7 @@ def parse_check_spec(raw: object) -> CheckSpec:
         raise InvalidCheckSpecError(f"steps must be a list of 1 to {MAX_STEPS} steps")
 
     steps = tuple(_parse_step(item, idx) for idx, item in enumerate(raw_steps))
-    if steps[-1].action not in CHECKS:
+    if not rule_for(steps[-1].action).is_check:
         raise InvalidCheckSpecError("check spec must end with a check step")
 
     spec = CheckSpec(route=route, phone_screen=phone_screen, steps=steps)

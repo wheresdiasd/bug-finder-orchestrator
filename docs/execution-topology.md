@@ -6,11 +6,7 @@ A browser test goes from an AI's plan, to a structured JSON check specification 
 
 A browser test passes through three containers, and it tests a fourth: one copy of the website.
 
-| Container | Has | Does not have |
-|---|---|---|
-| `bug-finder` | The keys and the internet. It reads the run folders | Docker. It cannot write to the run folders |
-| `runner` | Docker, and write access to the run folders | Keys, or any network |
-| Browser sandbox | A browser, and the network of one website copy | Keys, the internet, or Docker |
+[Trust Boundaries](vps-sandbox-design.md#1-trust-boundaries) lists what each one can reach.
 
 `compose.yaml` starts `bug-finder`, `runner` and the website copies (5 by default, set by `BF_COPIES`). A website copy has no network of its own. The runner starts a new browser sandbox for every test and removes it when the test ends. Each test gets its own attempt folder, which holds `check.json` and the results. In `compose.yaml` the sandbox image is the `sandbox` service, built from `docker/playwright-sandbox/Dockerfile`.
 
@@ -222,14 +218,7 @@ A name starting with `#` resolves via `page.locator(name)`. Any other name resol
 6. When a step fails, it saves a screenshot and what the page showed.
 7. It always writes `result.json`, and exits with the code that the file names.
 
-| What happened | Exit code | Outcome |
-|---|---|---|
-| Every step and check passed | `0` | `passed` |
-| An `expect(...)` check failed | `1` | `assertion_failed` |
-| Invalid `check.json` or another error, such as a click that timed out or two elements with one name | `2` | `script_error` |
-| Chromium did not start, or the page could not be reached | `3` | `env_error` |
-
-Exit code `4` means `setup_blocked`, but `container_entry.py` never returns it. `bug-finder` gives that outcome later.
+[The exit codes](vps-sandbox-design.md#4-exit-code-and-outcome-contract) say what happened, from `0` when every step passed to `3` when the page could not be reached.
 
 A failed attempt leaves this folder:
 
@@ -291,12 +280,7 @@ Then `_sort_result()` in `reproduce.py` reads `record.failing_step` directly. St
 
 Last, `RunResult` in [gates.py](../src/orchestrator/gates.py) picks the result that decides the run. It prefers `assertion_failed`, then `setup_blocked`, then any other failure.
 
-| Outcome that decides the run | What happens next |
-|---|---|
-| `passed` | The run stops with `problem_not_seen` |
-| `setup_blocked` | The run stops with `setup_problem` |
-| `script_error` or `env_error` | The run stops with `could_not_test` |
-| `assertion_failed` | An AI gives an opinion on whether the failed step is the reported bug |
+If that is `assertion_failed`, an AI gives an opinion on whether the failed step is the reported bug. Every other outcome stops the run. [Why a run stops](contracts.md#why-a-run-stops) shows each reason.
 
 ## How check validation stays closed across containers
 
@@ -323,17 +307,4 @@ flowchart LR
 2. `container_entry.py` never imports or executes files from `/work`. It parses `/work/check.json` into a `CheckSpec` and dispatches only the closed 9-action `StepAction` enum inside `_run_step()`.
 3. Dynamic Python execution (`getattr`, `__subclasses__`, `urllib.request`, `page.evaluate`, infinite loops) is unrepresentable in the wire format and rejected at both `runner_service.parse_request()` and `container_entry._load_check_spec()`.
 
-For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#6-known-boundary-gaps-and-hardening-direction).
-
-## Files in order
-
-| Part | What happens | Files |
-|---|---|---|
-| Plan | The AI lists steps. Code checks them | [stage2_schemas.py](../src/orchestrator/stage2_schemas.py), [reproduce.py](../src/orchestrator/reproduce.py), [page_steps.py](../src/orchestrator/page_steps.py) |
-| Build | Code builds and validates `CheckSpec` | [page_steps.py](../src/orchestrator/page_steps.py), [check_spec.py](../src/sandbox/check_spec.py) |
-| Send | One JSON line over the runner's socket | [docker_runner.py](../src/sandbox/docker_runner.py), [runner_client.py](../src/sandbox/runner_client.py), [runner_service.py](../src/sandbox/runner_service.py) |
-| Run | A locked-down browser joins one website copy and interprets `check.json` | [launch.py](../src/sandbox/launch.py), [check_spec.py](../src/sandbox/check_spec.py), [container_entry.py](../src/sandbox/container_entry.py) |
-| Record | Code reads the files and decides the outcome | [docker_runner.py](../src/sandbox/docker_runner.py), [safe_results.py](../src/sandbox/safe_results.py), [failure_sorting.py](../src/orchestrator/failure_sorting.py), [gates.py](../src/orchestrator/gates.py) |
-| Contracts | Every type handed from one part to the next | [contracts.md](contracts.md) |
-| Containers | Services, folders and the socket | [compose.yaml](../compose.yaml), [runner image](../docker/runner/Dockerfile), [sandbox image](../docker/playwright-sandbox/Dockerfile), [website image](../docker/website/Dockerfile) |
-| Limits | Every Docker flag, timeout and exit code | [vps-sandbox-design.md](vps-sandbox-design.md) |
+For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#5-known-boundary-gaps-and-hardening-direction).

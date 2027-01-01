@@ -27,6 +27,8 @@ def _areas(path: str, *lines: str, sign: str = "+") -> set[str]:
     ("src/orchestrator/gates.py", "CODE_BUG_TAGS = frozenset(TriageTag)", "+", "Gates and permissions"),
     ("src/orchestrator/repo_agent.py", "x = 1", "-", "Gates and permissions"),
     (".github/workflows/ci.yml", "x", "+", "Safety checks"),
+    ("check", "exit 0", "+", "Safety checks"),
+    ("src/x.py", "import logging  # allowed: a library needs it; until 2027-01-31; approved by Diego", "+", "Rule exception"),
     ("prompt_checks/datasets/investigate_codebase.jsonl", "{}", "-", "Safety checks"),
     ("tests/conftest.py", "collect_ignore = []", "+", "Safety checks"),
     ("tests/test_protections.py", "    assert x", "-", "Safety checks"),
@@ -79,14 +81,17 @@ def test_scan_reports_line_numbers_moves_and_only_branch_changes(
     (tmp_path / "src/sandbox").mkdir(parents=True)
     (tmp_path / "src/sandbox/run.py").write_text("x = 1\n")
     (tmp_path / "app.py").write_text("a = 1\nb = 2\n")
-    git("add", "."); git("commit", "-m", "base")
+    git("add", ".")
+    git("commit", "-m", "base")
     git("checkout", "-b", "feature")
     git("mv", "src/sandbox/run.py", "moved.py")
     (tmp_path / "app.py").write_text("a = 0\nb = 2\nAPI_KEY = 'abcd1234abcd1234'\n")
-    git("add", "."); git("commit", "-m", "change")
+    git("add", ".")
+    git("commit", "-m", "change")
     git("checkout", "main")
     (tmp_path / "pyproject.toml").write_text("[project]\n")
-    git("add", "."); git("commit", "-m", "unrelated work on main")
+    git("add", ".")
+    git("commit", "-m", "unrelated work on main")
 
     found = {(f["area"], f["file"]): f for f in review_points.scan("main", "feature")["findings"]}
     assert set(found) == {("Possible secret", "app.py"), ("Sandbox isolation", "src/sandbox/run.py")}

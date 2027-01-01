@@ -10,6 +10,7 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 | Add a field to the result | [Result](#add-a-field-to-the-result) |
 | Add a step action | [Step action](#add-a-step-action) |
 | Add a stop reason | [Stop reason](#add-a-stop-reason) |
+| Rename a printed key, or change a triage tag, a stage or a run ID | [Smaller changes](#smaller-changes) |
 | Add or edit a prompt | [Prompt](#add-or-edit-a-prompt) |
 | Prove that mypy catches a mistake | [Type case](#add-a-type-case) |
 | Silence mypy | [Exemption](#when-mypy-complains) |
@@ -20,12 +21,10 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 flowchart LR
     edit["Edit"] --> mypy["uv run mypy"]
     mypy -->|error| edit
-    mypy -->|clean| ruff["uv run ruff check<br>src tests prompt_checks"]
-    ruff -->|error| edit
-    ruff -->|clean| tests["uv run pytest -q"]
-    tests -->|failure| edit
-    tests -->|"changed the sandbox"| build["./bf build"]
-    tests -->|"changed what the AI reads"| paid["Paid prompt checks"]
+    mypy -->|clean| check["./check"]
+    check -->|failure| edit
+    check -->|"changed the sandbox"| build["./bf build"]
+    check -->|"changed what the AI reads"| paid["Paid prompt checks"]
 ```
 
 The [wiki](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Scripts#prompt-checks) gives the command for the paid prompt checks.
@@ -81,13 +80,11 @@ Steps 2 to 4 are only for a field without a default.
 | # | Do | Where | If you forget |
 |---|---|---|---|
 | 1 | Add the member | `StepAction`, in `check_spec.py` | |
-| 2 | Interpret it directly in Playwright | `_run_step`, in `container_entry.py` | mypy: `arg-type` |
-| 3 | Does it check the page? Add it to `CHECKS` | `check_spec.py` | **Nothing** |
-| 4 | Does it take no value? Add it to `_NO_VALUE` | `check_spec.py` and `page_steps.py` | **Nothing** |
-| 5 | Does it work without a name? Add it to `_NAME_OPTIONAL` | `check_spec.py` and `page_steps.py` | **Nothing** |
-| 6 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
-| 7 | Test it | `test_each_step_becomes_a_check_spec_step` and `test_text_from_a_report_stays_data_in_check_spec` | **Nothing** |
-| 8 | Build both images and run the paid prompt checks | `./bf build`, `plan_page_steps` | **Nothing** |
+| 2 | Say if it checks the page, and if it needs a name and a value | `rule_for`, in `check_spec.py` | mypy: `return` |
+| 3 | Interpret it directly in Playwright | `_run_step`, in `container_entry.py` | mypy: `arg-type` |
+| 4 | Tell the AI | Descriptions of `Step.action` and `Step.value`, docstring of `StepAction` | **Nothing** |
+| 5 | Test it | `test_each_step_becomes_a_check_spec_step` and `test_text_from_a_report_stays_data_in_check_spec` | **Nothing** |
+| 6 | Build both images and run the paid prompt checks | `./bf build`, `plan_page_steps` | **Nothing** |
 
 Steps stay structured JSON data all the way into `container_entry.py`, so report text is never turned into code.
 
@@ -100,6 +97,16 @@ Steps stay structured JSON data all the way into `container_entry.py`, so report
 | 3 | Add a row | `test_gate_2_gives_one_reason_to_stop` | **Nothing** |
 | 4 | Add it to the diagram | [contracts.md](contracts.md#why-a-run-stops) | A test, for a `NoBugReason` |
 | 5 | Add it to the wiki | [How a run can end](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works#how-a-run-can-end) | **Nothing** |
+
+## Smaller changes
+
+| You change | Also change | If you forget |
+|---|---|---|
+| `TriageTag` | `_what_to_fix`, in `gates.py` | mypy: `return` |
+| `StageName` | `_stage_error_reason` and `_stage_tier` | mypy: `return` |
+| The name of a printed key | The answer types in [checks.py](../prompt_checks/checks.py) | A test |
+| The name of a printed key | The README example and the wiki | **Nothing** |
+| The form of a run ID | `state.py` and `RUN_ID_RE` | **Nothing** |
 
 ## Add or edit a prompt
 
@@ -140,7 +147,7 @@ def right(way: Attempt) -> str:
 """,
 ```
 
-Run it with `uv run pytest -q tests/test_type_contracts.py -k an_attempt`.
+Run it with `uv run pytest -q tests/test_type_contracts.py -k <name of the case>`.
 
 ## When mypy complains
 

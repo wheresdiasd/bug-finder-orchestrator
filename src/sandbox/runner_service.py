@@ -202,7 +202,6 @@ def _run_test(
         docker_network=f"container:{website}",
         container_name=name,
         label=tests_label(settings["BF_WEBSITE"]),
-        turnstile_stand_in=True,
     )
     done = _run_with_heartbeat(
         cmd,

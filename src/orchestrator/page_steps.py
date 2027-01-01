@@ -9,14 +9,14 @@ from src.sandbox.check_spec import (
     CHECKS as CHECKS,
     ELEMENT_NAME_RE,
     MAX_STEPS,
+    ActionRule as ActionRule,
     CheckSpec,
     parse_check_spec,
+    rule_for as rule_for,
 )
 
 # The runner accepts 10 tests per run, and a plan may be corrected once.
 MAX_WAYS_IN = 5
-_NAME_OPTIONAL = frozenset({StepAction.PRESS, StepAction.ADDRESS})
-_NO_VALUE = frozenset({StepAction.CLICK, StepAction.SEE, StepAction.NOT_SEE})
 
 
 def names_in(feature_map: str) -> set[str]:
@@ -25,12 +25,13 @@ def names_in(feature_map: str) -> set[str]:
 
 
 def _step_problem(step: Step, known: set[str]) -> str | None:
+    rule = rule_for(step.action)
     if step.name:
         if step.name not in known:
             return f"'{step.name}' is not an element name in the feature map"
-    elif step.action not in _NAME_OPTIONAL:
+    elif rule.needs_name:
         return f"'{step.action.value}' needs an element name"
-    if not step.value and step.action not in _NO_VALUE:
+    if not step.value and rule.needs_value:
         return f"'{step.action.value}' needs a value"
     if step.action == StepAction.ATTRIBUTE:
         attr_name, sep, _ = step.value.partition("=")
@@ -53,7 +54,7 @@ def plan_problem(plan: CheckPlan, feature_map: str) -> str | None:
             problems.append(f"route '{way.route}' must be a path on this site")
         if len(steps) > MAX_STEPS:
             problems.append(f"'{way.label}' has more than {MAX_STEPS} steps")
-        if not steps or steps[-1].action not in CHECKS:
+        if not steps or not rule_for(steps[-1].action).is_check:
             problems.append(f"'{way.label}' must end with a check")
         problems.extend(p for step in steps if (p := _step_problem(step, known)))
     return "; ".join(dict.fromkeys(problems)) or None
@@ -65,7 +66,7 @@ def build_check_spec(plan: CheckPlan, way: WayIn) -> CheckSpec:
         {
             "action": step.action.value,
             "name": "" if step.action == StepAction.ADDRESS else step.name,
-            "value": "" if step.action in _NO_VALUE else step.value,
+            "value": step.value if rule_for(step.action).needs_value else "",
         }
         for step in way.steps + plan.then
     ]
