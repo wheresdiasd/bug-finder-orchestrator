@@ -8,7 +8,7 @@ A browser test passes through three containers, and it tests a fourth: one copy 
 
 [Trust Boundaries](vps-sandbox-design.md#1-trust-boundaries) lists what each one can reach.
 
-`compose.yaml` starts `bug-finder`, `runner` and the website copies (5 by default, set by `BF_COPIES`). A website copy has no network of its own. The runner starts a new browser sandbox for every test and removes it when the test ends. Each test gets its own attempt folder, which holds the Python file and the results. In `compose.yaml` the sandbox image is the `sandbox` service, built from `docker/playwright-sandbox/Dockerfile`.
+`compose.yaml` starts `bug-finder`, `runner` and the website copies (5 by default, set by `BF_COPIES`). A website copy has no network of its own. The runner starts a new browser sandbox for every test and removes it when the test ends. Each test gets its own attempt folder, which holds the Python file and the results. In `compose.yaml` the sandbox image is the `sandbox` service, built from `docker/playwright-sandbox/Dockerfile`. When the run finishes, `./bf run` starts a fifth container, `recorder`, to validate the single answer line and save `var/records/<run_id>.json` (see [Save the run record](#save-the-run-record)).
 
 ```mermaid
 flowchart LR
@@ -285,6 +285,39 @@ Then `_sort_result()` in `reproduce.py` finds the failed step. It subtracts the 
 Last, `RunResult` in [gates.py](../src/orchestrator/gates.py) picks the result that decides the run. It prefers `assertion_failed`, then `setup_blocked`, then any other failure.
 
 If that is `assertion_failed`, an AI gives an opinion on whether the failed step is the reported bug. Every other outcome stops the run. [Why a run stops](contracts.md#why-a-run-stops) shows each reason.
+
+## Save the run record
+
+`bug-finder` never writes to disk. It emits one `FinishedRun` JSON line on an isolated stdout descriptor, and `./bf run` pipes it to `recorder` to write `var/records/<run_id>.json`.
+
+```mermaid
+flowchart LR
+  subgraph BF["bug-finder container (--emit-finished-run)"]
+    dup["stdout_for_one_answer() dup2(2, 1): stray stdout goes to stderr"]
+    emit["finished_run_line(): redact secrets, storable(), write one line"]
+  end
+  subgraph HOST["./bf run on host"]
+    cap["Cap stdout at 4 MiB + 1 byte in temp file"]
+  end
+  subgraph REC["recorder container: no network, no keys, no Docker"]
+    parse["read_finished_run(): validate FinishedRun or make NoAnswer"]
+    files["list_files(): hash plain artifacts (no symlinks or pipes)"]
+    save["save_record(): .part, fsync, os.replace to var/records/&lt;run_id&gt;.json"]
+  end
+  dup --> emit --> cap -->|"stdin + --run-id, --customer, --application,<br>--app-commit, --report, --started-at,<br>--exit-code, --runs-dir, --records-dir"| parse
+  parse --> files --> save
+  save -->|"stdout: JSON answer"| OUT(["./bf run stdout"])
+```
+
+| Step | Where | Guarantees | On failure |
+| --- | --- | --- | --- |
+| `stdout_for_one_answer()` | `bug-finder` ([event_logger.py](../src/orchestrator/event_logger.py), [cli.py](../src/orchestrator/cli.py)) | Saves fd 1 and sends stray Python, C, and child stdout to stderr | Crashes emit a redacted `Crashed` `FinishedRun` line |
+| Output cap and pipe | `./bf run` ([bf](../bf)) | Caps stdout at `4194305` bytes (`MAX_RECORD_BYTES` + 1); logs stderr to `var/logs/` | Oversized output becomes `NoAnswer` (`output_too_large`) |
+| `read_finished_run()` | `recorder` ([save.py](../src/records/save.py)) | Requires one valid UTF-8 `FinishedRun` line matching `--run-id`, no duplicate keys or unstorable text | Saves `NoAnswer` and exits `3` (`EXIT_NO_ANSWER`) |
+| `list_files()` | `recorder` ([save.py](../src/records/save.py)) | Opens folders (`O_DIRECTORY`, `O_NOFOLLOW`) and files (`O_NOFOLLOW`, `O_NONBLOCK`) to hash `ARTIFACT_NAMES` | Skips symlinks, pipes, and unreadable files |
+| `save_record()` and `_answer_text()` | `recorder` ([save.py](../src/records/save.py)) | Writes `.part`, `fsync`s file and folder, renames atomically (sequential saves refuse overwrite), prints CLI JSON | Exits `0` (`EXIT_ANSWERED`), `3` (`EXIT_NO_ANSWER`), or `2` (`EXIT_NOT_SAVED`) |
+
+See [customer-data.md](customer-data.md) and [What a run saves](contracts.md#what-a-run-saves) for the schema and database boundary.
 
 ## Why the script check has a gap
 

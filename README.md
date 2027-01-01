@@ -10,7 +10,7 @@ Give it a bug report in plain words and a website's code. It starts a test site 
 > [!NOTE]
 > **Two limits today.** It does not fix the bug. Its website container is built for one website, so [another website needs its own](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Architecture-and-boundaries#container-settings).
 
-[![Five steps in a row: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, and find the suspected code. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over.](docs/assets/one-run.svg)](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works)
+[![Six steps in a row: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, find the suspected code, and save the record. The run plans again once if the failure is not the reported bug. It stops early if the report is not a bug, if no step fails, or if a person must take over, and saves the record either way.](docs/assets/one-run.svg)](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works)
 
 | The AI | Plain code |
 |---|---|
@@ -113,7 +113,7 @@ Each badge opens the file where we use or set it up.
 
 ### What runs where
 
-No container has both the keys and control of Docker:
+No container has both the keys and control of Docker, and the container that writes run records has no keys, no network, and no Docker:
 
 ```mermaid
 flowchart LR
@@ -121,15 +121,19 @@ flowchart LR
     runner["<b>Runner</b><br>Controls Docker<br>No keys, no network"]
     browser["<b>Browser</b><br>A new one for each test<br>Reaches one test site only"]
     site["<b>Test site</b><br>Five copies by default<br>No internet"]
+    recorder["<b>Recorder</b><br>No keys, no network, no Docker<br>Writes var/records/"]
     finder -->|sends the check| runner
     runner -->|starts| browser
     browser -->|does the steps| site
+    finder -->|prints one line for| recorder
 
     classDef code fill:#475569,stroke:#334155,color:#ffffff
     classDef box fill:#0f766e,stroke:#115e59,color:#ffffff
-    class finder,runner code
+    class finder,runner,recorder code
     class browser,site box
 ```
+
+This repository never talks to a database. Neon persistence belongs to the separate private repository `wheresdiasd/bug-finder-database` (whose `main` branch holds the schema, append-only migrations, `setup-database`, and one-shot `./bf-db send` sender), which reads `var/records/` read-only.
 
 ## Development
 
@@ -154,3 +158,4 @@ uv run playwright install chromium
 | Which file does what | The [technical notes](docs/README.md) |
 | Which container does each step of a browser test, and where the test script is checked | [How a browser test runs](docs/execution-topology.md) |
 | How containers are locked down, their user IDs, and the Docker socket boundary | [Container sandbox design](docs/vps-sandbox-design.md) |
+| What each saved record holds, and how the separate database repository reads `var/records/` | [Saved run records and database boundary](docs/customer-data.md) |
