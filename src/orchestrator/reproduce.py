@@ -12,13 +12,13 @@ from langsmith.utils import ContextThreadPoolExecutor
 from src.orchestrator.event_logger import EventLogger, failure_logged, log_stage
 from src.orchestrator.failure_sorting import mark_setup_block
 from src.orchestrator.gates import RunResult
-from src.orchestrator.models import ask, get_model
+from src.orchestrator.models import ask, get_model, resolve_model_name
 from src.orchestrator.page_steps import plan_problem, write_script
 from src.orchestrator.prompt_registry import load_prompt, stamp_prompt_metadata
 from src.orchestrator.schemas import EventType, RunStatus, StageName
 from src.orchestrator.stage2_prompts import build_check_plan_messages
 from src.orchestrator.stage2_schemas import Attempt, CheckPlan, WayIn
-from src.orchestrator.state import SharedState
+from src.orchestrator.state import SharedState, start_step, track_stage
 from src.orchestrator.tracing import traced
 from src.sandbox.docker_runner import run_in_docker
 from src.sandbox.results import AttemptOutcome, BrowserRecord
@@ -124,32 +124,35 @@ def run_reproduce(
 
     `rejected` is the last result, when its steps did not show the reported bug.
     """
-    run_id = state["run_id"]
-    prompt = load_prompt(PROMPT_ID, version=prompt_version)
-    stage = StageName.REPRODUCE
-    started: dict[str, JsonValue] = {"target_url": target_url, **stamp_prompt_metadata(prompt)}
-    if rejected is not None:
-        started["rejected_because"] = rejected.wrong_steps_because
-    log_stage(logger, run_id, stage, EventType.STAGE_STARTED, started)
+    # Set before the prompt loads, so a crash anywhere in this stage names it.
+    with track_stage(state, StageName.REPRODUCE):
+        run_id = state["run_id"]
+        prompt = load_prompt(PROMPT_ID, version=prompt_version)
+        stage = StageName.REPRODUCE
+        start_step(state, stage, prompt, resolve_model_name(stage))
+        started: dict[str, JsonValue] = {"target_url": target_url, **stamp_prompt_metadata(prompt)}
+        if rejected is not None:
+            started["rejected_because"] = rejected.wrong_steps_because
+        log_stage(logger, run_id, stage, EventType.STAGE_STARTED, started)
 
-    with failure_logged(state, logger, stage):
-        plan = make_plan(state, feature_map, model or get_model(StageName.REPRODUCE), prompt.body, rejected)
-        ways = _try_all(plan, len(state["attempts"]) + 1, target_url, Path(artifacts_dir), runner_fn)
-        state["attempts"].extend(ways)
+        with failure_logged(state, logger, stage):
+            plan = make_plan(state, feature_map, model or get_model(StageName.REPRODUCE), prompt.body, rejected)
+            ways = _try_all(plan, len(state["attempts"]) + 1, target_url, Path(artifacts_dir), runner_fn)
+            state["attempts"].extend(ways)
 
-    logged_ways: list[JsonValue] = [{"result": way.describe(), "outcome": way.record.outcome.value, "attempt": way.record.attempt} for way in ways]
-    shown = RunResult(ways=ways).shown
-    if rejected is not None and rejected.opinion is not None and shown is not None and shown.record.outcome == AttemptOutcome.ENV_ERROR:
-        state["status"] = RunStatus.FAILED
-        log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
-            "error_type": "EnvironmentError",
-            "error": shown.record.error or "Browser run failed with env_error.",
-            "plan": plan.model_dump(mode="json"),
-            "ways": logged_ways,
-        })
-    else:
-        log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
-            "plan": plan.model_dump(mode="json"),
-            "ways": logged_ways,
-        })
-    return ways or plan.cannot_test
+        logged_ways: list[JsonValue] = [{"result": way.describe(), "outcome": way.record.outcome.value, "attempt": way.record.attempt} for way in ways]
+        shown = RunResult(ways=ways).shown
+        if rejected is not None and rejected.opinion is not None and shown is not None and shown.record.outcome == AttemptOutcome.ENV_ERROR:
+            state["status"] = RunStatus.FAILED
+            log_stage(logger, run_id, stage, EventType.STAGE_FAILED, {
+                "error_type": "EnvironmentError",
+                "error": shown.record.error or "Browser run failed with env_error.",
+                "plan": plan.model_dump(mode="json"),
+                "ways": logged_ways,
+            })
+        else:
+            log_stage(logger, run_id, stage, EventType.STAGE_COMPLETED, {
+                "plan": plan.model_dump(mode="json"),
+                "ways": logged_ways,
+            })
+        return ways or plan.cannot_test

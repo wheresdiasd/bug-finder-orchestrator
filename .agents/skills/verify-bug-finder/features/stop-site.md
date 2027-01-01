@@ -18,7 +18,7 @@
 ## Driving it with verify.py
 
 - `verify.py` executes `copy.cleanup()` in a `finally` block for every `run` and `paid` invocation, even if an exception or 600s timeout occurred.
-- Before cleanup, it copies `var/logs` and `var/runs` into `var/verify/<ts>/` and counts any files under `var/records` (`records_found` in `report.json`).
+- Before cleanup, it copies `var/logs`, `var/runs` and `var/records` into `var/verify/<ts>/` and counts any files under `var/records` (`records_found` in `report.json`).
 - After cleanup, it checks `copy.left_behind()` across containers, browser sandbox containers (`oneup.bug-finder`), networks, and volumes, recording `PASS` or `FAIL` for `nothing is left after the clean-up`.
 
 ## Gotchas

@@ -37,6 +37,8 @@ MINI_BUG_REPORT = "I clicked Join the waitlist and nothing happened."
 MINI_EXPECTED_FILE = "app.js"
 MINI_EXPECTED_FAILED_STEP = "join-dialog"
 NON_BUG_REPORT = "Hello, what is the weather today?"
+# Every copy gets its own customer folder, so a verify run never reads or writes ~/.config/bug-finder-customer.
+VERIFY_CUSTOMER = "verify-customer"
 
 IDENTITY_FILES = (
     "credential-config.json",
@@ -204,6 +206,62 @@ def count_records(folder: Path) -> int:
     if not records_dir.is_dir():
         return 0
     return sum(1 for item in records_dir.rglob("*") if item.is_file())
+
+
+def record_names(folder: Path) -> set[str]:
+    """Return the names of the saved records under <folder>/var/records."""
+    records_dir = folder / "var/records"
+    return {item.name for item in records_dir.glob("*.json")} if records_dir.is_dir() else set()
+
+
+def new_record(folder: Path, before: set[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """Return the one record saved since `before`, or why there is not exactly one."""
+    added = sorted(record_names(folder) - before)
+    if len(added) != 1:
+        return None, f"expected one new record in var/records, found {added}"
+    try:
+        parsed = json.loads((folder / "var/records" / added[0]).read_text(encoding="utf-8"))
+    except ValueError as exc:
+        return None, f"invalid record JSON: {exc}"
+    if not isinstance(parsed, dict):
+        return None, f"expected a JSON object, got {type(parsed).__name__}"
+    return parsed, None
+
+
+def evaluate_record(
+    record: dict[str, Any],
+    *,
+    ending: str,
+    steps: range,
+    has_files: bool,
+    run_id: str | None = None,
+) -> list[tuple[str, bool, object]]:
+    """Check one saved record: its version, customer, ending, numbered steps, token names and evidence files."""
+    finished = record.get("finished") or {}
+    kind = (finished.get("ending") or {}).get("kind")
+    saved_steps = finished.get("steps") or []
+    tokens = finished.get("tokens") or {}
+    files = record.get("files") or []
+    checks: list[tuple[str, bool, object]] = [
+        ("record has record_version 1", record.get("record_version") == 1, record.get("record_version")),
+        ("record names the verify customer", (record.get("place") or {}).get("customer") == VERIFY_CUSTOMER, record.get("place")),
+        (f"record ending is {ending}", kind == ending, kind or finished),
+        (f"record has {steps.start}-{steps.stop - 1} steps", len(saved_steps) in steps, len(saved_steps)),
+        (
+            "record steps are numbered from 1",
+            [step.get("sequence") for step in saved_steps] == list(range(1, len(saved_steps) + 1)),
+            [step.get("sequence") for step in saved_steps],
+        ),
+        ("record names each model with its provider", bool(tokens) and all(":" in name for name in tokens), sorted(tokens)),
+        (
+            "record lists evidence files" if has_files else "record lists no evidence files",
+            bool(files) == has_files,
+            [item.get("path") for item in files],
+        ),
+    ]
+    if run_id is not None:
+        checks.append(("record run_id matches the answer", record.get("run_id") == run_id, record.get("run_id")))
+    return checks
 
 
 def summarize_timings(
@@ -500,6 +558,9 @@ class Copy:
         self.tag = digest
         self.identity = base / f"{name}-identity"
         self.identity.mkdir()
+        self.customer = base / f"{name}-customer"
+        self.customer.mkdir()
+        (self.customer / "customer").write_text(f"{VERIFY_CUSTOMER}\n", encoding="utf-8")
 
         self.env = {
             k: v
@@ -507,6 +568,7 @@ class Copy:
             if not k.endswith("_API_KEY") and not k.startswith(("BF_", "COMPOSE_"))
         }
         self.env["BF_SITE_REPO"] = str(site_repo)
+        self.env["BF_CUSTOMER_DIR"] = str(self.customer)
         if paid:
             self.env["BF_IDENTITY_DIR"] = str(identity_dir())
         else:
@@ -666,7 +728,7 @@ def _new_evidence_dir(root: Path = ROOT) -> Path:
 
 
 def _copy_var_artifacts(copy: Copy, evidence: Path) -> None:
-    for subdir in ("logs", "runs"):
+    for subdir in ("logs", "runs", "records"):
         src = copy.folder / "var" / subdir
         if src.is_dir():
             shutil.copytree(src, evidence / subdir, dirs_exist_ok=True)
@@ -736,10 +798,13 @@ def _finish_events_capture(proc: subprocess.Popen[str], log_path: Path, project:
 def _website_image_tag(site_repo: Path, branch: str, copy_folder: Path | None = None) -> str | None:
     """Return the exact bug-finder-website:<tag> built for this copy, never a wildcard."""
     if copy_folder is not None:
-        current_site = copy_folder / "var/current-site"
+        current_site = copy_folder / "var/current-site.json"
         if current_site.is_file():
-            tag = current_site.read_text(encoding="utf-8").strip()
-            if tag and tag != "none":
+            try:
+                tag = json.loads(current_site.read_text(encoding="utf-8")).get("site_tag")
+            except (ValueError, AttributeError):
+                tag = None
+            if isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", tag):
                 return f"bug-finder-website:{tag}"
     done = subprocess.run(
         ["git", "-C", str(site_repo), "rev-parse", "--verify", "--short=12", f"{branch}^{{commit}}"],
@@ -776,6 +841,24 @@ def _git_is_dirty(root: Path = ROOT) -> bool:
     return bool(done.stdout.strip())
 
 
+def _check_record(
+    copy: Copy,
+    check: CheckFn,
+    before: set[str],
+    *,
+    prefix: str,
+    ending: str,
+    steps: range,
+    has_files: bool,
+    run_id: str | None = None,
+) -> None:
+    record, problem = new_record(copy.folder, before)
+    check(f"{prefix}run saved one record", record is not None, problem)
+    if record is not None:
+        for label, passed, detail in evaluate_record(record, ending=ending, steps=steps, has_files=has_files, run_id=run_id):
+            check(f"{prefix}{label}", passed, detail)
+
+
 def drive_free(
     copy: Copy,
     check: CheckFn,
@@ -803,6 +886,7 @@ def drive_free(
         prefix = f"[iter {idx}/{repeat}] " if repeat > 1 else ""
         iter_start = time.monotonic()
 
+        records_before = record_names(copy.folder)
         bug_start = time.monotonic()
         bug_done = copy.bf_run(MINI_BUG_REPORT, extra_env=run_env, timeout=300)
         bug_seconds = time.monotonic() - bug_start
@@ -819,6 +903,11 @@ def drive_free(
                 expected_failed_step=MINI_EXPECTED_FAILED_STEP,
             ):
                 check(f"{prefix}{label}", passed, detail)
+        _check_record(
+            copy, check, records_before, prefix=f"{prefix}planted-bug ",
+            ending="tested", steps=range(4, 5), has_files=True,
+            run_id=bug_payload.get("run_id") if bug_payload else None,
+        )
 
         bug_log = parse_log_path_from_stderr(bug_done.stderr)
         bug_usage = extract_usage_from_log(bug_log) if bug_log else extract_usage_from_logs(copy.folder / "var/logs")
@@ -827,6 +916,7 @@ def drive_free(
             last_usage = bug_usage
             (copy.evidence / "usage.json").write_text(json.dumps(bug_usage, indent=2) + "\n", encoding="utf-8")
 
+        records_before = record_names(copy.folder)
         non_bug_start = time.monotonic()
         non_bug_done = copy.bf_run(NON_BUG_REPORT, extra_env=run_env, timeout=300)
         non_bug_seconds = time.monotonic() - non_bug_start
@@ -839,6 +929,9 @@ def drive_free(
         if non_bug_payload is not None:
             for label, passed, detail in evaluate_non_bug_answer(non_bug_payload):
                 check(f"{prefix}{label}", passed, detail)
+        _check_record(
+            copy, check, records_before, prefix=f"{prefix}non-bug ", ending="stopped_after_reading", steps=range(1, 2), has_files=False
+        )
 
         iter_total = time.monotonic() - iter_start
         iterations.append(
@@ -878,6 +971,7 @@ def drive_paid(
     start_seconds = time.monotonic() - t1
 
     report_text = NON_BUG_REPORT if mode == "micro" else PAID_BUG_REPORT
+    records_before = record_names(copy.folder)
     run_start = time.monotonic()
     done: subprocess.CompletedProcess[str] | None = None
     timed_out = False
@@ -923,6 +1017,13 @@ def drive_paid(
             else:
                 for label, passed, detail in evaluate_bug_answer(payload, expected_file=PAID_EXPECTED_FILE):
                     check(label, passed, detail)
+        if mode == "micro":
+            _check_record(copy, check, records_before, prefix="", ending="stopped_after_reading", steps=range(1, 2), has_files=False)
+        else:
+            _check_record(
+                copy, check, records_before, prefix="", ending="tested", steps=range(4, 21), has_files=True,
+                run_id=payload.get("run_id") if payload else None,
+            )
 
     return {
         "timings": {

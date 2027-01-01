@@ -25,6 +25,7 @@ You need:
 - A Linux computer with Docker, at least 10 GB of free disk space, and a normal user with the ID 1000
 - A clone of the website's repository in `targets/oneup-landing`, with a [feature map](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/Feature-maps)
 - The certificate described in [Keys](#keys)
+- A customer name file at `~/.config/bug-finder-customer/customer`, or in the folder named by `BF_CUSTOMER_DIR`, holding one lowercase name made of letters, digits, `-` and `_`, such as `acme`. User ID 1000 must be able to read it
 
 ```bash
 ./bf build
@@ -47,6 +48,8 @@ On a computer with less than 16 GB of memory, [start fewer test sites](https://g
 | `null` | The problem was seen and suspected code was found. A checked quote is not proof of the cause |
 | Any other value | [How a run can end](https://github.com/wheresdiasd/bug-finder-orchestrator/wiki/How-it-works#how-a-run-can-end) explains it |
 | Not there | The report is not a bug, so the run stopped after step 1 |
+
+`./bf run` also saves one JSON record of the run in `var/records` and prints its path on stderr.
 
 <details>
 <summary><b>See a real answer</b></summary>

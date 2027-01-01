@@ -22,5 +22,6 @@ Stdout is a Stage 1 JSON object containing `proceed_to_stage2: false`, `status: 
 
 ## Gotchas
 
-- `./bf run` still checks `var/current-site` and `$BF_IDENTITY_DIR` before starting the `bug-finder` container, so `./bf start` must run first even for a non-bug report.
+- `./bf run` still checks `var/current-site.json`, `$BF_CUSTOMER_DIR/customer`, that `var/records` can be written, and `$BF_IDENTITY_DIR` before starting the `bug-finder` container, so `./bf start` must run first even for a non-bug report.
+- The run saves `var/records/<run ID>.json` with ending `stopped_after_reading`, 1 step and no evidence files. `verify.py` checks it.
 - Output shape differs from a Stage 2 run: the top-level JSON has `summary`, `proceed_to_stage2`, and `status`, with no `stage1` or `stage2` wrapper.

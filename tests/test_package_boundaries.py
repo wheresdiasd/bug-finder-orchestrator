@@ -1,8 +1,9 @@
-"""Dependencies go one way: the orchestrator uses the sandbox, never the reverse."""
+"""Dependencies go one way: the records use the orchestrator, which uses the sandbox, never the reverse."""
 
 from __future__ import annotations
 
 import ast
+import json
 import importlib.util
 import subprocess
 import sys
@@ -13,7 +14,10 @@ import pytest
 ROOT = Path(__file__).parent.parent
 SANDBOX_FILES = sorted((ROOT / "src" / "sandbox").glob("*.py"))
 SANDBOX_MODULES = ["src.sandbox" if f.stem == "__init__" else f"src.sandbox.{f.stem}" for f in SANDBOX_FILES]
-FORBIDDEN = "src.orchestrator"
+FORBIDDEN = ("src.orchestrator", "src.records")
+ORCHESTRATOR_FILES = sorted((ROOT / "src" / "orchestrator").rglob("*.py"))
+# The bug finder hands over a FinishedRun. Only the recorder may decide what is saved, or that there was no answer.
+RECORDS = "src.records"
 # The runner image holds Python and these files only: no installed package and no other part of src.
 RUNNER_FILES = ["launch.py", "runner_service.py"]
 RUNNER_CLIENT = "runner_client.py"
@@ -29,30 +33,45 @@ IMPORT_CODE = (
 )
 
 
-def _imported_names(source: str) -> set[str]:
+def _imported_names(source: str, package: str = "sandbox") -> set[str]:
     """Every module named by an import statement, at any depth, as an absolute dotted name."""
     found: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            # A relative import inside src/sandbox resolves against the src package.
+            # A relative import inside src/<package> resolves against the src package.
             base = node.module or ""
             if node.level:
-                base = ".".join(["src", "sandbox"][: 3 - node.level] + ([base] if base else []))
+                base = ".".join(["src", package][: 3 - node.level] + ([base] if base else []))
             found.add(base)
             found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
 
 
-def _is_forbidden(name: str) -> bool:
-    return name == FORBIDDEN or name.startswith(FORBIDDEN + ".")
+def _is_forbidden(name: str, forbidden: tuple[str, ...] = FORBIDDEN) -> bool:
+    return any(name == root or name.startswith(root + ".") for root in forbidden)
 
 
 @pytest.mark.parametrize("path", SANDBOX_FILES, ids=lambda p: p.name)
 def test_sandbox_never_imports_the_orchestrator(path: Path) -> None:
     bad = sorted(name for name in _imported_names(path.read_text(encoding="utf-8")) if _is_forbidden(name))
-    assert not bad, f"{path.name} imports {bad}; the sandbox must not depend on the orchestrator."
+    assert not bad, f"{path.name} imports {bad}; the sandbox must not depend on the orchestrator or the records."
+
+
+@pytest.mark.parametrize("path", ORCHESTRATOR_FILES, ids=lambda p: p.name)
+def test_the_orchestrator_never_imports_the_records(path: Path) -> None:
+    names = _imported_names(path.read_text(encoding="utf-8"), "orchestrator")
+    bad = sorted(name for name in names if _is_forbidden(name, (RECORDS,)))
+    assert not bad, f"{path.name} imports {bad}; the bug finder must not depend on the recorder."
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import src.records", "from src.records.record import NoAnswer", "from ..records import save", "from src import records"],
+)
+def test_the_records_import_check_catches_every_form(source: str) -> None:
+    assert any(_is_forbidden(name, (RECORDS,)) for name in _imported_names(source, "orchestrator"))
 
 
 @pytest.mark.parametrize(
@@ -119,3 +138,27 @@ def test_the_runner_and_its_client_need_only_the_standard_library(name: str) -> 
 def test_the_runner_image_copies_the_files_the_runner_imports() -> None:
     copied = (ROOT / "docker" / "runner" / "Dockerfile").read_text(encoding="utf-8")
     assert all(f"src/sandbox/{name}" in copied for name in RUNNER_FILES)
+
+
+# The recorder starts once per run, in a container with one CPU. These are slow to load and it uses none of them.
+RECORDER_NEVER_LOADS = ("deepagents", "langchain", "langchain_core", "langgraph", "google.auth", "google.oauth2")
+LOADED_CODE = "import json, sys\nimport src.records.save\nprint(json.dumps(sorted(sys.modules)))\n"
+
+
+def test_the_recorder_loads_no_model_or_google_code() -> None:
+    done = subprocess.run([sys.executable, "-c", LOADED_CODE], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = json.loads(done.stdout)
+    heavy = sorted(name for name in loaded if _is_forbidden(name, RECORDER_NEVER_LOADS))
+    assert not heavy, f"import src.records.save loads {heavy[:10]}; keep the recorder off the bug finder's model code."
+    # Trace redaction is still set up first, by the package.
+    assert "src.orchestrator.tracing" in loaded
+
+
+def test_the_orchestrator_package_still_gives_its_names() -> None:
+    import src.orchestrator as orchestrator
+
+    for name in orchestrator.__all__:
+        assert getattr(orchestrator, name) is not None
+    with pytest.raises(AttributeError):
+        _ = orchestrator.not_a_name

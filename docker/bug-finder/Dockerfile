@@ -13,4 +13,7 @@ COPY --from=build /app/pyproject.toml /app/uv.lock /app/
 COPY src /app/src
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 USER 1000:1000
+# Last, so a new commit rebuilds only this layer. A saved record names the code that made it.
+ARG BF_COMMIT=unknown
+ENV BF_COMMIT=${BF_COMMIT}
 ENTRYPOINT ["python", "-m", "src.orchestrator.cli"]
