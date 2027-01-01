@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 from src.orchestrator.stage2_schemas import CheckPlan, Step, StepAction, WayIn
 from src.sandbox.script_validator import ValidatedScript
 
 # The runner accepts 10 tests per run, and a plan may be corrected once.
 MAX_WAYS_IN = 5
-CHECKS = frozenset(
-    {StepAction.SEE, StepAction.NOT_SEE, StepAction.TEXT, StepAction.ADDRESS, StepAction.ATTRIBUTE}
-)
-_NAME_OPTIONAL = frozenset({StepAction.PRESS, StepAction.ADDRESS})
-_NO_VALUE = frozenset({StepAction.CLICK, StepAction.SEE, StepAction.NOT_SEE})
 _CHECK_TIMEOUT_MS = 10_000
 
 # Hydration and first requests must finish, or a click on a ready-looking button is lost.
@@ -34,18 +30,44 @@ def repro(page, target_url):
 """
 
 
+class ActionRule(NamedTuple):
+    """What a step with this action is and needs."""
+
+    is_check: bool
+    needs_name: bool
+    needs_value: bool
+
+
+def rule_for(action: StepAction) -> ActionRule:
+    """Return the rule of one action. mypy reports a missing return here when a new action has no rule."""
+    match action:
+        case StepAction.CLICK:
+            return ActionRule(is_check=False, needs_name=True, needs_value=False)
+        case StepAction.TYPE | StepAction.CHOOSE:
+            return ActionRule(is_check=False, needs_name=True, needs_value=True)
+        case StepAction.PRESS:
+            return ActionRule(is_check=False, needs_name=False, needs_value=True)
+        case StepAction.SEE | StepAction.NOT_SEE:
+            return ActionRule(is_check=True, needs_name=True, needs_value=False)
+        case StepAction.TEXT | StepAction.ATTRIBUTE:
+            return ActionRule(is_check=True, needs_name=True, needs_value=True)
+        case StepAction.ADDRESS:
+            return ActionRule(is_check=True, needs_name=False, needs_value=True)
+
+
 def names_in(feature_map: str) -> set[str]:
     """Return every element name the feature map gives in backticks."""
     return {name for name in re.findall(r"`([^`\n]+)`", feature_map) if re.fullmatch(r"#?[\w-]+", name)}
 
 
 def _step_problem(step: Step, known: set[str]) -> str | None:
+    rule = rule_for(step.action)
     if step.name:
         if step.name not in known:
             return f"'{step.name}' is not an element name in the feature map"
-    elif step.action not in _NAME_OPTIONAL:
+    elif rule.needs_name:
         return f"'{step.action.value}' needs an element name"
-    if not step.value and step.action not in _NO_VALUE:
+    if not step.value and rule.needs_value:
         return f"'{step.action.value}' needs a value"
     if step.action == StepAction.ATTRIBUTE and "=" not in step.value:
         return "'attribute' needs a value such as aria-expanded=true"
@@ -64,7 +86,7 @@ def plan_problem(plan: CheckPlan, feature_map: str) -> str | None:
         steps = way.steps + plan.then
         if not way.route.startswith("/") or way.route.startswith("//"):
             problems.append(f"route '{way.route}' must be a path on this site")
-        if not steps or steps[-1].action not in CHECKS:
+        if not steps or not rule_for(steps[-1].action).is_check:
             problems.append(f"'{way.label}' must end with a check")
         problems.extend(p for step in steps if (p := _step_problem(step, known)))
     return "; ".join(dict.fromkeys(problems)) or None

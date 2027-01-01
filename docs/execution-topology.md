@@ -6,11 +6,7 @@ A browser test goes from an AI's plan, to a Python file, to a locked-down browse
 
 A browser test passes through three containers, and it tests a fourth: one copy of the website.
 
-| Container | Has | Does not have |
-|---|---|---|
-| `bug-finder` | The keys and the internet. It reads the run folders | Docker. It cannot write to the run folders |
-| `runner` | Docker, and write access to the run folders | Keys, or any network |
-| Browser sandbox | A browser, and the network of one website copy | Keys, the internet, or Docker |
+[Trust Boundaries](vps-sandbox-design.md#1-trust-boundaries) lists what each one can reach.
 
 `compose.yaml` starts `bug-finder`, `runner` and the website copies (5 by default, set by `BF_COPIES`). A website copy has no network of its own. The runner starts a new browser sandbox for every test and removes it when the test ends. Each test gets its own attempt folder, which holds the Python file and the results. In `compose.yaml` the sandbox image is the `sandbox` service, built from `docker/playwright-sandbox/Dockerfile`.
 
@@ -97,13 +93,7 @@ A name that starts with `#` becomes `page.locator('#total')`. Any other name bec
 
 `_code()` puts every name and value through `repr()`, which writes it as a quoted Python string. Python reads it as text and never runs it. For example, the value `x'); import os; ('` becomes `"x'); import os; ('"` in the script. The header puts the route through `repr()` too.
 
-Last, `write_script()` wraps the text in a `ValidatedScript` from [script_validator.py](../src/sandbox/script_validator.py). A `ValidatedScript` is a Python string that checks itself when it is created. It calls `validate_repro_script()`, which reads the code without running it. It raises `InvalidScriptError` when the code has any of these:
-
-- A syntax error, or no `def repro(page, target_url)`.
-- An import from outside `playwright`, `re`, `urllib` and `__future__`.
-- `assert`, `raise`, a `while` loop, or any other function or class.
-- A call to `eval`, `exec`, `compile`, `open`, `__import__`, `input` or `breakpoint`.
-- A call to `.sleep()` or `.wait_for_timeout()`.
+Last, `write_script()` wraps the text in a `ValidatedScript` from [script_validator.py](../src/sandbox/script_validator.py). A `ValidatedScript` is a Python string that checks itself when it is created. It calls `validate_repro_script()`, which reads the code without running it. It raises `InvalidScriptError` when the code uses something that is not allowed. [Core Modules](vps-sandbox-design.md#2-core-modules) lists what that is.
 
 `write_script()` also returns the line number of the first step. `_sort_result()` uses it later to name the step that failed.
 
@@ -232,14 +222,7 @@ The image holds one program, [container_entry.py](../src/sandbox/container_entry
 5. When a step fails, it saves a screenshot and what the page showed.
 6. It always writes `result.json`, and exits with the code that the file names.
 
-| What happened | Exit code | Outcome |
-|---|---|---|
-| Every step and check passed | `0` | `passed` |
-| An `expect(...)` check failed | `1` | `assertion_failed` |
-| Another error, such as a click that timed out or two elements with one name | `2` | `script_error` |
-| Chromium did not start, or the page could not be reached | `3` | `env_error` |
-
-Exit code `4` means `setup_blocked`, but `container_entry.py` never returns it. `bug-finder` gives that outcome later.
+[The exit codes](vps-sandbox-design.md#4-exit-code-and-outcome-contract) say what happened, from `0` when every step passed to `3` when the page could not be reached.
 
 A failed attempt leaves this folder:
 
@@ -301,12 +284,7 @@ Then `_sort_result()` in `reproduce.py` finds the failed step. It subtracts the 
 
 Last, `RunResult` in [gates.py](../src/orchestrator/gates.py) picks the result that decides the run. It prefers `assertion_failed`, then `setup_blocked`, then any other failure.
 
-| Outcome that decides the run | What happens next |
-|---|---|
-| `passed` | The run stops with `problem_not_seen` |
-| `setup_blocked` | The run stops with `setup_problem` |
-| `script_error` or `env_error` | The run stops with `could_not_test` |
-| `assertion_failed` | An AI gives an opinion on whether the failed step is the reported bug |
+If that is `assertion_failed`, an AI gives an opinion on whether the failed step is the reported bug. Every other outcome stops the run. [Why a run stops](contracts.md#why-a-run-stops) shows each reason.
 
 ## Why the script check has a gap
 
@@ -346,22 +324,9 @@ If other Python ever reached `repro.py`, the container limits would still hold. 
 - Call any port on the website copy, because the sandbox shares its network.
 - Lock its own result files, for example with `chmod 000`, so `bug-finder` reads nothing and the test ends as `env_error`.
 
-It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's. For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#6-known-boundary-gaps-and-hardening-direction).
+It could not reach the internet, the keys or the computer it runs on. It runs as a normal user with no capabilities and a read-only filesystem, and its only network is one website copy's. For the separate host-level risks around `runner` holding `/var/run/docker.sock` and containers sharing host UID 1000, see [Known Boundary Gaps and Hardening Direction](vps-sandbox-design.md#5-known-boundary-gaps-and-hardening-direction).
 
 There are two ways to close the gap:
 
 1. Stop running Python. Send the step plan as JSON, and let a small fixed program in the sandbox do the steps. Then there is no script to check.
 2. Keep `repro.py`, and run the check again in the runner and in `container_entry.py` before `exec_module()`. Replace the list of banned code with a list of the exact lines that `_code()` can write.
-
-## Files in order
-
-| Part | What happens | Files |
-|---|---|---|
-| Plan | The AI lists steps. Code checks them | [stage2_schemas.py](../src/orchestrator/stage2_schemas.py), [reproduce.py](../src/orchestrator/reproduce.py), [page_steps.py](../src/orchestrator/page_steps.py) |
-| Write | Code writes and checks `repro.py` | [page_steps.py](../src/orchestrator/page_steps.py), [script_validator.py](../src/sandbox/script_validator.py) |
-| Send | One JSON line over the runner's socket | [docker_runner.py](../src/sandbox/docker_runner.py), [runner_client.py](../src/sandbox/runner_client.py), [runner_service.py](../src/sandbox/runner_service.py) |
-| Run | A locked-down browser joins one website copy | [launch.py](../src/sandbox/launch.py), [container_entry.py](../src/sandbox/container_entry.py) |
-| Record | Code reads the files and decides the outcome | [docker_runner.py](../src/sandbox/docker_runner.py), [safe_results.py](../src/sandbox/safe_results.py), [failure_sorting.py](../src/orchestrator/failure_sorting.py), [gates.py](../src/orchestrator/gates.py) |
-| Contracts | Every type handed from one part to the next | [contracts.md](contracts.md) |
-| Containers | Services, folders and the socket | [compose.yaml](../compose.yaml), [runner image](../docker/runner/Dockerfile), [sandbox image](../docker/playwright-sandbox/Dockerfile), [website image](../docker/website/Dockerfile) |
-| Limits | Every Docker flag, timeout and exit code | [vps-sandbox-design.md](vps-sandbox-design.md) |

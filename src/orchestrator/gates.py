@@ -14,9 +14,6 @@ from src.orchestrator.schemas import ReportSummary, RunStatus, StageName
 from src.orchestrator.stage2_schemas import Attempt, FailureOpinion, ProblemMatch, QuoteCheckedCode, StageFailure, TriageTag
 from src.sandbox.results import AttemptOutcome
 
-CODE_BUG_TAGS = frozenset({TriageTag.UI_FUNCTIONAL, TriageTag.DATA_STATE})
-# A missing server, setting or outside service needs a person to fix the setup, not the code.
-SETUP_TAGS = frozenset({TriageTag.CONFIG_ENV, TriageTag.INFRA_DEPENDENCY})
 NoBugReason = Literal[
     "nothing_was_run",
     "problem_not_seen",
@@ -47,6 +44,18 @@ def _stage_error_reason(stage: StageName) -> StopReason:
             return "reproduce_failed"
         case StageName.CLASSIFY:
             return "classify_failed"
+
+
+def _what_to_fix(tag: TriageTag) -> Literal["code", "setup", "neither"]:
+    # mypy reports a missing return here when a new tag has no answer.
+    match tag:
+        case TriageTag.UI_FUNCTIONAL | TriageTag.DATA_STATE:
+            return "code"
+        case TriageTag.CONFIG_ENV | TriageTag.INFRA_DEPENDENCY:
+            # A missing server, setting or outside service needs a person to fix the setup, not the code.
+            return "setup"
+        case TriageTag.OTHER:
+            return "neither"
 
 
 class _GateResult(BaseModel):
@@ -175,11 +184,11 @@ class RunResult(_GateResult):
             return "could_not_test"
         if self.opinion is None:
             return "not_judged"
-        if self.opinion.triage_tag in SETUP_TAGS:
+        if _what_to_fix(self.opinion.triage_tag) == "setup":
             return "setup_problem"
         if self.opinion.problem_match != ProblemMatch.SAME_PROBLEM:
             return "different_problem"
-        if self.opinion.triage_tag not in CODE_BUG_TAGS:
+        if _what_to_fix(self.opinion.triage_tag) != "code":
             return "not_a_code_bug"
         return None
 
