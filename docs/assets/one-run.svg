@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 262" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 262" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
   <title id="t">One run, step by step</title>
-  <desc id="d">Five steps: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, find the suspected code.</desc>
+  <desc id="d">Six steps: read the bug report, plan the page steps, try them on the test site, give an opinion on the failed step, find the suspected code, save the record.</desc>
   <defs>
     <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" fill="#7d8590"/></marker>
   </defs>
@@ -46,9 +46,19 @@
   <text x="734" y="108" fill="#fff" font-size="17" font-weight="700">Find the</text>
   <text x="734" y="129" fill="#fff" font-size="17" font-weight="700">suspected code</text>
   <text x="734" y="158" fill="#fff" font-size="12">Code checks quotes</text>
+  <path d="M882 114H899" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
   <path d="M800 178V213" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
   <rect x="726" y="216" width="148" height="28" rx="14" fill="#2f855a"/>
   <text x="800" y="235" fill="#fff" font-size="13" font-weight="600" text-anchor="middle">Suspected lines</text>
+  <rect x="900" y="52" width="160" height="124" rx="12" fill="#475569"/>
+  <text x="914" y="78" fill="#fff" font-size="15" font-weight="700">6</text>
+  <text x="1046" y="77" fill="#fff" font-size="11" font-weight="700" letter-spacing="1" text-anchor="end">RECORDER</text>
+  <text x="914" y="108" fill="#fff" font-size="17" font-weight="700">Save the</text>
+  <text x="914" y="129" fill="#fff" font-size="17" font-weight="700">record</text>
+  <text x="914" y="158" fill="#fff" font-size="12">Every run, even stops</text>
+  <path d="M980 178V213" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="906" y="216" width="148" height="28" rx="14" fill="#2f855a"/>
+  <text x="980" y="235" fill="#fff" font-size="13" font-weight="600" text-anchor="middle">var/records/*.json</text>
   <path d="M620 50V28Q620 16 608 16H272Q260 16 260 28V49" fill="none" stroke="#7d8590" stroke-width="2" marker-end="url(#a)"/>
   <rect x="305" y="2" width="270" height="28" rx="14" fill="#475569"/>
   <text x="440" y="21" fill="#fff" font-size="13" font-weight="600" text-anchor="middle">Not the reported bug: plan again, once</text>

@@ -1,6 +1,6 @@
 # Container Sandbox Design
 
-<!-- Not in our code: NetworkMode, HostConfig, SO_PEERCRED, userns_mode, run_sandbox, BF_REQUIRE_USERNS -->
+<!-- Not in our code: NetworkMode, HostConfig, SO_PEERCRED, userns_mode, run_sandbox, BF_REQUIRE_USERNS, PostgreSQL -->
 
 This document describes how the Bug Finder Orchestrator runs untrusted browser checks inside disposable Playwright Docker containers, what each container can reach today, and where the remaining host isolation gaps sit. For the step-by-step flow from a bug report to a `BrowserRecord`, see [execution-topology.md](execution-topology.md).
 
@@ -11,16 +11,22 @@ The orchestrator never runs Playwright scripts directly on the host or in its ow
 | Container | Effective UID:GID today | Extra groups | Network | Key mounts and access |
 | --- | --- | --- | --- | --- |
 | `bug-finder` | `1000:1000` (`${BF_UID}:${BF_GID}`) | None | Outbound internet | `/run/identity:ro`, `BF_RUNS_DIR:ro`, `/repo:ro`, `runner-socket:ro`; no Docker access |
+| `recorder` | `1000:1000` (`${BF_UID}:${BF_GID}`) | None | `none` | `BF_RECORDS_DIR:rw`, `BF_RUNS_DIR:ro`; read-only root, `512m` memory, `128` PIDs, no keys, no Docker access |
 | `runner` | `1000:1000` (`${BF_UID}:${BF_GID}`) | `${BF_DOCKER_GID}` | `none` | `/var/run/docker.sock`, `BF_RUNS_DIR:rw`, `runner-socket:rw`; no keys |
 | `website` (5 copies by default) | `1000:1000` (`USER node` from `node:22-slim`) | None | `none` | No host mounts; serves `127.0.0.1:5173` inside its own network namespace |
 | Browser `sandbox` (per attempt) | `1000:1000` (`launch.py` default, overriding `USER pwuser`) | None | `container:<website>` (or `none`) | `<attempt_dir>:/work:rw`; no keys, no internet, no Docker |
 
 - **`bug-finder` container ([compose.yaml](../compose.yaml)):** Holds the Google identity certificate read-only at `/run/identity`, loads keys into memory via [keys.py](../src/orchestrator/keys.py), and calls model APIs and LangSmith. It has no Docker access and mounts every folder read-only.
+- **`recorder` container ([compose.yaml](../compose.yaml), [save.py](../src/records/save.py)):** Reuses the `bug-finder` image under profile `record` with entrypoint `python -m src.records.save`. It runs read-only and non-root (`${BF_UID}:${BF_GID}`) with `network_mode: none`, `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit: 512m`, `pids_limit: 128`, `tmpfs` at `/tmp` (`64m`), no keys, no environment variables, and no Docker socket. It mounts only `BF_RECORDS_DIR:rw` and `BF_RUNS_DIR:ro`, validates the single `FinishedRun` JSON line piped from `bug-finder`, hashes plain evidence files with `O_NOFOLLOW` and `O_NONBLOCK`, and writes `var/records/<run_id>.json` atomically without overwriting existing files.
 - **`runner` container ([runner_service.py](../src/sandbox/runner_service.py)):** The only container with `/var/run/docker.sock` and the `docker:29-cli` binary ([docker/runner/Dockerfile](../docker/runner/Dockerfile)). It has no keys and `network_mode: none`. It validates requests on a private Unix socket (`BF_RUNNER_SOCKET`), derives attempt paths from validated `run_id` and `attempt` numbers, enforces disk and output caps (`500 MiB`, `2000` files, `10 GiB` minimum free space), restarts one website copy per attempt, and cleans up leftover containers labeled `oneup.bug-finder=<website>`.
 - **`website` container ([docker/website/Dockerfile](../docker/website/Dockerfile)):** Runs the tested site with `network_mode: none`, `cap_drop: [ALL]`, and `no-new-privileges:true`, with no host volume mounts.
 - **Browser `sandbox` container ([docker/playwright-sandbox/Dockerfile](../docker/playwright-sandbox/Dockerfile)):** Runs one attempt against a single isolated test site (`--network container:<website>`) or an explicit `PLAYWRIGHT_DOCKER_NETWORK`, never `--network=host`. Without a chosen network, [launch.py](../src/sandbox/launch.py) passes `--network none`.
 
-[test_protections.py](../tests/test_protections.py) pins the split so no service has both `BF_IDENTITY_DIR` and `/var/run/docker.sock`, every service drops all capabilities with `no-new-privileges:true`, `bug-finder` mounts only `:ro` volumes, and `runner`, `website`, and `sandbox` use `network_mode: none`.
+[test_protections.py](../tests/test_protections.py) pins the split so no service has both `BF_IDENTITY_DIR` and `/var/run/docker.sock`, every service drops all capabilities with `no-new-privileges:true`, `bug-finder` mounts only `:ro` volumes, `recorder` has no keys, no network, no Docker socket, `512m` / `128` PIDs, and mounts only `BF_RECORDS_DIR:rw` and `BF_RUNS_DIR:ro`, and `runner`, `website`, `sandbox`, and `recorder` use `network_mode: none`.
+
+### Separate database boundary (`wheresdiasd/bug-finder-database`)
+
+`bug-finder-orchestrator` never talks to a database and holds no database credentials, migrations, or `psycopg` dependency. Its output boundary is the immutable `RunRecord` v1 file in `var/records/<run_id>.json`. The separate private repository `wheresdiasd/bug-finder-database` reads those `var/records/` files and writes them to Neon PostgreSQL using its own Google Secret Manager certificate identity (`bug-finder-database`, separate from `bug-finder`). That keeps AI API keys and Docker access out of the database uploader, and keeps Neon credentials out of `bug-finder` and `recorder`. See [customer-data.md](customer-data.md).
 
 ## 2. Core Modules
 

@@ -10,7 +10,7 @@ Pick your change, then follow its table. **Nothing** in the last column means th
 | Add a field to the result | [Result](#add-a-field-to-the-result) |
 | Add a step action | [Step action](#add-a-step-action) |
 | Add a stop reason | [Stop reason](#add-a-stop-reason) |
-| Rename a printed key, or change a triage tag, a stage or a run ID | [Smaller changes](#smaller-changes) |
+| Change `RunRecord`, `FinishedRun`, a printed key, a triage tag, a stage or a run ID | [Smaller changes](#smaller-changes) |
 | Add or edit a prompt | [Prompt](#add-or-edit-a-prompt) |
 | Prove that mypy catches a mistake | [Type case](#add-a-type-case) |
 | Silence mypy | [Exemption](#when-mypy-complains) |
@@ -104,9 +104,12 @@ Steps 2 to 4 are only for a field without a default.
 |---|---|---|
 | `TriageTag` | `_what_to_fix`, in `gates.py` | mypy: `return` |
 | `StageName` | `_stage_error_reason` and `_stage_tier` | mypy: `return` |
+| `Ending` | `outcome_for_db` in `record.py` and `_answer_text` in `save.py` | mypy: `return` |
+| `RunRecord` or `FinishedRun` (`record_version = 1`) | Diagrams in [contracts.md](contracts.md#what-a-run-saves) | A test |
+| `RunRecord` or `FinishedRun` (`record_version = 1`) | Frozen v1 fixtures in the separate private repository `wheresdiasd/bug-finder-database` (bump `record_version` for breaking changes) | **Nothing** |
 | The name of a printed key | The answer types in [checks.py](../prompt_checks/checks.py) | A test |
 | The name of a printed key | The README example and the wiki | **Nothing** |
-| The form of a run ID | `state.py` and `RUN_ID_RE` | **Nothing** |
+| The form of a run ID | `state.py`, `RUN_ID_RE` and `bf` | **Nothing** |
 
 ## Add or edit a prompt
 

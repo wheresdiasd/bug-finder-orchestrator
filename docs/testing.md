@@ -31,6 +31,28 @@ The tests are free, take about a minute, and run on every pull request. Model ca
 - Browser example: a real browser types `SAVE20` in the [demo shop](#demo-shop). The total must become $80 but doesn't, so the failure must be saved with a screenshot and the server error.
 - Docker example: two bug finders run on one computer and one stops. The other one's check must keep running.
 
+**Local run-record tests** (`tests/test_records_local.py`) check the full persistence boundary without Docker or paid AI calls:
+
+- `stdout_for_one_answer()` isolating stray Python `print`, raw fd 1 writes, and child stdout to stderr while emitting one `FinishedRun` line (`--emit-finished-run`).
+- `save.py` rejecting malformed, oversized (`MAX_RECORD_BYTES`), duplicate-key, wrong-`run_id`, and unstorable lines as `NoAnswer`, skipping symlinks and FIFOs in `list_files()`, and writing `<run_id>.json` atomically via `<run_id>.part` without overwriting existing records.
+- `outcome_for_db()` covering every ending kind (`stopped_after_reading`, `tested`, `crashed`, `no_answer`).
+- `./bf start` and `./bf run` handling `var/current-site.json`, `$BF_CUSTOMER_DIR/customer`, recorder exit codes (`0`, `2`, `3`), and the 4 MiB output cap.
+
+## End-to-end containerized verification
+
+`.agents/skills/verify-bug-finder/scripts/verify.py` drives the real `./bf` CLI and Docker Compose stack (`bug-finder`, `recorder`, `runner`, `website`, `sandbox`) in an isolated temporary copy of the repository under `var/verify/<ts>/`, using its own `BF_CUSTOMER_DIR` (`verify-customer`), and checks for zero leftover Docker containers, networks, volumes, or temp images after cleanup.
+
+| Mode | Command | Cost | What it checks |
+| --- | --- | --- | --- |
+| Prerequisites | `python3 .agents/skills/verify-bug-finder/scripts/verify.py doctor` | Free | Docker, UID 1000, `openssl`, fixtures, memory, and disk (add `--paid` to also check `$BF_IDENTITY_DIR` and the website branch) |
+| Free end-to-end | `python3 .agents/skills/verify-bug-finder/scripts/verify.py run` | Free | Runs planted bug + non-bug against `fixtures/mini-site/` using `scripted_ai.py` and a throwaway self-signed cert; checks answers, saved `var/records/<run_id>.json`, and clean teardown |
+| Negative control | `python3 .agents/skills/verify-bug-finder/scripts/verify.py run --break-plan` | Free | Sets `BF_SCRIPTED_BREAK_PLAN=1` so the scripted plan misses the planted bug; expects exit `1` with `negative_control_verified: true` (fails only the 3 bug checks with `problem_not_seen`; unexpected pass or failure exits `2`) |
+| Repeat timing | `python3 .agents/skills/verify-bug-finder/scripts/verify.py run --repeat 3` | Free | Repeats the free pair `N` times and reports median, min, max, spread, and observed limiter |
+| Paid micro | `python3 .agents/skills/verify-bug-finder/scripts/verify.py paid --mode micro` | ~$0.001 | Opt-in live Stage 1 check on a non-bug report with real `$BF_IDENTITY_DIR` credentials |
+| Paid full | `python3 .agents/skills/verify-bug-finder/scripts/verify.py paid --mode full` | ~$0.06 | Opt-in live Stage 1 + Stage 2 check against `test/waitlist-header-click` with real `$BF_IDENTITY_DIR`, printing per-model tokens and USD cost |
+
+Free mode exercises every container boundary and record check while skipping real AI provider API calls and real Google Secret Manager credentials. Every `run` and `paid` invocation keeps its evidence (`report.json`, answers, `usage.json`, `logs/`, `runs/`, `records/`, and `docker-events.log`) in `var/verify/<ts>/`.
+
 ## Scoring the AI
 
 Here we ask the real AI questions we already know the answers to, and count how many it gets right. This costs money, so we start it by hand. One wrong answer can be bad luck, so compare several runs.
@@ -54,7 +76,7 @@ An AI coding agent can run these for you:
 - [`verify-docs-sync`](../.agents/skills/verify-docs-sync/SKILL.md) finds broken links in every page, and names that are not in the code. The tests run it too.
 - [`verify-model-presets`](../.agents/skills/verify-model-presets/SKILL.md) finds AI model names that are wrong or retired. The tests run it too.
 - [`verify-playwright-alignment`](../.agents/skills/verify-playwright-alignment/SKILL.md) makes sure the browser and the code that drives it have matching versions.
-- [`verify-bug-finder`](../.agents/skills/verify-bug-finder/SKILL.md) drives the containerized bug finder end to end in free scripted mode or opt-in paid mode, saves evidence, and checks for leftover Docker resources.
+- [`verify-bug-finder`](../.agents/skills/verify-bug-finder/SKILL.md) drives the containerized bug finder end to end via `.agents/skills/verify-bug-finder/scripts/verify.py` (see [End-to-end containerized verification](#end-to-end-containerized-verification)).
 - [`container-prompt-eval`](../.agents/skills/container-prompt-eval/SKILL.md) repeats the prompt checks to show how much the AI's answers vary. It costs money.
 - [`pr-human-review`](../.claude/skills/pr-human-review/SKILL.md) lists the risky changes in a pull request that a person should look at.
 

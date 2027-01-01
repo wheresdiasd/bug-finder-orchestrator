@@ -12,9 +12,14 @@ The languages, libraries and models that the bug finder uses, and the settings t
 | Schemas and gates | Pydantic v2 (`with_structured_output`, computed fields) | Inside orchestrator process | `src/orchestrator/schemas.py`, `stage2_schemas.py`, `gates.py` |
 | Codebase retrieval | `feature_map.md` + `deepagents` `FilesystemMiddleware` | Read-only virtual filesystem | `src/orchestrator/repo_agent.py` (no vector DB) |
 | Browser verification | Playwright + Chromium in disposable Docker containers | Per-attempt sandbox container | `docker/playwright-sandbox/Dockerfile`, [vps-sandbox-design.md](vps-sandbox-design.md) |
+| Run records | Python stdlib + Pydantic (`RunRecord` v1 JSON) | `recorder` container (`network_mode: none`, no keys) | `src/records/save.py`, `src/records/record.py`, [customer-data.md](customer-data.md) |
 | Secrets | Google Secret Manager (`google-auth[requests]`) or `.env` (`python-dotenv`) | Loaded into memory at startup | `src/orchestrator/keys.py`, [Keys](../README.md#keys) |
 | Tracing and logs | LangSmith (`@traceable`) + redacted append-only JSONL | Outside sandbox containers | `src/orchestrator/event_logger.py`, `redaction.py` |
 | Dev and checks | `pytest`, `ruff`, `mypy` (strict, with the pydantic plugin), `pip-audit`, `pyyaml`, `playwright` | Local dev and CI | `[dependency-groups]` and `[tool.mypy]` in `pyproject.toml` |
+
+<!-- Not in our code: PostgreSQL -->
+
+**Database persistence is outside this repository.** `bug-finder-orchestrator` stops at writing immutable `RunRecord` v1 files in `var/records/<run_id>.json`. Neon PostgreSQL persistence, database migrations, `psycopg`, and Google Secret Manager database credentials live in the separate private repository `wheresdiasd/bug-finder-database`. See [customer-data.md](customer-data.md).
 
 ## Model hosting and routing
 
