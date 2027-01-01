@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from deepagents import DeepAgentState, FilesystemPermission, FsToolName
 from deepagents.backends import FilesystemBackend, StateBackend
+from deepagents.backends.utils import validate_path
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.summarization import SummarizationMiddleware
@@ -18,6 +19,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelRefusalMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
+import wcmatch.glob as wcglob
 
 if TYPE_CHECKING:
     from langchain.agents.middleware import InputAgentState
@@ -40,6 +42,30 @@ DENIED_PATHS = [
     "/node_modules/**", "/**/node_modules/**",
     "/.git/**", "/**/.git/**",
 ]
+_DENIED_PATH_FLAGS: int = wcglob.GLOBSTAR | wcglob.DOTGLOB | wcglob.BRACE
+
+
+def _is_denied_repo_path(virtual_path: str) -> bool:
+    """Return True when virtual_path matches any DENIED_PATHS rule using Deep Agents glob flags."""
+    return any(wcglob.globmatch(virtual_path, pattern, flags=_DENIED_PATH_FLAGS) for pattern in DENIED_PATHS)
+
+
+def resolve_repo_file(root: Path, file_path: str) -> Path | None:
+    """Return resolved regular file inside root if neither requested nor target path matches DENIED_PATHS."""
+    try:
+        requested = "/" + validate_path(file_path).lstrip("/")
+        if _is_denied_repo_path(requested):
+            return None
+        resolved_root = root.resolve()
+        resolved = (resolved_root / requested.lstrip("/")).resolve()
+        if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+            return None
+        target_virtual = f"/{resolved.relative_to(resolved_root).as_posix()}"
+        if _is_denied_repo_path(target_virtual):
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return resolved
 
 _FEATURE_MAP_CANDIDATES = (
     Path("feature_map.md"),

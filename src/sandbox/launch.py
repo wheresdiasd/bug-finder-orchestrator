@@ -135,7 +135,7 @@ def _run_with_heartbeat(
     tails = (bytearray(), bytearray())
     readers = [
         threading.Thread(target=_keep_tail, args=(stream, tail), daemon=True)
-        for stream, tail in zip((proc.stdout, proc.stderr), tails)
+        for stream, tail in zip((proc.stdout, proc.stderr), tails, strict=True)
     ]
     for reader in readers:
         reader.start()

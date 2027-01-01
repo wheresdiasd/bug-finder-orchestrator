@@ -359,6 +359,94 @@ def test_a_file_without_a_real_quote_is_not_named(repo: Path, file: str, quote: 
     assert file in sent and quote in sent and problem in sent
 
 
+@pytest.mark.parametrize(
+    ("target_rel", "kind"),
+    [
+        (".env", "file"),
+        ("a/b/.env.local", "file"),
+        (".env.example", "file"),
+        (".dev.vars", "file"),
+        (".git/config", "file"),
+        ("node_modules/pkg/index.js", "file"),
+        ("src/leak.js", "symlink_to_secret"),
+        (".env", "symlink_to_source"),
+        ("//.env", "double_slash_file"),
+    ],
+)
+def test_denied_and_secret_paths_are_rejected(repo: Path, target_rel: str, kind: str) -> None:
+    secret_quote = "API_SECRET=super-secret-value-123"
+    if kind == "file":
+        target = repo / target_rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"{secret_quote}\n", encoding="utf-8")
+        quote = secret_quote
+    elif kind == "double_slash_file":
+        (repo / ".env").write_text(f"{secret_quote}\n", encoding="utf-8")
+        quote = secret_quote
+    elif kind == "symlink_to_secret":
+        (repo / ".env").write_text(f"{secret_quote}\n", encoding="utf-8")
+        (repo / target_rel).symlink_to("../.env")
+        quote = secret_quote
+    else:
+        (repo / target_rel).symlink_to("src/App.js")
+        quote = QUOTE
+
+    bad = [_suspected(target_rel, quote), _suspected(target_rel, quote)]
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=bad)
+    result = run.go()
+    assert (result.problem_seen, result.suspected_files, result.stop_reason) == (True, [], "code_not_found")
+    sent = run.model.capture["structured_calls"][-1][1][-1].content
+    assert "not a source file" in sent
+    assert "is not in that file" not in sent
+
+
+def test_denied_path_existence_oracle_parity(repo: Path) -> None:
+    (repo / ".env").write_text("REAL_SECRET=actual-secret-value-999\n", encoding="utf-8")
+    wrong_quote = "WRONG_SECRET=not-present-value-000"
+
+    run_env = _Run(
+        repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()],
+        found=[_suspected(".env", wrong_quote), _suspected(".env", wrong_quote)],
+    )
+    run_missing = _Run(
+        repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()],
+        found=[_suspected("src/Missing.js", wrong_quote), _suspected("src/Missing.js", wrong_quote)],
+    )
+    res_env, res_missing = run_env.go(), run_missing.go()
+    assert (res_env.suspected_files, res_env.stop_reason) == ([], "code_not_found")
+    assert (res_missing.suspected_files, res_missing.stop_reason) == ([], "code_not_found")
+
+    env_msg = run_env.model.capture["structured_calls"][-1][1][-1].content.replace(".env", "<FILE>")
+    missing_msg = run_missing.model.capture["structured_calls"][-1][1][-1].content.replace("src/Missing.js", "<FILE>")
+    assert "not a source file" in env_msg
+    assert "is not in that file" not in env_msg
+    assert env_msg == missing_msg
+
+
+@pytest.mark.parametrize(
+    ("file_rel", "in_node_modules_parent"),
+    [
+        ("src/my.env.ts", False),
+        ("src/.envrc", False),
+        ("src/node_modules_helper.js", False),
+        ("src/App.js", True),
+    ],
+)
+def test_non_denied_source_paths_remain_accepted(
+    tmp_path: Path, file_rel: str, in_node_modules_parent: bool
+) -> None:
+    repo = tmp_path / "node_modules" / "repo" if in_node_modules_parent else tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "feature_map.md").write_text(MAP, encoding="utf-8")
+    target = repo / file_rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"export const Hero = () => (\n  <button {QUOTE}>Join</button>\n);\n", encoding="utf-8")
+
+    run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=[_suspected(file_rel, QUOTE)])
+    result = run.go()
+    assert (result.problem_seen, result.stop_reason, result.suspected_files) == (True, None, [file_rel])
+
+
 def test_a_rejected_quote_is_explained_and_can_be_corrected(repo: Path) -> None:
     found = [_suspected(quote=");"), _suspected()]
     run = _Run(repo, ["'join-dialog'"], plans=[_plan("open-hero")], judged=[_judge()], found=found)
